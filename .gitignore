@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+out/
+
+# Test artifacts & temp files
+test-artifacts/
+coverage/
+_临时/
+*.log
+*.tmp
+
+# Local tool state
+.dsh-project-memory/
