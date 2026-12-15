@@ -1,0 +1,57 @@
+# 版本变更记录 / Changelog
+
+## 0.2.0 — 2026-12-15
+
+入口迁移到左侧栏「中枢苏达」，并按 LeapAvid 设计风格库 / Minimalism & Swiss Style 重做面板框架。
+
+### 新增
+
+- **左侧栏入口「中枢苏达」**：注册 `sidebar.panellist`（id `zhongshu-suda`、order 30、label「中枢苏达」）与同 key 的 `main` 主面板；图标 `LeftIcon` 自绘 SVG，按 `{size, active}` 渲染、用 `currentColor` 跟随主题。
+- **主面板会话解析**：`MainPanel` 从标准 prop `useSessions` 按 `retainedBy.mainView > 0`（先按 `ids` 顺序）取当前会话；没有会话显示 `NoSession` 空态，不回退其他会话。
+- **视觉重构**：面板框架采用 Minimalism & Swiss Style（标题/搜索/筛选/库卡片/画布外框），颜色只用宿主 `--dsw-alias-*` token + fallback，深浅色自动跟随；`ZS_CSS` 为 scoped 样式。
+- **测试**：新增 `test-left-entry.mjs` 并加入 `npm test`；`check-client-loads.mjs` 扩展为断言左侧 id/key/label/order、icon 尺寸与 session 选择；`test-bundle-install.mjs` 同步新入口契约。
+
+### 移除
+
+- 右侧栏「知识库」tab：删除 `sidebarRightTabs`、`sidebar.right.pane.tab`、`sidebar.right.pane.tab.title` 注册及 `definition()`、`ChipTitle()`；`inject` 不再声明 `sidebarRightTabs`。单一入口避免两个 `Body` 同时挂载覆盖模块级 `assetSession`。
+
+### 变更
+
+- `package.json` 版本 0.1.0 → 0.2.0；`scripts.test` 加入 `test-left-entry.mjs`。
+- 文档：README / README.zh / DESIGNER 的入口、安装与测试说明改为左侧「中枢苏达」，并记录入口/会话选择坏样本。
+
+## 0.1.0 — 2026-12-15
+
+首个 `dsh-dev-knowledge` 版本：在 knowledge-canvas 画布之上接入灵枢式记忆大脑。
+
+### 新增
+
+- **五类分类**：节点带内容类型（文档 RAG / 记忆·经验 / 规则·规范 / 结构化知识 / 代码仓库）、归属层（项目/规范/全局/否证）、验证态（未复核/已复核/存疑/已过期），缺省自动推断。
+- **逐层关键词**：写入时纯代码生成 L1（类型）/L2（领域）/L3（主题）关键词层，存于节点 `keywordLayers` 与 `keywords`，面板与工具输出可见。
+- **两级检索**：先按层/类型/验证态/标签/关键词预筛，再 BM25 精排；返回可核对信封（`tier1`/`tier2`/`completeness`/`counts`/`note`），无命中时明确说明已扫描全部节点。
+- **写入管线**：`devkb_write` 走 `commitNode` —— 内容哈希判重、同层同类型冲突检测并进入 `pending.json` 待复核队列、`onConflict:"override"` 显式覆盖、子代理禁写、错误带修复步骤。
+- **事件流**：`.dsh-dev-knowledge/events.jsonl` append-only 哈希链作为单一真值；`devkb_verify` 可校验链完整性。
+- **复核**：`devkb_verify(base, node, verdict, by, evidence)` 追加 reviews 并迁移验证态；不带 node 时校验事件链、列出待复核队列。
+- **文档入库**：`devkb_ingest`（或面板「导入文档」）把 `.md/.txt/.json/.csv/.html` 或 Office 文档存为 `doc-rag` 节点；原文件存 `assets/` 附件，正文上限 60000 字符，PDF 给出 warning。
+- **新工具**：`devkb_search`、`devkb_list`、`devkb_ingest`、`devkb_verify`；连同 `devkb_read`、`devkb_write`、`devkb_create_base`、`devkb_link`、`devkb_unlink`、`devkb_remove_node`、`devkb_select`、`devkb_remove_base`、`devkb_show_images` 共 13 个。
+- **新面板能力**：搜索框改为宿主两级检索的富结果（分类/验证态徽章、关键词、命中词、摘录）；工具栏按层/类型/状态/关键词筛选；文档上传按钮；节点编辑器可改 type/layer/state/tags/keywords。
+- **新路由**：`search`、`list`、`ingest`、`verify`、`pending`、`getNode`、`review` 等（前缀 `/dsh-dev-knowledge`）。
+- **测试**：新增 `test-brain.mjs`（65 用例）与 `test-tools.mjs`（29 断言）；`DESIGNER.md` 记录设计、验证命令与通过标准、已知坏样本。
+
+### 修复
+
+- `lib/brain/write.js` 的 `appendEvents` 误传到工作区根目录，改为数据目录 `<cwd>/.dsh-dev-knowledge/events.jsonl`。
+- 判重时排除自身节点（`upsertedNode`），更新节点不再把自己判为重复。
+- `write.js` 与 `ingest.js` 的 `contentHashOf` 算法统一为同一 `normalize+JSON` 实现。
+- `bm25.js` 支持 `keywordLayers` 字段并计入权重；`taxonomy.js` L2 领域来源改用 `/` 连接，避免文件名与目录名粘连。
+- `lib/store.js` 与 `index.js` 忽略 `pending.json`，不把它当作知识库文件。
+- `lib/tools.js` 修复 `devkb_write` 复活已移除节点分支的 `picture` TDZ 引用。
+- `lib/outline.js` always 注入块对非数组 `base.nodes` 做防御，避免旧库/异常数据导致大纲构建崩溃。
+- `lib/routes.js` 的 `readPanelState` 仅在确实读到灵枢记忆（`lingshu.base` 非空）时才挂虚拟库 `ls-lingshu`。
+- `scripts/prepublish-check.mjs` 工具名正则从 `knowledge_*` 修正为 `devkb_*`，README/CHANGELOG 工具清单检查真正生效。
+
+### 变更
+
+- 包名、插件 id、标签页 kind、路由前缀与数据目录统一迁移为 `dsh-dev-knowledge` / `dev-knowledge` / `/dsh-dev-knowledge` / `.dsh-dev-knowledge`。
+- `package.json` `files[]` 加入 `DESIGNER.md`，`test` 脚本加入 `test-brain.mjs` 与 `test-tools.mjs`。
+- `test-cold-session-routes.mjs` 用 `MDCG_STATE_ROOT` 隔离本机灵枢数据，使 `bases` 断言与环境无关。
