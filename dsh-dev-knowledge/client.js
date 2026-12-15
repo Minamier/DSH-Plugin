@@ -1442,11 +1442,14 @@ function parseMarkdown(source) {
         box-sizing: border-box;
         border: 1px solid var(--zs-line);
         border-radius: 999px;
+        background: transparent; /* UA button fill turned the 已读 pill white in dark mode */
         font-size: 12px;
         color: var(--zs-ink-2);
         white-space: nowrap;
         flex: none;
+        cursor: pointer;
       }
+      .zs-pill:hover { border-color: var(--zs-line-2); color: var(--zs-ink); }
       .zs-rename {
         flex: 1 1 auto;
         min-width: 0;
