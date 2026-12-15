@@ -767,38 +767,6 @@ function parseMarkdown(source) {
       );
     }
 
-    /**
-     * Minimalism & Swiss 风格的面板样式（视觉语言参考 LeapAvid 设计风格库的展示手法）。
-     *
-     * 只覆盖主面板框架（标题、搜索、筛选、库卡片、画布外框）；节点内部/编辑器/历史保持原样。
-     * 颜色全部走宿主主题 token，附 fallback，深浅色自动跟随；内联 style 需要靠少量
-     * `!important` 才能盖住，范围限定在 `[data-kb-*]` 与 `.zs-*` 内，不碰宿主其它区域。
-     */
-    const ZS_CSS = `
-.zs-page { --zs-accent: var(--dsw-alias-brand-primary, #2563eb); }
-[data-kb-canvas] { border-radius: 14px !important; border-color: var(--dsw-alias-border-l1, rgba(128,128,128,0.24)) !important; }
-[data-kb-group] { gap: 12px !important; margin-top: 18px !important; }
-[data-kb-card] { border-radius: 12px !important; border-color: var(--dsw-alias-border-l1, rgba(128,128,128,0.24)) !important; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.06)) !important; transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease; }
-[data-kb-card]:hover { border-color: var(--dsw-alias-border-l2, rgba(128,128,128,0.45)) !important; }
-[data-kb-card] > div:first-child { padding: 11px 14px !important; }
-[data-kb-search] > div { line-height: 1.6 !important; }
-.zs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
-.zs-actions > button { height: 28px; padding: 0 10px !important; border-radius: 8px !important; font-size: 12px !important; line-height: 26px; transition: background 160ms ease, border-color 160ms ease; }
-.zs-actions > button:hover { background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.12)) !important; }
-.zs-search { margin-top: 16px !important; gap: 8px !important; }
-.zs-search > input { height: 42px; padding: 0 14px !important; border-radius: 10px !important; border-color: var(--dsw-alias-border-l1, rgba(128,128,128,0.24)) !important; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.06)) !important; font-size: 13px !important; }
-.zs-search > input:focus-visible { outline: 2px solid var(--zs-accent); outline-offset: 1px; }
-.zs-search > button { height: 30px; padding: 0 10px !important; border-radius: 8px !important; }
-.zs-search > button:hover { background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.12)) !important; }
-[data-kb-filters] { margin-top: 10px !important; gap: 6px !important; }
-[data-kb-filters] select, [data-kb-filters] input { height: 28px; border-radius: 8px !important; max-width: 112px; font-size: 12px !important; }
-[data-kb-filters] select:focus-visible, [data-kb-filters] input:focus-visible { outline: 2px solid var(--zs-accent); outline-offset: 1px; }
-.zs-meta { margin-top: 14px !important; font-size: 12px !important; opacity: 0.55 !important; }
-.zs-diary { margin-top: 14px !important; }
-.zs-scope { margin-top: 10px !important; }
-.zs-note { margin-top: 18px !important; }
-`;
-
     /** 空态：主面板在没有当前会话时显示，不猜别的工作区。 */
     function NoSession() {
       return h('div', { className: 'zs-page', style: { height: '100%', boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 24px', font: 'inherit', color: 'inherit' } },
@@ -929,6 +897,769 @@ function parseMarkdown(source) {
     function widthOf(widths, nodeWidths, baseId, nodeId, node) {
       return boxOf(widths, nodeWidths, baseId, nodeId, node).w;
     }
+    /**
+     * 中枢苏达面板样式：图书馆式列表 + 详情阅读/画布。
+     * 颜色全部走宿主主题 token，深浅色自动跟随；只作用于 `.zs-*` 与 `[data-kb-*]`。
+     */
+    const ZS_CSS = `
+      /* ------------------------------------------------------------------
+       * 中枢苏达面板样式：图书馆式列表 + 详情画布。
+       *
+       * 视觉语言参考 LeapAvid 设计风格库的展示页：浅色/深色都走宿主的
+       * 宿主 --dsw-alias-* token；中性底色、细线、大留白、无渐变、无发光，
+       * 强调色只留给当前选中项与主操作。字号全页四档：12 / 13 / 16 / 标题。
+       * ------------------------------------------------------------------ */
+      .zs-page {
+        --zs-ink: var(--dsw-alias-label-primary, #0f1115);
+        --zs-ink-2: var(--dsw-alias-label-secondary, #4d4d4d);
+        --zs-ink-3: var(--dsw-alias-label-tertiary, #8c8c8c);
+        --zs-card: var(--dsw-alias-bg-layer-1, #ffffff);
+        --zs-art-bg: color-mix(in srgb, var(--zs-ink) 5%, var(--zs-card));
+        --zs-line: color-mix(in srgb, var(--zs-ink) 12%, transparent);
+        --zs-line-2: color-mix(in srgb, var(--zs-ink) 26%, transparent);
+        --zs-tint: color-mix(in srgb, var(--zs-ink) 5%, transparent);
+        --zs-tint-2: color-mix(in srgb, var(--zs-ink) 10%, transparent);
+        --zs-accent: var(--dsw-alias-brand-primary, #0f1115);
+        --zs-on-accent: var(--dsw-alias-bg-base, #ffffff);
+        --zs-danger: #c0392b;
+        --zs-ok: #2e9e5b;
+        --zs-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 16px 38px -24px rgba(0, 0, 0, .38);
+        height: 100%;
+        box-sizing: border-box;
+        overflow-y: auto;
+        background: var(--dsw-alias-bg-base, #ffffff);
+        color: var(--zs-ink);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+        font-size: 13px;
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+        position: relative;
+      }
+      .zs-page button, .zs-page select, .zs-page input { font-family: inherit; }
+      .zs-page button:focus-visible, .zs-page select:focus-visible, .zs-page input:focus-visible {
+        outline: 2px solid var(--zs-accent);
+        outline-offset: 2px;
+      }
+      .zs-shell {
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 26px clamp(20px, 4vw, 48px) 80px;
+        box-sizing: border-box;
+      }
+
+      /* ---- 页头 ---- */
+      .zs-head {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+      .zs-head-main { min-width: 0; }
+      .zs-eyebrow {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: .14em;
+        text-transform: uppercase;
+        color: var(--zs-ink-3);
+        line-height: 1.4;
+        margin-bottom: 8px;
+      }
+      .zs-h1 {
+        margin: 0;
+        font-size: clamp(28px, 3vw, 36px);
+        line-height: 1.12;
+        letter-spacing: -.03em;
+        font-weight: 700;
+      }
+      .zs-sub {
+        margin: 8px 0 0;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--zs-ink-2);
+        max-width: 62ch;
+      }
+      .zs-head-side {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 8px;
+        flex: none;
+      }
+      .zs-live {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--zs-ink-3);
+        max-width: 320px;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .zs-live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--zs-ink-3);
+        flex: none;
+      }
+      .zs-live[data-kb-whale="working"] .zs-live-dot { background: #c9761b; }
+      .zs-live[data-kb-whale="happy"] .zs-live-dot { background: var(--zs-ok); }
+      .zs-live[data-kb-whale="thinking"] .zs-live-dot { background: var(--dsw-alias-brand-primary, #0f1115); }
+      .zs-live[data-kb-whale="failed"] .zs-live-dot { background: var(--zs-danger); }
+      .zs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+
+      /* ---- 按钮 ---- */
+      .zs-btn {
+        height: 30px;
+        padding: 0 12px;
+        box-sizing: border-box;
+        border: 1px solid var(--zs-line);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--zs-ink-2);
+        font-size: 12px;
+        line-height: 1;
+        cursor: pointer;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+      .zs-btn:hover { background: var(--zs-tint); color: var(--zs-ink); }
+      .zs-btn:disabled { opacity: .45; cursor: default; }
+      .zs-btn-danger:hover { color: var(--zs-danger); border-color: color-mix(in srgb, var(--zs-danger) 45%, transparent); background: color-mix(in srgb, var(--zs-danger) 7%, transparent); }
+      .zs-btn-danger.is-armed { color: var(--zs-danger); border-color: var(--zs-danger); background: color-mix(in srgb, var(--zs-danger) 10%, transparent); }
+
+      /* ---- 工具条 ---- */
+      .zs-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 22px 0 12px;
+        margin-top: 6px;
+        border-bottom: 1px solid var(--zs-line);
+      }
+      .zs-seg {
+        display: inline-flex;
+        background: var(--zs-tint);
+        border-radius: 9px;
+        padding: 3px;
+        gap: 2px;
+        flex: none;
+      }
+      .zs-seg-btn {
+        appearance: none;
+        border: 0;
+        background: transparent;
+        font-size: 12px;
+        color: var(--zs-ink-2);
+        padding: 6px 13px;
+        border-radius: 7px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 140ms ease, color 140ms ease;
+      }
+      .zs-seg-btn:hover:not(.is-on) { color: var(--zs-ink); }
+      .zs-seg-btn.is-on { background: var(--zs-ink); color: var(--zs-card); font-weight: 600; }
+      .zs-search { position: relative; flex: 1 1 220px; min-width: 180px; display: flex; }
+      .zs-search input {
+        width: 100%;
+        height: 38px;
+        box-sizing: border-box;
+        padding: 0 34px 0 14px;
+        border: 1px solid transparent;
+        border-radius: 9px;
+        background: var(--zs-tint);
+        color: var(--zs-ink);
+        font-size: 13px;
+        outline: none;
+        transition: background 140ms ease, border-color 140ms ease;
+      }
+      .zs-search input::placeholder { color: var(--zs-ink-3); }
+      .zs-search input:focus { background: var(--zs-card); border-color: var(--zs-line-2); }
+      .zs-search-clear {
+        position: absolute;
+        right: 6px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 24px;
+        height: 24px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--zs-ink-3);
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .zs-search-clear:hover { color: var(--zs-ink); background: var(--zs-tint); }
+
+      /* ---- 筛选 chips ---- */
+      .zs-chips {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 12px 0 2px;
+      }
+      .zs-chip-select, .zs-chip-input {
+        height: 30px;
+        box-sizing: border-box;
+        border: 1px solid var(--zs-line);
+        border-radius: 8px;
+        background: var(--zs-card);
+        color: var(--zs-ink-2);
+        font-size: 12px;
+        padding: 0 8px;
+        outline: none;
+        max-width: 132px;
+      }
+      .zs-chip-select:hover, .zs-chip-input:hover { border-color: var(--zs-line-2); color: var(--zs-ink); }
+      .zs-chip-input { width: 108px; }
+      .zs-chip-input::placeholder { color: var(--zs-ink-3); }
+      .zs-chip-reset {
+        border: 0;
+        background: transparent;
+        color: var(--zs-ink-3);
+        font-size: 12px;
+        cursor: pointer;
+        padding: 6px 4px;
+      }
+      .zs-chip-reset:hover { color: var(--zs-ink); }
+      .zs-chips-spacer { flex: 1 1 auto; }
+      .zs-diary-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--zs-ink-2); }
+      .zs-diary-hint { color: var(--zs-ink-3); }
+
+      /* ---- 元信息行 ---- */
+      .zs-metarow {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 10px 0 18px;
+        font-size: 12px;
+        color: var(--zs-ink-3);
+        border-bottom: 1px solid var(--zs-line);
+        margin-bottom: 26px;
+      }
+      .zs-metatext { color: var(--zs-ink-3); }
+      .zs-meta-left { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+      .zs-scope { display: inline-flex; align-items: center; gap: 4px; }
+      .zs-scope-label { margin-right: 4px; color: var(--zs-ink-3); }
+      .zs-scope-btn {
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--zs-ink-3);
+        font-size: 12px;
+        padding: 4px 9px;
+        border-radius: 7px;
+        cursor: pointer;
+      }
+      .zs-scope-btn:hover { color: var(--zs-ink); background: var(--zs-tint); }
+      .zs-scope-btn.is-on { background: var(--zs-tint-2); color: var(--zs-ink); font-weight: 600; }
+      .zs-scope-note { color: var(--zs-ink-3); margin-left: 2px; }
+
+      /* ---- 卡片网格 ---- */
+      .zs-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 30px 24px;
+      }
+      .zs-card { min-width: 0; display: flex; flex-direction: column; }
+      .zs-art {
+        appearance: none;
+        display: block;
+        position: relative;
+        width: 100%;
+        padding: 0;
+        margin: 0;
+        aspect-ratio: 16 / 10;
+        border: 1px solid var(--zs-line);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--zs-art-bg);
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: box-shadow 200ms ease, transform 200ms ease, border-color 200ms ease;
+      }
+      .zs-card:hover .zs-art, .zs-art:focus-visible {
+        transform: translateY(-2px);
+        border-color: var(--zs-line-2);
+        box-shadow: var(--zs-shadow);
+      }
+      .zs-doc {
+        position: absolute;
+        left: 10%;
+        right: 10%;
+        top: 13%;
+        bottom: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding: 14px 16px 0;
+        box-sizing: border-box;
+        background: var(--zs-card);
+        border: 1px solid var(--zs-line);
+        border-bottom: 0;
+        border-radius: 9px 9px 0 0;
+        overflow: hidden;
+      }
+      .zs-doc-kicker {
+        font-size: 12px;
+        letter-spacing: .12em;
+        text-transform: uppercase;
+        color: var(--zs-ink-3);
+        line-height: 1.3;
+      }
+      .zs-doc-title {
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -.01em;
+        line-height: 1.35;
+        color: var(--zs-ink);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .zs-doc-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+      .zs-doc-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--zs-ink-3); flex: none; }
+      .zs-doc-text {
+        font-size: 12px;
+        color: var(--zs-ink-2);
+        line-height: 1.6;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .zs-doc-empty { font-size: 12px; color: var(--zs-ink-3); }
+      .zs-art-badge {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: var(--zs-card);
+        color: var(--zs-ink-2);
+        font-size: 12px;
+        line-height: 1.5;
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+      }
+      .zs-card-body { padding: 15px 2px 0; min-width: 0; display: flex; flex-direction: column; }
+      .zs-card-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 28px; }
+      .zs-card-title {
+        appearance: none;
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--zs-ink);
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -.01em;
+        line-height: 1.4;
+        text-align: left;
+        cursor: pointer;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .zs-card-head { gap: 4px; }
+      .zs-card-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+      .zs-icon-btn {
+        flex: none;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--zs-ink-3);
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .zs-icon-btn:hover { background: var(--zs-tint); color: var(--zs-ink); }
+      .zs-card-meta { font-size: 12px; color: var(--zs-ink-3); margin-top: 3px; }
+      .zs-card-desc {
+        margin: 8px 0 0;
+        font-size: 13px;
+        line-height: 1.62;
+        color: var(--zs-ink-2);
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        overflow: hidden;
+        min-height: calc(1.62em * 2);
+      }
+      .zs-card-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-top: 13px;
+        padding-top: 12px;
+        border-top: 1px solid var(--zs-line);
+      }
+      .zs-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+      .zs-tag {
+        font-size: 12px;
+        line-height: 1.6;
+        padding: 2px 9px;
+        border-radius: 6px;
+        background: var(--zs-tint);
+        color: var(--zs-ink-2);
+        white-space: nowrap;
+      }
+      .zs-tag-btn { border: 1px solid transparent; cursor: pointer; }
+      .zs-tag-btn:hover { color: var(--zs-ink); }
+      .zs-tag-btn.is-on { border-color: var(--zs-ink); color: var(--zs-ink); background: transparent; font-weight: 600; }
+      .zs-go {
+        appearance: none;
+        flex: none;
+        border: 0;
+        background: transparent;
+        padding: 2px 0;
+        color: var(--zs-ink-3);
+        font-size: 12px;
+        cursor: pointer;
+        transition: color 140ms ease;
+      }
+      .zs-card:hover .zs-go, .zs-go:focus-visible { color: var(--zs-ink); }
+
+      /* ---- 搜索结果 ---- */
+      .zs-results { padding-top: 18px; }
+      .zs-results-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+      .zs-results-count { font-size: 13px; font-weight: 600; }
+      .zs-results-sub { font-size: 12px; color: var(--zs-ink-3); }
+      .zs-hit-list { display: flex; flex-direction: column; margin-top: 12px; border-top: 1px solid var(--zs-line); }
+      .zs-hit {
+        appearance: none;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+        width: 100%;
+        text-align: left;
+        padding: 14px 4px;
+        border: 0;
+        border-bottom: 1px solid var(--zs-line);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        transition: background 140ms ease;
+      }
+      .zs-hit:hover { background: var(--zs-tint); }
+      .zs-hit-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+      .zs-hit-title { font-size: 13px; font-weight: 600; color: var(--zs-ink); line-height: 1.5; }
+      .zs-hit-meta { font-size: 12px; color: var(--zs-ink-3); }
+      .zs-hit-snippet { font-size: 13px; color: var(--zs-ink-2); line-height: 1.6; margin-top: 2px; overflow-wrap: anywhere; }
+      .zs-hit-kw { flex: none; font-size: 12px; color: var(--zs-ink-3); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+      /* ---- 空态 / 提示 ---- */
+      .zs-empty { padding: 44px 0; font-size: 13px; color: var(--zs-ink-3); text-align: center; }
+      .zs-empty-hint { font-size: 12px; color: var(--zs-ink-3); text-align: center; margin-top: -14px; }
+      .zs-notice { font-size: 12px; color: var(--zs-ink-2); margin-top: 12px; line-height: 1.6; }
+      .zs-notice-actions { display: inline-flex; gap: 8px; margin-left: 8px; }
+
+      /* ---- 详情视图 ---- */
+      .zs-detail { display: flex; flex-direction: column; }
+      .zs-back {
+        appearance: none;
+        align-self: flex-start;
+        border: 0;
+        background: transparent;
+        padding: 2px 0;
+        margin-bottom: 14px;
+        color: var(--zs-ink-3);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .zs-back:hover { color: var(--zs-ink); }
+      .zs-detail-head {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--zs-line);
+      }
+      .zs-detail-titlewrap { min-width: 0; flex: 1 1 320px; }
+      .zs-detail-meta { margin-top: 8px; font-size: 12px; color: var(--zs-ink-3); }
+      .zs-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
+      .zs-detail-menu { position: relative; display: inline-flex; }
+      .zs-canvas-wrap {
+        margin-top: 18px;
+        border: 1px solid var(--zs-line);
+        border-radius: 14px;
+        background: var(--zs-card);
+        padding: 14px;
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      .zs-canvas-wrap [data-kb-canvas] {
+        border: 1px solid var(--zs-line) !important;
+        border-radius: 10px !important;
+        background: color-mix(in srgb, var(--zs-ink) 3%, var(--zs-card)) !important;
+        margin-top: 4px !important;
+      }
+      .zs-canvas-wrap [data-kb-node] {
+        border-radius: 10px !important;
+        background: var(--zs-card) !important;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, .04) !important;
+      }
+      .zs-canvas-wrap [data-kb-node][data-focus="true"] {
+        box-shadow: 0 0 0 2px var(--zs-accent), 0 6px 20px -8px rgba(0, 0, 0, .3) !important;
+      }
+      .zs-canvas-wrap [data-kb-node][data-armed="true"] {
+        box-shadow: 0 10px 28px -10px rgba(0, 0, 0, .35) !important;
+      }
+      .zs-legend { margin-top: 14px; font-size: 12px; color: var(--zs-ink-3); line-height: 1.7; }
+
+      /* ---- 内联小件 ---- */
+      .zs-pill {
+        display: inline-flex;
+        align-items: center;
+        height: 24px;
+        padding: 0 9px;
+        box-sizing: border-box;
+        border: 1px solid var(--zs-line);
+        border-radius: 999px;
+        font-size: 12px;
+        color: var(--zs-ink-2);
+        white-space: nowrap;
+        flex: none;
+      }
+      .zs-rename {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 32px;
+        box-sizing: border-box;
+        padding: 0 9px;
+        border: 1px solid var(--zs-line-2);
+        border-radius: 8px;
+        background: var(--zs-card);
+        color: var(--zs-ink);
+        font-size: 16px;
+        font-weight: 600;
+        outline: none;
+      }
+      .zs-confirm {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+        padding: 10px 12px;
+        border: 1px solid color-mix(in srgb, var(--zs-danger) 30%, transparent);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--zs-danger) 5%, transparent);
+        font-size: 12px;
+        line-height: 1.6;
+      }
+      .zs-toast {
+        position: fixed;
+        left: 50%;
+        bottom: 24px;
+        transform: translateX(-50%);
+        z-index: 40;
+        max-width: min(480px, 86vw);
+        padding: 9px 14px;
+        border-radius: 9px;
+        background: var(--dsw-alias-tooltip-bg, #1e1e1e);
+        color: var(--dsw-alias-tooltip-label, #ffffff);
+        font-size: 12px;
+        line-height: 1.55;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, .28);
+      }
+
+      @media (max-width: 1080px) { .zs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+      @media (max-width: 680px) {
+        .zs-grid { grid-template-columns: minmax(0, 1fr); }
+        .zs-head { align-items: flex-start; }
+        .zs-head-side { align-items: flex-start; }
+        .zs-art { aspect-ratio: 16 / 9; }
+        .zs-actions { justify-content: flex-start; }
+      }
+      @media (min-width: 1500px) { .zs-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+      /* 开关：未选中是浅轨道，选中是墨色；沿用旧 Switch 组件的结构，只覆盖颜色。 */
+      .zs-page button[role="switch"] {
+        border-color: transparent !important;
+        background: var(--zs-tint-2) !important;
+        transition: background 130ms ease !important;
+      }
+      .zs-page button[role="switch"][aria-checked="true"] {
+        background: var(--zs-ink) !important;
+      }
+      .zs-page button[role="switch"] > span {
+        background: var(--zs-card) !important;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .zs-art, .zs-btn, .zs-search input, .zs-hit, .zs-go { transition: none; }
+        .zs-card:hover .zs-art { transform: none; }
+      }
+
+      /* ---- 详情：阅读视图 ---- */
+      .zs-readwrap {
+        display: grid;
+        grid-template-columns: 248px minmax(0, 1fr);
+        gap: 26px;
+        align-items: start;
+        padding-top: 18px;
+      }
+      .zs-nodelist {
+        position: sticky;
+        top: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        max-height: calc(100vh - 150px);
+        overflow-y: auto;
+        padding-right: 6px;
+      }
+      .zs-nodelist-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 2px 8px 8px;
+        border-bottom: 1px solid var(--zs-line);
+        margin-bottom: 6px;
+      }
+      .zs-nodelist-title { font-size: 12px; color: var(--zs-ink-3); letter-spacing: .04em; }
+      .zs-nodeitem {
+        appearance: none;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 9px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--zs-ink-2);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background 120ms ease, color 120ms ease;
+      }
+      .zs-nodeitem:hover { background: var(--zs-tint); color: var(--zs-ink); }
+      .zs-nodeitem.is-on { background: var(--zs-tint-2); color: var(--zs-ink); }
+      .zs-nodeitem.is-gone .zs-nodeitem-title { text-decoration: line-through; opacity: .6; }
+      .zs-nodeitem-title {
+        font-size: 13px;
+        line-height: 1.45;
+        font-weight: 500;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .zs-nodeitem-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--zs-ink-3);
+        font-variant-numeric: tabular-nums;
+      }
+      .zs-nodeitem-dot { width: 5px; height: 5px; border-radius: 50%; background: #c9761b; }
+      .zs-article { min-width: 0; padding-bottom: 40px; }
+      .zs-article-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--zs-line);
+      }
+      .zs-article-titlewrap { min-width: 0; flex: 1 1 300px; }
+      .zs-article-kicker {
+        font-size: 12px;
+        color: var(--zs-ink-3);
+        letter-spacing: .06em;
+        font-variant-numeric: tabular-nums;
+        margin-bottom: 6px;
+      }
+      .zs-article-title {
+        margin: 0;
+        font-size: 22px;
+        line-height: 1.35;
+        letter-spacing: -.015em;
+        font-weight: 650;
+        overflow-wrap: anywhere;
+      }
+      .zs-article-meta { margin-top: 8px; font-size: 12px; color: var(--zs-ink-3); line-height: 1.6; }
+      .zs-article-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 0 1 auto; }
+      .zs-article-body { padding-top: 18px; font-size: 14px; line-height: 1.78; color: var(--zs-ink); overflow-wrap: anywhere; max-width: 72ch; }
+      .zs-article-body > div { margin-top: 0; margin-bottom: 10px; }
+      .zs-article-body ul, .zs-article-body ol { margin: 6px 0 12px; padding-left: 22px; }
+      .zs-article-body li { margin-bottom: 4px; }
+      .zs-article-body code { font-family: "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace; font-size: 12.5px; }
+      .zs-article-body pre { border: 1px solid var(--zs-line); border-radius: 8px; background: var(--zs-tint); padding: 10px 12px; }
+      .zs-article-body table { border-collapse: collapse; width: 100%; }
+      .zs-article-body th, .zs-article-body td { padding: 6px 9px; }
+      .zs-article-body img { border-radius: 8px; border: 1px solid var(--zs-line); }
+      .zs-edit { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; }
+      .zs-edit-title {
+        width: 100%;
+        box-sizing: border-box;
+        height: 44px;
+        padding: 0 12px;
+        border: 1px solid var(--zs-line-2);
+        border-radius: 9px;
+        background: var(--zs-card);
+        color: var(--zs-ink);
+        font: inherit;
+        font-size: 18px;
+        font-weight: 600;
+        outline: none;
+      }
+      .zs-edit-body {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 12px 13px;
+        border: 1px solid var(--zs-line-2);
+        border-radius: 9px;
+        background: var(--zs-card);
+        color: var(--zs-ink);
+        font: inherit;
+        font-size: 13px;
+        line-height: 1.7;
+        resize: vertical;
+        outline: none;
+      }
+      .zs-edit-title:focus, .zs-edit-body:focus { border-color: var(--zs-ink); }
+      .zs-edit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .zs-edit-hint { font-size: 12px; color: var(--zs-ink-3); }
+      .zs-legendsub { font-size: 12px; color: var(--zs-ink-3); }
+      @media (max-width: 900px) {
+        .zs-readwrap { grid-template-columns: minmax(0, 1fr); }
+        .zs-nodelist { position: static; max-height: 240px; border-bottom: 1px solid var(--zs-line); padding-bottom: 8px; }
+      }
+`;
+
     const BOX_H = 62;
 
     /**
@@ -3603,10 +4334,6 @@ function estimateBox(node) {
             requestAnimationFrame(() => fitTo(width, height));
           })
             : null,
-          // Folded into the zoom readout above, which already showed the same thing.
-          h('span', { style: { fontSize: 11, opacity: 0.5 } },
-            '滚轮缩放 · 拖空白平移 · 拖节点移动 · 长按节点拉连线 · Alt+拖节点挂成子节点'),
-          h('span', { style: { fontSize: 11, opacity: 0.5 } }, '右键节点看修改历史'),
           // Jump to a node by its id, which is the handle every tool call and every conversation uses.
           //
           // The canvas shows titles, so an instruction like "read o14" had no way to be followed: the id was
@@ -4861,6 +5588,13 @@ function estimateBox(node) {
       // how it behaves either way.
       const [hasOwnSelection, setHasOwnSelection] = React.useState(false);
       const [openId, setOpenId] = React.useState(null);
+      // 列表页 / 详情页。openId 记住详情页是哪个库，返回列表时保留。
+      const [zsView, setZsView] = React.useState('library');
+      // 详情页的模式：阅读（默认）或画布；阅读里再分查看/编辑。
+      const [readView, setReadView] = React.useState('read');
+      const [readId, setReadId] = React.useState(null);
+      const [readMode, setReadMode] = React.useState('read');
+      const [readDraft, setReadDraft] = React.useState({ title: '', body: '' });
       // Bumped to re-read the files: the tools write to disk, and this panel has no way to be
       // told about it, so the user asks for the re-read.
       const [tick, setTick] = React.useState(0);
@@ -5169,6 +5903,10 @@ function estimateBox(node) {
         }
         setWalk(true);
         setOpenId(target.base);
+        setZsView('detail');
+        setReadView('read');
+        setReadId(target.node);
+        setReadMode('read');
         setFocus({ base: target.base, node: target.node });
         // Looking at a node is acknowledging it — the same thing the tick in its corner does.
         patchNodeLocally(target.base, target.node, { change: undefined });
@@ -5625,8 +6363,6 @@ function estimateBox(node) {
         };
       })();
 
-      const open = bases.find((base) => base.id === openId);
-
       /**
        * The history, when it is open, as a layer over the panel rather than a replacement for it.
        *
@@ -5663,680 +6399,644 @@ function estimateBox(node) {
         });
       })();
 
-      return h('div', {
-        ref: panelRef,
-        className: 'zs-page',
-        style: {
-          height: '100%',
-          boxSizing: 'border-box',
-          // A positioning context for the history layer, which covers the panel rather than replacing it.
-          position: 'relative',
-          // A column so the canvas can take the leftover height instead of a fixed box floating
-          // in empty space.
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: historyFor ? 'hidden' : 'auto',
-          padding: '24px clamp(20px, 4vw, 44px) 32px',
-          maxWidth: 1180,
-          width: '100%',
-          margin: '0 auto',
-          font: 'inherit',
-          color: 'inherit',
-        },
-      },
-        h('style', { key: 'kb-zs' }, ZS_CSS),
-        h('div', {
-          // center, not aseline: a 48 px whale sharing a baseline with 13.5 px text sits above the text instead of beside it.
-          style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },
-        },
-          activityLine ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
-            // The keyframes are defined once, here, next to the only element that uses them.
-            h('style', { key: 'kb-whale' }, WHALE_CSS),
-            h(Whale, { state: activityLine.state, size: 72 }),
-          ) : null,
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 auto' } },
-            h(LeftIcon, { size: 22, active: true }),
-            h('div', { style: { minWidth: 0 } },
-              h('div', { style: { fontSize: 11, fontWeight: 600, letterSpacing: 0.9, textTransform: 'uppercase', opacity: 0.5, lineHeight: 1.3 } }, '知识库'),
-              h('div', { style: { fontSize: 22, fontWeight: 600, letterSpacing: -0.2, lineHeight: 1.3, marginTop: 2 } }, LEFT_LABEL),
-              // Wraps rather than truncates: a write record names the node it touched, and that name is the
-              // informative half.
-              activityLine ? h('div', {
-                title: activityLine.title,
-                style: { fontSize: 11, opacity: 0.6, lineHeight: 1.4, overflow: 'hidden', maxWidth: 280, marginTop: 2 },
-              }, activityLine.text) : null,
+      if (!bases.length) {
+        return h('div', { className: 'zs-page', 'data-kb-view': 'library' },
+          h('style', { key: 'kb-zs' }, ZS_CSS),
+          h('div', { className: 'zs-shell' },
+            h('div', { className: 'zs-head' },
+              h('div', { className: 'zs-head-main' },
+                h('div', { className: 'zs-eyebrow' }, '知识库'),
+                h('h1', { className: 'zs-h1' }, LEFT_LABEL),
+                h('p', { className: 'zs-sub' }, '这个工作区的知识库会出现在这里。模型写下的笔记、你上传的文档，都会落到 ' + DIR + '/ 里。'),
+              ),
             ),
+            h('div', { className: 'zs-empty' }, '还没有知识库'),
+            h('div', { className: 'zs-empty-hint' }, '在对话里让模型建一个，或上传一份文档开始。'),
           ),
+        );
+      }
+
+      const unreviewedTotal = totalUnreviewed();
+      const activeBase = openId ? bases.find((base) => base.id === openId) || null : null;
+      const detailBase = activeBase || (zsView === 'detail' ? bases[0] : null);
+      const showingDetail = zsView === 'detail' && Boolean(detailBase);
+      const detailReadOnly = Boolean(detailBase && detailBase.readOnly);
+      const isDiaryBase = Boolean(detailBase && /^diary(?:-[a-z0-9]+)?$/.test(detailBase.id));
+
+      /** 列表页的页头。底部活动行来自宿主日志；不改变布局，只给它一个位置。 */
+      const header = h('div', { className: 'zs-head' },
+        h('div', { className: 'zs-head-main' },
+          h('div', { className: 'zs-eyebrow' }, '知识库'),
+          h('h1', { className: 'zs-h1' }, LEFT_LABEL),
+          h('p', { className: 'zs-sub' }, '模型写的、你改的，都在这里。每个库都是工作区里的一组普通文件，可以搜索、编辑，也可以整个带走。'),
+        ),
+        h('div', { className: 'zs-head-side' },
+          activityLine ? h('div', { className: 'zs-live', 'data-kb-whale': activityLine.state, title: activityLine.title },
+            h('span', { className: 'zs-live-dot' }),
+            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, activityLine.text),
+          ) : null,
           h('div', { className: 'zs-actions' },
-          totalUnreviewed() > 0 ? h('button', {
-            type: 'button',
-            title: '把所有知识库里模型改过的节点全部标为已读',
-            onClick: reviewEverything,
-            style: {
-              padding: '1px 7px',
-              border: '1px solid ' + HAIRLINE,
-              borderRadius: 6,
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              fontSize: 11.5,
-              cursor: 'pointer',
-            },
-          }, '全部已读 ' + totalUnreviewed()) : null,
-          totalUnreviewed() > 0 ? h('button', {
-            type: 'button',
-            title: '跳到下一个还没读的节点（会展开它所在的库并把它移到画面中间）',
-            onClick: stepUnread,
-            style: {
-              padding: '1px 7px',
-              border: '1px solid ' + HAIRLINE,
-              borderRadius: 6,
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              fontSize: 11.5,
-              cursor: 'pointer',
-            },
-          }, walk ? '下一个 ›  还剩 ' + totalUnreviewed() : '看未读 ' + totalUnreviewed()) : null,
-          // Last, and two-step. It undoes every unreviewed change in the workspace — the blunt tool — so it does not sit
-          // between the two read buttons, and it does not fire on the first click.
-          totalUnreviewed() > 0 ? h('button', {
-            type: 'button',
-            'data-kb-revert': revertArmed ? 'armed' : 'idle',
-            onClick: () => {
-              if (!revertArmed) {
-                setRevertArmed(true);
-                window.setTimeout(() => setRevertArmed(false), 4000);
-                return;
-              }
-              setRevertArmed(false);
-              post('revert', {}).then(() => setTick((current) => current + 1)).catch(() => {});
-            },
-            title: revertArmed ? '再点一次就真的撤回了' : '把还没看过的改动全部撤回：新增的删掉、改过的回到上一版、标记移除的恢复',
-            style: {
-              padding: '2px 8px',
-              border: '1px solid ' + (revertArmed ? '#c0392b' : HAIRLINE),
-              borderRadius: 7,
-              background: revertArmed ? 'rgba(192,57,43,0.10)' : 'transparent',
-              color: revertArmed ? '#c0392b' : 'inherit',
-              font: 'inherit',
-              fontSize: 11.5,
-              cursor: 'pointer',
-            },
-          }, (revertArmed ? '确定撤回 ' : '撤销改动 ') + totalUnreviewed()) : null,
-          // Only while walking: a way out that is always there would be a control with nothing to do.
-          walk ? h('button', {
-            type: 'button',
-            title: '退出未读模式，已经标为已读的保持已读',
-            onClick: stopWalking,
-            style: {
-              padding: '1px 7px',
-              border: '1px solid ' + HAIRLINE,
-              borderRadius: 6,
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              fontSize: 11.5,
-              cursor: 'pointer',
-            },
-          }, '退出') : null,
-          h('button', {
-            type: 'button',
-            onClick: () => setTick((value) => value + 1),
-            title: '重新读取文件',
-            style: {
-              padding: '1px 8px',
-              border: '1px solid ' + HAIRLINE,
-              borderRadius: 7,
-              background: 'transparent',
-              color: 'inherit',
-              font: 'inherit',
-              fontSize: 11.5,
-              cursor: 'pointer',
-              opacity: 0.8,
-            },
-          }, '刷新'),
+            unreviewedTotal > 0 ? h('button', {
+              type: 'button', className: 'zs-btn', title: '把所有知识库里模型改过的节点全部标为已读',
+              onClick: reviewEverything,
+            }, '全部已读 ' + unreviewedTotal) : null,
+            unreviewedTotal > 0 ? h('button', {
+              type: 'button', className: 'zs-btn', title: '跳到下一个还没读的节点（会打开它所在的库并定位）',
+              onClick: stepUnread,
+            }, walk ? '下一个 › 还剩 ' + unreviewedTotal : '看未读 ' + unreviewedTotal) : null,
+            unreviewedTotal > 0 ? h('button', {
+              type: 'button', className: 'zs-btn zs-btn-danger' + (revertArmed ? ' is-armed' : ''),
+              'data-kb-revert': revertArmed ? 'armed' : 'idle',
+              title: revertArmed ? '再点一次就真的撤回了' : '把还没看过的改动全部撤回：新增的删掉、改过的回到上一版、标记移除的恢复',
+              onClick: () => {
+                if (!revertArmed) {
+                  setRevertArmed(true);
+                  window.setTimeout(() => setRevertArmed(false), 4000);
+                  return;
+                }
+                setRevertArmed(false);
+                post('revert', {}).then(() => setTick((current) => current + 1)).catch(() => {});
+              },
+            }, (revertArmed ? '确定撤回 ' : '撤销改动 ') + unreviewedTotal) : null,
+            walk ? h('button', {
+              type: 'button', className: 'zs-btn', title: '退出未读模式，已经标为已读的保持已读', onClick: stopWalking,
+            }, '退出') : null,
+            h('button', {
+              type: 'button', className: 'zs-btn', title: '重新读取文件', onClick: () => setTick((value) => value + 1),
+            }, '刷新'),
           ),
         ),
-        h('div', { className: 'zs-search', style: { marginTop: 8, display: 'flex', gap: 6, alignItems: 'center' } },
+      );
+
+      const toolbar = h('div', { className: 'zs-toolbar' },
+        h('div', { className: 'zs-search' },
           h('input', {
             type: 'search',
             value: query,
             'aria-label': '搜索所有知识库',
-            placeholder: '搜索标题·关键词·正文（两级检索）…',
+            placeholder: '搜索标题 · 关键词 · 正文',
             onChange: (event) => setQuery(event.target.value),
             onKeyDown: (event) => {
               if (event.key === 'Escape') { event.preventDefault(); setQuery(''); }
             },
-            style: Object.assign({}, INPUT_STYLE, { flex: 1, minWidth: 0 }),
           }),
           query ? h('button', {
-            type: 'button',
-            title: '清空搜索',
+            type: 'button', className: 'zs-search-clear', title: '清空搜索', 'aria-label': '清空搜索',
             onClick: () => setQuery(''),
-            style: {
-              padding: '2px 8px', border: '1px solid ' + HAIRLINE, borderRadius: 6,
-              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11.5,
-              cursor: 'pointer', opacity: 0.7,
-            },
-          }, '清空') : null,
-          h('button', {
-            type: 'button',
-            title: '上传文档（txt/md/pdf/docx/xlsx/pptx/html/csv/json）到当前知识库，提取文本并写入 doc-rag 节点',
-            disabled: kbIngesting,
-            onClick: () => { if (kbFileRef.current) kbFileRef.current.click(); },
-            style: {
-              padding: '2px 8px', border: '1px solid ' + HAIRLINE, borderRadius: 6,
-              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11.5,
-              cursor: kbIngesting ? 'default' : 'pointer', opacity: kbIngesting ? 0.5 : 0.9,
-            },
-          }, kbIngesting ? '上传中…' : '上传文档'),
-          h('input', {
-            ref: kbFileRef,
-            type: 'file',
-            'aria-label': '选择要入库的文档',
-            accept: '.txt,.md,.markdown,.pdf,.docx,.xlsx,.pptx,.html,.htm,.csv,.json,.log,.xml',
-            style: { display: 'none' },
-            onChange: (event) => {
-              const picked = event.target.files && event.target.files[0];
-              uploadDocument(picked);
-              event.target.value = '';
-            },
-          }),
+          }, '×') : null,
         ),
-        // 分类 / 层 / 验证态 / 关键词筛选：改了任一条件都会触发一次带过滤的两层检索。
-        h('div', { 'data-kb-filters': 'true', style: { marginTop: 6, display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
-          h('select', {
-            value: kbFilters.layer,
-            'aria-label': '按层筛选',
-            onChange: (event) => setKbFilters((current) => ({ ...current, layer: event.target.value })),
-            style: KB_FILTER_STYLE,
+        h('button', {
+          type: 'button', className: 'zs-btn',
+          title: '上传文档（txt/md/pdf/docx/xlsx/pptx/html/csv/json）到当前知识库，提取文本并写入 doc-rag 节点',
+          disabled: kbIngesting,
+          onClick: () => { if (kbFileRef.current) kbFileRef.current.click(); },
+        }, kbIngesting ? '上传中…' : '上传文档'),
+        h('input', {
+          ref: kbFileRef,
+          type: 'file',
+          'aria-label': '选择要入库的文档',
+          accept: '.txt,.md,.markdown,.pdf,.docx,.xlsx,.pptx,.html,.htm,.csv,.json,.log,.xml',
+          style: { display: 'none' },
+          onChange: (event) => {
+            const picked = event.target.files && event.target.files[0];
+            uploadDocument(picked);
+            event.target.value = '';
           },
-            h('option', { value: '' }, '全部层'),
-            KB_LAYER_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label)),
-          ),
-          h('select', {
-            value: kbFilters.type,
-            'aria-label': '按分类筛选',
-            onChange: (event) => setKbFilters((current) => ({ ...current, type: event.target.value })),
-            style: KB_FILTER_STYLE,
-          },
-            h('option', { value: '' }, '全部分类'),
-            KB_TYPE_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label)),
-          ),
-          h('select', {
-            value: kbFilters.state,
-            'aria-label': '按验证态筛选',
-            onChange: (event) => setKbFilters((current) => ({ ...current, state: event.target.value })),
-            style: KB_FILTER_STYLE,
-          },
-            h('option', { value: '' }, '全部状态'),
-            KB_STATE_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label)),
-          ),
-          h('select', {
-            value: kbFilters.base,
-            'aria-label': '按知识库筛选',
-            onChange: (event) => setKbFilters((current) => ({ ...current, base: event.target.value })),
-            style: KB_FILTER_STYLE,
-          },
-            h('option', { value: '' }, '全部库'),
-            (state.bases || []).map((base) => h('option', { key: base.id, value: base.id }, base.name || base.id)),
-          ),
-          h('input', {
-            type: 'text',
-            value: kbFilters.keyword,
-            'aria-label': '按关键词筛选',
-            placeholder: '关键词…',
-            onChange: (event) => setKbFilters((current) => ({ ...current, keyword: event.target.value })),
-            style: { padding: '2px 5px', border: '1px solid ' + HAIRLINE, borderRadius: 6,
-              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, width: 78 },
-          }),
-          kbHasFilter || query ? h('button', {
-            type: 'button',
-            title: '清空搜索与全部筛选',
-            onClick: () => { setQuery(''); setKbFilters({ layer: '', type: '', state: '', keyword: '', base: '' }); },
-            style: { padding: '2px 6px', border: '1px solid ' + HAIRLINE, borderRadius: 6,
-              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11, cursor: 'pointer', opacity: 0.7 },
-          }, '重置') : null,
-        ),
-        kbIngestNote ? h('div', { 'data-kb-ingest-note': 'true', style: { marginTop: 4, fontSize: 11, opacity: 0.75, lineHeight: 1.45 } },
-          kbIngestNote) : null,
-        lastFocus ? h('div', { style: { marginTop: 4, fontSize: 11, opacity: 0.6 } },
-          '定位：' + lastFocus) : null,
+        }),
+      );
 
-        // While there is a query or a filter the list is the results. Showing both would put the answer somewhere
-        // below the thing it answers about.
-        (kbSearch || kbSearching)
-          ? h('div', { 'data-kb-search': 'on', style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 } },
-            h('div', { style: { fontSize: 11.5, opacity: 0.6, lineHeight: 1.5 } },
-              kbSearching
-                ? '检索中…'
-                : (kbSearch
-                  ? ((kbSearch.total === 0 ? '没有匹配的节点' : kbSearch.total + ' 条命中')
-                    + (kbSearch.tier1 ? ' · 第一层预筛候选 ' + kbSearch.tier1.candidates + ' / 扫描 ' + kbSearch.tier1.scanned : '')
-                    + (kbSearch.tier2 ? ' · 第二层 ' + kbSearch.tier2.stage : '')
-                    + (kbSearch.note ? ' · ' + kbSearch.note : ''))
-                  : '')),
-            // 关键词云：直接点一个词就是按它筛选（再点一次取消）。
+      const chips = h('div', { className: 'zs-chips', 'data-kb-filters': 'true' },
+        h('select', {
+          value: kbFilters.layer, 'aria-label': '按层筛选', className: 'zs-chip-select',
+          onChange: (event) => setKbFilters((current) => ({ ...current, layer: event.target.value })),
+        },
+          h('option', { value: '' }, '全部层'),
+          KB_LAYER_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label)),
+        ),
+        h('select', {
+          value: kbFilters.type, 'aria-label': '按分类筛选', className: 'zs-chip-select',
+          onChange: (event) => setKbFilters((current) => ({ ...current, type: event.target.value })),
+        },
+          h('option', { value: '' }, '全部分类'),
+          KB_TYPE_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label)),
+        ),
+        h('select', {
+          value: kbFilters.state, 'aria-label': '按验证态筛选', className: 'zs-chip-select',
+          onChange: (event) => setKbFilters((current) => ({ ...current, state: event.target.value })),
+        },
+          h('option', { value: '' }, '全部状态'),
+          KB_STATE_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label)),
+        ),
+        h('select', {
+          value: kbFilters.base, 'aria-label': '按知识库筛选', className: 'zs-chip-select',
+          onChange: (event) => setKbFilters((current) => ({ ...current, base: event.target.value })),
+        },
+          h('option', { value: '' }, '全部库'),
+          (state.bases || []).map((base) => h('option', { key: base.id, value: base.id }, base.name || base.id)),
+        ),
+        h('input', {
+          type: 'text', value: kbFilters.keyword, 'aria-label': '按关键词筛选',
+          placeholder: '关键词…', className: 'zs-chip-input',
+          onChange: (event) => setKbFilters((current) => ({ ...current, keyword: event.target.value })),
+        }),
+        kbHasFilter || query ? h('button', {
+          type: 'button', className: 'zs-chip-reset', title: '清空搜索与全部筛选',
+          onClick: () => { setQuery(''); setKbFilters({ layer: '', type: '', state: '', keyword: '', base: '' }); },
+        }, '重置') : null,
+      );
+
+      const metaRow = h('div', { className: 'zs-metarow' },
+        h('div', { className: 'zs-meta-left' },
+          h('span', { className: 'zs-metatext' },
+            bases.length + ' 份，读自 ' + DIR + '/ · 文件和模型改动会自动出现'),
+          h('span', { className: 'zs-diary-toggle' },
+            h('span', null, '日记'),
+            h('button', {
+              type: 'button', role: 'switch',
+              'aria-checked': Boolean(activity && activity.diary),
+              'data-kb-diary': activity && activity.diary ? 'on' : 'off',
+              title: (activity && activity.diary)
+                ? '这个会话正在写日记。点一下关掉。'
+                : '让这个会话在交流告一段落时写一篇日记（只对这个会话生效）',
+              onClick: () => {
+                const next = !(activity && activity.diary);
+                post('diary', { session: sessionId, on: next }).then(
+                  (result) => setActivity((current) => ({
+                    live: Boolean(current && current.live),
+                    diary: Boolean(result && result.diary),
+                    entry: current ? current.entry : null,
+                  })),
+                  () => { /* a refused switch stays as it was */ },
+                );
+              },
+              style: {
+                position: 'relative', width: 34, height: 18, padding: 0, borderRadius: 999,
+                border: '0', cursor: 'pointer', flex: 'none',
+                background: activity && activity.diary ? 'var(--zs-ink)' : 'var(--zs-tint-2)',
+                transition: 'background 120ms ease',
+              },
+            }, h('span', {
+              style: {
+                position: 'absolute', top: 2, left: activity && activity.diary ? 18 : 2,
+                width: 14, height: 14, borderRadius: 999, background: 'var(--zs-card)',
+                transition: 'left 120ms ease',
+              },
+            })),
+            h('span', { className: 'zs-diary-hint' }, '只对本会话'),
+          ),
+        ),
+        h('div', { className: 'zs-scope', role: 'group', 'aria-label': '开关作用于哪一份名单', 'data-kb-scope': scope },
+          h('span', { className: 'zs-scope-label' }, '开关作用于'),
+          ...[['default', '默认（新会话都用它）'], ['session', '仅本会话']].map(([id, label]) => h('button', {
+            key: id, type: 'button',
+            className: 'zs-scope-btn' + (scope === id ? ' is-on' : ''),
+            'aria-pressed': scope === id,
+            title: id === 'default' ? '所有新会话都用这份名单' : '只影响当前这个会话，新会话仍然用默认那份',
+            onClick: () => setScope(id),
+          }, label)),
+          scope === 'session' && !hasOwnSelection
+            ? h('span', { className: 'zs-scope-note' }, '（本会话还没有自己的名单，改一下就会建立）')
+            : null,
+        ),
+      );
+
+      const notices = h(React.Fragment, null,
+        kbIngestNote ? h('div', { className: 'zs-notice', 'data-kb-ingest-note': 'true' }, kbIngestNote) : null,
+        lastFocus ? h('div', { className: 'zs-notice', style: { color: 'var(--zs-ink-3)' } }, '定位：' + lastFocus) : null,
+        saving === 'saving' || (saving && (saving.error || saving.note))
+          ? h('div', {
+              className: 'zs-notice',
+              style: { color: saving.error ? 'var(--zs-danger)' : 'var(--zs-ink-2)' },
+            }, saving.error ? '保存失败：' + saving.error : saving.note ? saving.note : '保存中…')
+          : null,
+      );
+
+      /** 搜索/筛选生效时，主体换成结果列表；关掉后回到列表或详情。 */
+      const searchBlock = (kbSearch || kbSearching)
+        ? h('div', { 'data-kb-search': 'on', className: 'zs-results' },
+            h('div', { className: 'zs-results-head' },
+              h('span', { className: 'zs-results-count' },
+                kbSearching ? '检索中…' : (kbSearch ? (kbSearch.total === 0 ? '没有匹配的节点' : kbSearch.total + ' 条命中') : '')),
+              h('span', { className: 'zs-results-sub' },
+                kbSearch && kbSearch.tier1 ? '第一层候选 ' + kbSearch.tier1.candidates + ' / 扫描 ' + kbSearch.tier1.scanned : '',
+                kbSearch && kbSearch.tier2 ? ' · ' + kbSearch.tier2.stage : '',
+                kbSearch && kbSearch.note ? ' · ' + kbSearch.note : ''),
+            ),
             kbSearch && kbSearch.counts && kbSearch.counts.keywords && kbSearch.counts.keywords.length
-              ? h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } },
-                kbSearch.counts.keywords.slice(0, 10).map((entry) => h('button', {
+              ? h('div', { className: 'zs-tags', style: { marginTop: 10 } },
+                kbSearch.counts.keywords.slice(0, 12).map((entry) => h('button', {
                   key: 'kw-' + entry.word,
                   type: 'button',
+                  className: 'zs-tag zs-tag-btn' + (kbFilters.keyword === entry.word ? ' is-on' : ''),
                   title: '按关键词「' + entry.word + '」筛选',
                   onClick: () => setKbFilters((current) => ({
                     ...current,
                     keyword: current.keyword === entry.word ? '' : entry.word,
                   })),
-                  style: {
-                    padding: '1px 6px', borderRadius: 999, font: 'inherit', fontSize: 10.5,
-                    border: '1px solid ' + (kbFilters.keyword === entry.word ? '#c9761b' : HAIRLINE),
-                    background: 'transparent', color: 'inherit', cursor: 'pointer', opacity: 0.8,
-                  },
                 }, entry.word + ' ' + entry.count)),
-              )
-              : null,
+              ) : null,
             kbSearch && kbSearch.items && kbSearch.items.length
-              ? kbSearch.items.map((hit) => h('button', {
-                key: hit.baseId + '/' + hit.nodeId,
-                type: 'button',
-                onClick: () => {
-                  setOpenId(hit.baseId);
-                  setFocusNode({ nodeId: hit.nodeId, at: Date.now() });
+              ? h('div', { className: 'zs-hit-list' },
+                kbSearch.items.map((hit) => h('button', {
+                  key: hit.baseId + '/' + hit.nodeId,
+                  type: 'button',
+                  className: 'zs-hit',
+                  onClick: () => {
+                    setOpenId(hit.baseId);
+                    setZsView('detail');
+                    setReadView('read');
+                    setReadId(hit.nodeId);
+                    setReadMode('read');
+                    setQuery('');
+                    setKbFilters({ layer: '', type: '', state: '', keyword: '', base: '' });
+                    setFocusNode({ nodeId: hit.nodeId, at: Date.now() });
+                  },
                 },
-                style: {
-                  textAlign: 'left', padding: '7px 9px', borderRadius: 8, font: 'inherit',
-                  border: '1px solid ' + HAIRLINE, background: SURFACE, color: 'inherit',
-                  cursor: 'pointer', display: 'block', width: '100%',
-                },
-              },
-                h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 2 } }, hit.title || hit.nodeId),
-                h('div', { style: { fontSize: 11, opacity: 0.55 } },
-                  hit.baseName
-                  + (hit.typeLabel ? ' · ' + hit.typeLabel : '')
-                  + (hit.layerLabel ? ' · ' + hit.layerLabel : '')
-                  + (hit.stateLabel ? ' · ' + hit.stateLabel : '')
-                  + (typeof hit.score === 'number' && hit.score > 0 ? ' · 分 ' + hit.score : '')),
-                hit.keywords && hit.keywords.length
-                  ? h('div', { style: { marginTop: 2, fontSize: 10.5, opacity: 0.6, overflowWrap: 'anywhere' } },
-                    '关键词：' + hit.keywords.slice(0, 6).join(' / '))
-                  : null,
-                hit.snippet
-                  ? h('div', {
-                    style: {
-                      marginTop: 3, fontSize: 11, opacity: 0.7, lineHeight: 1.45,
-                      overflowWrap: 'anywhere', wordBreak: 'break-word',
-                    },
-                  }, hit.snippet)
-                  : null,
-              ))
-              : null,
+                  h('span', { className: 'zs-hit-main' },
+                    h('span', { className: 'zs-hit-title' }, hit.title || hit.nodeId),
+                    h('span', { className: 'zs-hit-meta' },
+                      hit.baseName
+                      + (hit.typeLabel ? ' · ' + hit.typeLabel : '')
+                      + (hit.layerLabel ? ' · ' + hit.layerLabel : '')
+                      + (hit.stateLabel ? ' · ' + hit.stateLabel : '')
+                      + (typeof hit.score === 'number' && hit.score > 0 ? ' · 分 ' + hit.score : '')),
+                    hit.snippet ? h('span', { className: 'zs-hit-snippet' }, hit.snippet) : null,
+                  ),
+                  hit.keywords && hit.keywords.length
+                    ? h('span', { className: 'zs-hit-kw' }, hit.keywords.slice(0, 3).join(' / '))
+                    : null,
+                )),
+              )
+              : (kbSearch && kbSearch.total === 0 && !kbSearching
+                ? h('div', { className: 'zs-empty' }, '换个关键词，或放宽筛选再看看。')
+                : null),
           )
-          : null,
+        : null;
 
-        h('div', { className: 'zs-meta', style: { marginTop: 2, fontSize: 11.5, opacity: 0.5 } },
-          bases.length + ' 份，读自 ' + DIR + '/ · 文件和模型改动会自动出现'),
+      /* ---- 库卡片：抬头、封面、摘要、标签、待读 ---- */
+      const nodesOf = (base) => (base.nodes || []).filter((node) => node.change !== 'removed');
+      const rootOf = (base) => nodesOf(base).find((node) => !node.parent || node.parent === 'root') || nodesOf(base)[0] || null;
+      const summaryOf = (base) => {
+        const root = rootOf(base);
+        if (!root) return '';
+        return String(root.body || '')
+          .replace(/!\[[^\]]*\]\([^)]*\)/g, '（图片）')
+          .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+          .replace(/\*\*|__|`/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+      };
+      const narrativeOf = (base) => {
+        const root = rootOf(base);
+        if (!root) return [];
+        return String(root.body || '').split(/\n+/)
+          .map((line) => line.replace(/\*\*|__|`/g, '').replace(/^\s*[-*]\s+|^\s*\d+[.)]\s+/, '').trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .map((line) => line.slice(0, 34));
+      };
+      const stampOf = (base) => {
+        const stamps = nodesOf(base).map((node) => node.at).filter(Boolean).sort();
+        return stamps.length ? stamps[stamps.length - 1] : '';
+      };
+      const tagsOf = (base) => {
+        const out = [];
+        for (const node of nodesOf(base)) {
+          for (const word of (Array.isArray(node.tags) ? node.tags : [])) {
+            if (word && !out.includes(word)) out.push(word);
+          }
+          if (out.length >= 3) break;
+        }
+        return out;
+      };
 
-        // Whose list the switches below are editing. Without this the switches would silently write the
-        // session's list and never the default, which is a change nobody could see.
-        // The diary, on its own line and labelled with who it applies to. It is written per conversation, so it
-        // cannot sit inside a row whose selector is about base lists — that read as "开关作用于 写日记".
-        // 日记模式。A track-and-knob rather than a text button: the label names the feature and the switch says
-        // whether it is on, which is what the previous version failed to convey — it repeated "写日记" twice, in the
-        // muted palette, and looked like part of the description.
-        h('div', { className: 'zs-diary', style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 } },
-          h('span', { style: { fontSize: 12 } }, '日记模式'),
-          h('button', {
-            type: 'button',
-            role: 'switch',
-            'aria-checked': Boolean(activity && activity.diary),
-            'data-kb-diary': activity && activity.diary ? 'on' : 'off',
-            title: (activity && activity.diary)
-              ? '这个会话正在写日记。点一下关掉。'
-              : '让这个会话在交流告一段落时写一篇日记（只对这个会话生效）',
-            onClick: () => {
-              const next = !(activity && activity.diary);
-              post('diary', { session: sessionId, on: next }).then(
-                (result) => setActivity((current) => ({
-                  live: Boolean(current && current.live),
-                  diary: Boolean(result && result.diary),
-                  entry: current ? current.entry : null,
-                })),
-                () => { /* a refused switch stays as it was */ },
-              );
-            },
-            style: {
-              position: 'relative', width: 34, height: 18, padding: 0, borderRadius: 999,
-              border: '1px solid ' + HAIRLINE, cursor: 'pointer',
-              background: activity && activity.diary ? 'rgba(201,118,27,0.85)' : 'rgba(128,128,128,0.28)',
-              transition: 'background 120ms ease',
-            },
-          }, h('span', {
-            style: {
-              position: 'absolute', top: 2, left: activity && activity.diary ? 18 : 2,
-              width: 12, height: 12, borderRadius: 999, background: 'Canvas',
-              transition: 'left 120ms ease',
-            },
-          })),
-          h('span', { style: { fontSize: 10.5, opacity: 0.5 } }, '只对本会话'),
-        ),
-        // What the switch actually does, in one line. A switch says whether; it cannot say what.
-        h('div', {
-          style: { fontSize: 10.5, opacity: 0.5, marginTop: 3, lineHeight: 1.55, maxWidth: 300 },
-        }, bases.some((base) => base.readOnly)
-          ? '灵枢知识是只读投影：在灵枢里写入或修改后，点刷新或等文件变化即可看见。'
-          : '开了之后，这个会话在聊到一个段落时会自己写一篇日记 —— 写到名为「日记」的库（没有就建一个）。不按天，也不会在别的会话里写。'),
-        h('div', {
-          className: 'zs-scope',
-          role: 'group',
-          'aria-label': '开关作用于哪一份名单',
-          'data-kb-scope': scope,
-          style: { display: 'flex', gap: 4, marginTop: 8, alignItems: 'center', fontSize: 11.5 },
-        },
-          h('span', { style: { opacity: 0.55 } }, '开关作用于'),
-          ...[
-            ['default', '默认（新会话都用它）'],
-            ['session', '仅本会话'],
-          ].map(([id, label]) => h('button', {
-            key: id,
-            type: 'button',
-            'aria-pressed': scope === id,
-            title: id === 'default'
-              ? '所有新会话都用这份名单'
-              : '只影响当前这个会话，新会话仍然用默认那份',
-            onClick: () => setScope(id),
-            style: {
-              padding: '1px 8px', borderRadius: 6, font: 'inherit', fontSize: 11.5, cursor: 'pointer',
-              border: '1px solid ' + (scope === id ? 'rgba(128,128,128,0.6)' : HAIRLINE),
-              background: scope === id ? 'rgba(128,128,128,0.14)' : 'transparent',
-              color: 'inherit', opacity: scope === id ? 1 : 0.7,
-            },
-          }, label)),
-          scope === 'session' && !hasOwnSelection
-            ? h('span', { style: { opacity: 0.5 } }, '（本会话还没有自己的名单，改一下就会建立）')
-            : null,
-        ),
-
-        h('div', {
-          role: 'group',
-          'aria-label': '知识库',
-          'data-kb-group': 'true',
-          style: { marginTop: 12, display: 'flex', flexDirection: 'column', gap: 7 },
-        }, bases.map((base) => {
-          const isOpen = base.id === openId;
+      const grid = h('div', { className: 'zs-grid', role: 'group', 'aria-label': '知识库', 'data-kb-group': 'true' },
+        bases.map((base) => {
           const isRenaming = renamingId === base.id && !base.readOnly;
           const readOnly = Boolean(base.readOnly);
+          const nodes = nodesOf(base);
+          const unreviewed = unreviewedIn(base).length;
+          const narrative = narrativeOf(base);
+          const tags = tagsOf(base);
+          const openDetail = () => {
+            setOpenId(base.id);
+            setZsView('detail');
+            setReadView('read');
+            setReadMode('read');
+            setReadId(null);
+          };
           return h('div', {
             key: base.id,
+            className: 'zs-card',
             'data-kb-card': base.id,
             'data-lifted': dragging && dragging.id === base.id ? 'true' : undefined,
-            style: {
-              border: '1px solid ' + (isOpen ? 'rgba(128,128,128,0.55)' : HAIRLINE),
-              borderRadius: 9,
-              background: SURFACE,
-              // No `overflow: hidden`: the row menu hangs below the header and would be clipped.
-              // Lifted while it is being dragged, so the row under the pointer is obvious.
-              ...(dragging && dragging.id === base.id
-                ? { boxShadow: ELEVATION, opacity: 0.75, position: 'relative', zIndex: 5 }
-                : {}),
-            },
+            style: dragging && dragging.id === base.id
+              ? { boxShadow: 'var(--zs-shadow)', opacity: 0.8, position: 'relative', zIndex: 5 }
+              : undefined,
           },
-            h('div', {
-              style: {
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '7px 11px',
+            h('button', {
+              type: 'button',
+              className: 'zs-art',
+              'aria-label': '打开知识库：' + (base.name || base.id),
+              onClick: openDetail,
+              onContextMenu: (event) => {
+                event.preventDefault();
+                if (!readOnly) setMenuFor(base.id);
               },
+              onPointerDown: (event) => {
+                if (event.button !== 0) return;
+                const group = event.currentTarget.closest('[data-kb-group]');
+                clearTimeout(holdTimer.current);
+                holdTimer.current = setTimeout(() => {
+                  const rows = [];
+                  if (group) {
+                    group.querySelectorAll('[data-kb-card]').forEach((card) => {
+                      const box = card.getBoundingClientRect();
+                      rows.push({ id: card.getAttribute('data-kb-card'), top: box.top, bottom: box.bottom });
+                    });
+                  }
+                  if (rows.length > 1) {
+                    const row = rows.find((entry) => entry.id === base.id);
+                    setDragging({ id: base.id, rows, group, grabOffset: row ? event.clientY - row.top : 0 });
+                  }
+                }, 300);
+              },
+              onPointerUp: () => clearTimeout(holdTimer.current),
+              onPointerLeave: () => clearTimeout(holdTimer.current),
+              title: '打开「' + (base.name || base.id) + '」；长按拖动排序',
             },
-              isRenaming
-                ? h('input', {
-                    autoFocus: true,
-                    defaultValue: base.name,
-                    'aria-label': '重命名知识库',
-                    onKeyDown: (event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        commitRename(base, event.currentTarget.value);
-                      }
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        setRenamingId(null);
-                      }
-                    },
-                    onBlur: (event) => commitRename(base, event.currentTarget.value),
-                    style: {
-                      flex: '1 1 auto',
-                      minWidth: 0,
-                      boxSizing: 'border-box',
-                      padding: '3px 6px',
-                      border: '1px solid ' + HAIRLINE,
-                      borderRadius: 6,
-                      background: SURFACE_SOLID,
-                      color: 'inherit',
-                      font: 'inherit',
-                      fontSize: 12.5,
-                    },
-                  })
-                : h('button', {
-                    type: 'button',
-                    onClick: () => setOpenId(isOpen ? null : base.id),
-                    onContextMenu: (event) => {
-                      event.preventDefault();
-                      if (!readOnly) setMenuFor(base.id);
-                    },
-                    onPointerDown: (event) => {
-                      if (event.button !== 0) return;
-                      // Read the group now: by the time the timer fires the event has been recycled
-                      // and currentTarget is gone.
-                      const group = event.currentTarget.closest('[data-kb-group]');
-                      clearTimeout(holdTimer.current);
-                      holdTimer.current = setTimeout(() => {
-                        const rows = [];
-                        if (group) {
-                          group.querySelectorAll('[data-kb-card]').forEach((card) => {
-                            const box = card.getBoundingClientRect();
-                            rows.push({
-                              id: card.getAttribute('data-kb-card'),
-                              top: box.top,
-                              bottom: box.bottom,
-                            });
-                          });
-                        }
-                        if (rows.length > 1) {
-          const row = rows.find((entry) => entry.id === base.id);
-          setDragging({
-            id: base.id,
-            rows,
-            group,
-            // How far down the row the pointer was. Without it the row snaps so the pointer sits at its
-            // How far down the row the press landed. A constant for the whole drag: without it the row
-            // snaps so the pointer sits at its top edge, which reads as the row jumping out from under
-            // the cursor.
-            grabOffset: row ? event.clientY - row.top : 0,
-          });
-        }
-                      }, 300);
-                    },
-                    onPointerUp: () => clearTimeout(holdTimer.current),
-                    onPointerLeave: () => clearTimeout(holdTimer.current),
-                    'aria-expanded': isOpen,
-                    title: isOpen
-                      ? '收起节点图（长按可上下拖动排序）'
-                      : '展开节点图（长按拖动排序；右键或 ⋯ 有更多操作）',
-                    style: {
-                      flex: '1 1 auto',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      textAlign: 'left',
-                      padding: 0,
-                      border: 'none',
-                      background: 'none',
-                      color: 'inherit',
-                      font: 'inherit',
-                      fontSize: 12.5,
-                      fontWeight: isOpen ? 600 : 500,
-                      cursor: 'pointer',
-                    },
-                  },
-                    // The chevron is the affordance this row was missing. Nothing said the name
-                    // could be clicked, because the switch beside it took all the visual weight —
-                    // which is how a base someone had just written to became impossible to find.
-                    h('span', {
-                      style: { width: 9, opacity: 0.55, fontSize: 10 },
-                    }, isOpen ? '▾' : '▸'),
-                    base.name,
-                  ),
-              // Only when there is something to accept: a permanent button would be noise on every
-              // row, and the count is what makes a bulk accept an informed one.
-              unreviewedIn(base).length > 0 ? h('button', {
-                type: 'button',
-                title: '把这份知识库里模型改过的节点全部标为已读',
-                onClick: (event) => {
-                  event.stopPropagation();
-                  reviewBase(base);
-                },
-                style: {
-                  flex: '0 0 auto',
-                  padding: '1px 7px',
-                  border: '1px solid ' + HAIRLINE,
-                  borderRadius: 6,
-                  background: 'transparent',
-                  color: 'inherit',
-                  font: 'inherit',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                },
-              }, '已读 ' + unreviewedIn(base).length) : null,
-              readOnly
-                ? h('span', {
-                    title: '只读投影：内容来自灵枢 md_cg，请在灵枢里修改',
-                    style: {
-                      flex: '0 0 auto', padding: '1px 7px', border: '1px solid ' + HAIRLINE,
-                      borderRadius: 6, fontSize: 10.5, opacity: 0.7, whiteSpace: 'nowrap',
-                    },
-                  }, '只读')
-                : h(Switch, {
-                    checked: Boolean(enabled[base.id]),
-                    label: base.name + (enabled[base.id] ? '：已开启' : '：已关闭'),
-                    onChange: (next) => toggleBase(base.id, next),
-                  }),
-              // A visible way in. A right-click menu is invisible on its own, and the last time
-              // something here was clickable with no hint, a base became impossible to find.
-              readOnly ? null : h('button', {
-                type: 'button',
-                onClick: () => setMenuFor(menuFor === base.id ? null : base.id),
-                'aria-haspopup': 'menu',
-                'aria-expanded': menuFor === base.id,
-                'aria-label': base.name + '：更多操作',
-                title: '更多操作（也可以右键库名）',
-                style: {
-                  width: 22,
-                  height: 22,
-                  boxSizing: 'border-box',
-                  padding: 0,
-                  lineHeight: '18px',
-                  border: '1px solid ' + HAIRLINE,
-                  borderRadius: 6,
-                  background: 'transparent',
-                  color: 'inherit',
-                  font: 'inherit',
-                  fontSize: 13,
-                  cursor: 'pointer',
-                  opacity: 0.75,
-                },
-              }, '⋯'),
-              !readOnly && menuFor === base.id ? h('div', {
-                'data-kb-menu': 'true',
-                role: 'menu',
-                style: MENU_STYLE,
-              },
-                h('button', {
-                  type: 'button',
-                  role: 'menuitem',
-                  onClick: () => {
-                    setMenuFor(null);
-                    setRenamingId(base.id);
-                  },
-                  style: MENU_ITEM_STYLE,
-                }, '重命名'),
-                h('button', {
-                  type: 'button',
-                  role: 'menuitem',
-                  onClick: () => {
-                    setMenuFor(null);
-                    setConfirmingId(base.id);
-                  },
-                  style: MENU_ITEM_STYLE,
-                }, '删除'),
-              ) : null,
+              h('span', { className: 'zs-doc' },
+                h('span', { className: 'zs-doc-title' }, base.name || base.id),
+                narrative.length
+                  ? narrative.map((line, index) => h('span', { key: 'l' + index, className: 'zs-doc-row' },
+                    h('span', { className: 'zs-doc-dot' }),
+                    h('span', { className: 'zs-doc-text' }, line),
+                  ))
+                  : h('span', { className: 'zs-doc-empty' }, '还没有正文'),
+              ),
+              unreviewed > 0 ? h('span', { className: 'zs-art-badge' }, unreviewed + ' 处待读') : null,
             ),
-            confirmingId === base.id ? h('div', {
-              style: {
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-                padding: '0 11px 10px',
-                fontSize: 11.5,
-                lineHeight: 1.5,
-              },
-            },
-              h('span', null,
-                '删除「' + base.name + '」？文件会移到 .dsh-dev-knowledge/.removed/，可以手动恢复。'),
-              h('button', {
-                type: 'button',
-                onClick: () => confirmRemove(base),
-                style: {
-                  padding: '2px 9px',
-                  border: '1px solid rgba(192,57,43,0.5)',
-                  borderRadius: 7,
-                  background: 'transparent',
-                  color: '#c0392b',
-                  font: 'inherit',
-                  fontSize: 11.5,
-                  cursor: 'pointer',
+            h('div', { className: 'zs-card-body' },
+              h('div', { className: 'zs-card-head' },
+                isRenaming
+                  ? h('input', {
+                      autoFocus: true,
+                      defaultValue: base.name,
+                      'aria-label': '重命名知识库',
+                      className: 'zs-rename',
+                      onKeyDown: (event) => {
+                        if (event.key === 'Enter') { event.preventDefault(); commitRename(base, event.currentTarget.value); }
+                        if (event.key === 'Escape') { event.preventDefault(); setRenamingId(null); }
+                      },
+                      onBlur: (event) => commitRename(base, event.currentTarget.value),
+                    })
+                  : h('button', {
+                      type: 'button',
+                      className: 'zs-card-title',
+                      title: '打开「' + (base.name || base.id) + '」',
+                      onClick: openDetail,
+                      onContextMenu: (event) => {
+                        event.preventDefault();
+                        if (!readOnly) setMenuFor(base.id);
+                      },
+                    }, base.name || base.id),
+                unreviewed > 0 ? h('button', {
+                  type: 'button',
+                  className: 'zs-pill',
+                  title: '把这份知识库里模型改过的节点全部标为已读',
+                  onClick: (event) => { event.stopPropagation(); reviewBase(base); },
+                }, '已读 ' + unreviewed) : null,
+                h('button', {
+                  type: 'button',
+                  className: 'zs-icon-btn',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': menuFor === base.id,
+                  'aria-label': (base.name || base.id) + '：更多操作',
+                  title: '更多操作（也可以右键库名）',
+                  onClick: () => setMenuFor(menuFor === base.id ? null : base.id),
+                }, '⋯'),
+                !readOnly && menuFor === base.id ? h('div', {
+                  'data-kb-menu': 'true',
+                  role: 'menu',
+                  style: MENU_STYLE,
+                  onClick: (event) => event.stopPropagation(),
                 },
-              }, '确定删除'),
-              h('button', {
-                type: 'button',
-                onClick: () => setConfirmingId(null),
-                style: {
-                  padding: '2px 9px',
-                  border: '1px solid transparent',
-                  borderRadius: 7,
-                  background: 'transparent',
-                  color: 'inherit',
-                  font: 'inherit',
-                  fontSize: 11.5,
-                  cursor: 'pointer',
-                  opacity: 0.7,
-                },
-              }, '取消'),
-            ) : null,
-            // Kept mounted while collapsed, so the height can be measured before it opens.
-            h(Collapsible, { open: isOpen },
-              h('div', { style: { padding: '0 11px 12px' } },
-              // Inside the map the base is `base`; `open` is the same object whenever this
-              // branch renders, and the callbacks below are written against it.
-              base.nodes && base.nodes.length ? null : h(Note, null, '这份库里还没有节点。'),
-              h(DiaryOrTree, {
-                nodeInjection: nodeInjection[base.id] || {},
-                defaultInjection: injectionDefaults[base.id] || 'index',
-                onInjection: (nodeId, mode) => post('nodeInject', { base: base.id, node: nodeId, mode })
+                  h('button', {
+                    type: 'button', role: 'menuitem',
+                    onClick: () => { setMenuFor(null); setRenamingId(base.id); },
+                    style: MENU_ITEM_STYLE,
+                  }, '重命名'),
+                  h('button', {
+                    type: 'button', role: 'menuitem',
+                    onClick: () => { setMenuFor(null); setConfirmingId(base.id); },
+                    style: MENU_ITEM_STYLE,
+                  }, '删除'),
+                ) : null,
+              ),
+              h('div', { className: 'zs-card-meta' },
+                nodes.length + ' 个节点'
+                + (stampOf(base) ? ' · 更新于 ' + shortWhen(stampOf(base)) : '')
+                + (readOnly ? ' · 只读' : '')),
+              h('p', { className: 'zs-card-desc' }, summaryOf(base) || '这个库还没有内容。'),
+              confirmingId === base.id ? h('div', { className: 'zs-confirm' },
+                h('span', null, '删除「' + (base.name || base.id) + '」？文件会移到 ' + DIR + '/.removed/，可以手动恢复。'),
+                h('button', {
+                  type: 'button', className: 'zs-btn zs-btn-danger',
+                  onClick: () => confirmRemove(base),
+                }, '确定删除'),
+                h('button', {
+                  type: 'button', className: 'zs-btn',
+                  onClick: () => setConfirmingId(null),
+                }, '取消'),
+              ) : null,
+              h('div', { className: 'zs-card-foot' },
+                h('div', { className: 'zs-tags' },
+                  tags.length
+                    ? tags.map((label) => h('span', { key: 't-' + label, className: 'zs-tag' }, label))
+                    : h('span', { className: 'zs-tag' }, readOnly ? '灵枢投影' : '工作区文件'),
+                ),
+                h('button', {
+                  type: 'button', className: 'zs-go',
+                  onClick: openDetail,
+                }, '打开 →'),
+              ),
+            ),
+          );
+        }),
+      );
+
+      /* ---- 详情：阅读视图（节点列表 + 文章） ---- */
+      const detailNodes = detailBase ? layout(detailBase.nodes || []).filter((entry) => entry.node.change !== 'removed') : [];
+      const detailEdits = detailBase ? (edits[detailBase.id] || {}) : {};
+      const selectedEntry = detailNodes.find((entry) => entry.node.id === readId)
+        || detailNodes.find((entry) => focus && focus.base === detailBase.id && entry.node.id === focus.node)
+        || detailNodes[0] || null;
+      const shownNode = selectedEntry ? Object.assign({}, selectedEntry.node, detailEdits[selectedEntry.node.id] || {}) : null;
+      const readOnlyBase = Boolean(detailBase && detailBase.readOnly);
+
+      const openRead = (nodeId) => { setReadId(nodeId); setReadMode('read'); };
+      const saveRead = (nodeId, patch) => {
+        post('changes', { base: detailBase.id, edits: [{ node: nodeId, ...patch }] }).then(() => {
+          patchNodeLocally(detailBase.id, nodeId, { ...patch, change: undefined });
+          setReadMode('read');
+        }).catch(() => {});
+      };
+      const reviewNode = (nodeId) => {
+        post('changes', { base: detailBase.id, review: [nodeId] })
+          .then(() => patchNodeLocally(detailBase.id, nodeId, { change: undefined }))
+          .catch(() => {});
+      };
+      const sendNodeToChat = (nodeId) => {
+        const found = (detailBase.nodes || []).find((entry) => entry.id === nodeId);
+        if (!found) return;
+        return attachNode(found, detailBase.name, sessionId).then(({ ok, problem }) => {
+          if (ok) { setSaving({ note: '已作为附件送进会话：' + found.title }); return; }
+          const quoted = '《' + detailBase.name + ' · ' + found.title + '》' + (found.body ? '\n' + found.body : '');
+          const textProblem = insertText(quoted, sessionId);
+          setSaving(textProblem
+            ? { error: '送进会话失败：附件方式——' + problem + '；文字方式——' + textProblem }
+            : { note: '已作为文字送进会话（附件方式没成功：' + problem + '）' });
+        });
+      };
+      const createReadNode = () => {
+        post('createNode', { base: detailBase.id, title: '新节点', body: '', parent: null }).then((result) => {
+          setTick((current) => current + 1);
+          if (result && result.node) { setReadId(result.node); setReadMode('edit'); }
+        }, (error) => setSaving({ error: '新建节点失败：' + (error && error.message ? error.message : error) }));
+      };
+
+      const nodeList = h('div', { className: 'zs-nodelist', role: 'tablist', 'aria-label': detailBase ? (detailBase.name || detailBase.id) + ' 的节点' : '节点' },
+        h('div', { className: 'zs-nodelist-head' },
+          h('span', { className: 'zs-nodelist-title' }, '节点 · ' + detailNodes.length),
+          h('button', {
+            type: 'button', className: 'zs-icon-btn', title: '新建节点',
+            onClick: createReadNode,
+          }, '＋'),
+        ),
+        detailNodes.map((entry) => {
+          const node = Object.assign({}, entry.node, detailEdits[entry.node.id] || {});
+          const active = selectedEntry && selectedEntry.node.id === entry.node.id;
+          const gone = node.change === 'removed';
+          return h('button', {
+            key: node.id,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': active,
+            className: 'zs-nodeitem' + (active ? ' is-on' : '') + (gone ? ' is-gone' : ''),
+            style: { paddingLeft: 10 + Math.min(entry.depth, 4) * 12 },
+            onClick: () => openRead(node.id),
+          },
+            h('span', { className: 'zs-nodeitem-title' }, node.title || '（无标题）'),
+            h('span', { className: 'zs-nodeitem-meta' },
+              h('span', null, node.id),
+              node.change && node.change !== 'removed' ? h('span', { className: 'zs-nodeitem-dot', title: node.change === 'added' ? '新增' : '修改' }) : null,
+            ),
+          );
+        }),
+        detailNodes.length === 0 ? h('div', { className: 'zs-empty', style: { padding: '20px 8px' } }, '这个库还没有节点') : null,
+      );
+
+      const article = shownNode ? h('article', { className: 'zs-article', 'aria-label': shownNode.title || shownNode.id },
+        readMode === 'edit' && !readOnlyBase
+          ? h('div', { className: 'zs-edit' },
+              h('input', {
+                className: 'zs-edit-title',
+                value: readDraft.title,
+                'aria-label': '节点标题',
+                onChange: (event) => setReadDraft((current) => ({ ...current, title: event.target.value })),
+              }),
+              h('textarea', {
+                className: 'zs-edit-body',
+                value: readDraft.body,
+                rows: Math.max(10, Math.min(24, String(readDraft.body || '').split('\n').length + 2)),
+                'aria-label': '节点内容',
+                onChange: (event) => setReadDraft((current) => ({ ...current, body: event.target.value })),
+              }),
+              h('div', { className: 'zs-edit-actions' },
+                h('button', {
+                  type: 'button', className: 'zs-btn',
+                  onClick: () => saveRead(shownNode.id, { title: readDraft.title, body: readDraft.body }),
+                }, '保存'),
+                h('button', {
+                  type: 'button', className: 'zs-btn',
+                  onClick: () => setReadMode('read'),
+                }, '取消'),
+                h('span', { className: 'zs-edit-hint' }, '保存后立刻写回文件'),
+              ),
+            )
+          : h(React.Fragment, null,
+              h('div', { className: 'zs-article-head' },
+                h('div', { className: 'zs-article-titlewrap' },
+                  h('div', { className: 'zs-article-kicker' }, '节点 ' + shownNode.id),
+                  h('h2', { className: 'zs-article-title' }, shownNode.title || '（无标题）'),
+                  h('div', { className: 'zs-article-meta' },
+                    shownNode.at ? '更新于 ' + shortWhen(shownNode.at) : '',
+                    shownNode.by ? ' · ' + ((names && names[shownNode.by]) || '一个会话') : '',
+                    shownNode.type ? ' · ' + kbLabelOf(KB_TYPE_OPTIONS, shownNode.type, shownNode.type) : '',
+                    shownNode.layer ? ' · ' + kbLabelOf(KB_LAYER_OPTIONS, shownNode.layer, shownNode.layer) : '',
+                    shownNode.state ? ' · ' + kbLabelOf(KB_STATE_OPTIONS, shownNode.state, shownNode.state) : ''),
+                ),
+                h('div', { className: 'zs-article-actions' },
+                  readOnlyBase ? null : h('button', {
+                    type: 'button', className: 'zs-btn',
+                    onClick: () => { setReadDraft({ title: shownNode.title || '', body: shownNode.body || '' }); setReadMode('edit'); },
+                  }, '编辑'),
+                  h('button', {
+                    type: 'button', className: 'zs-btn', title: '把这一条作为附件送进当前会话',
+                    onClick: () => { sendNodeToChat(shownNode.id); },
+                  }, '送进对话'),
+                  h('button', {
+                    type: 'button', className: 'zs-btn', title: '这个节点被改过几次、每次改了什么',
+                    onClick: () => showHistory(detailBase.id, shownNode.id),
+                  }, '修改历史'),
+                  shownNode.change ? h('button', {
+                    type: 'button', className: 'zs-btn', title: '看过了 —— 清掉这个复核标记',
+                    onClick: () => reviewNode(shownNode.id),
+                  }, '标记已读') : null,
+                  shownNode.change === 'removed'
+                    ? (readOnlyBase ? null : h('button', {
+                        type: 'button', className: 'zs-btn zs-btn-danger',
+                        title: '从文件里彻底删掉这个节点，无法撤销',
+                        onClick: () => {
+                          patchNodeLocally(detailBase.id, shownNode.id, { change: 'removed' });
+                          post('purgeNode', { base: detailBase.id, node: shownNode.id }).then(() => setTick((current) => current + 1), (error) => {
+                            setSaving({ error: '彻底删除失败：' + (error && error.message ? error.message : error) });
+                          });
+                        },
+                      }, '彻底删除'))
+                    : (readOnlyBase ? null : h('button', {
+                        type: 'button', className: 'zs-btn zs-btn-danger',
+                        title: '标记为已废弃：节点保留并变灰，不再注入给模型，孩子上提到它的父节点',
+                        onClick: () => {
+                          patchNodeLocally(detailBase.id, shownNode.id, { change: 'removed' });
+                          post('removeNode', { base: detailBase.id, node: shownNode.id }).catch(() => {});
+                        },
+                      }, '废弃')),
+                ),
+              ),
+              shownNode.body
+                ? h('div', { className: 'zs-article-body' }, renderMarkdown(shownNode.body, 'read' + shownNode.id))
+                : h('div', { className: 'zs-empty', style: { textAlign: 'left', padding: '22px 0' } }, '这一条还没有正文。'),
+            )
+      ) : h('div', { className: 'zs-empty' }, '从左边选一个节点开始阅读。');
+
+      const reader = h('div', { className: 'zs-readwrap' }, nodeList, article);
+
+      const detailCall = detailBase ? h(DiaryOrTree, {
+                nodeInjection: nodeInjection[detailBase.id] || {},
+                defaultInjection: injectionDefaults[detailBase.id] || 'index',
+                onInjection: (nodeId, mode) => post('nodeInject', { base: detailBase.id, node: nodeId, mode })
                   .then((result) => setNodeInjection(result.nodeInject || {})).catch(() => {}),
                 onReplyAction: (action, payload) => post(action, payload, true),
-            // Only the base whose canvas is actually on screen may take the request.
+            // Only the detailBase whose canvas is actually on screen may take the request.
             //
-            // `Tree` is mounted for every base, not just the open one, and each copy received the same
+            // `Tree` is mounted for every detailBase, not just the open one, and each copy received the same
             // `focusNode`. The first one in the list consumed it — and cleared it — so the canvas you were
             // looking at never saw it. That is why a request appeared to do nothing at all: it had already
-            // been spent somewhere off screen. Search escaped this by opening the target base in the same
+            // been spent somewhere off screen. Search escaped this by opening the target detailBase in the same
             // batch, which is a coincidence of how it was written, not a property of the mechanism.
-            focusNode: isOpen && focusNode
-              && (base.nodes || []).some((item) => item.id === focusNode.nodeId)
+            focusNode: focusNode
+              && (detailBase.nodes || []).some((item) => item.id === focusNode.nodeId)
               ? focusNode : null,
             // The result of a locate request, shown under the search box. Three outcomes, and each one says
             // which half is broken: `centred` means the canvas moved; `unknown-node` means the request
@@ -6351,21 +7051,21 @@ function estimateBox(node) {
             labels,
             names,
                 onResetLayout: resetArrangement,
-                shape: shapes[base.id] || 'layers',
+                shape: shapes[detailBase.id] || 'layers',
                 widths,
-                nodeWidths: nodeWidths[base.id] || {},
+                nodeWidths: nodeWidths[detailBase.id] || {},
                 onSetWidth: (nodeId, value) => {
                   // Optimistic, then written. A width is presentation; the box redraws immediately and
                   // the file catches up.
                   if (nodeId) {
                     setNodeWidths((current) => Object.assign({}, current, {
-                      [base.id]: Object.assign({}, current[base.id], { [nodeId]: value }),
+                      [detailBase.id]: Object.assign({}, current[detailBase.id], { [nodeId]: value }),
                     }));
                   } else {
-                    setWidths((current) => Object.assign({}, current, { [base.id]: value }));
+                    setWidths((current) => Object.assign({}, current, { [detailBase.id]: value }));
                   }
                   post('width', {
-                    base: base.id,
+                    base: detailBase.id,
                     node: nodeId || undefined,
                     width: value && typeof value === 'object' ? value.w : value,
                     height: value && typeof value === 'object' ? value.h : undefined,
@@ -6378,21 +7078,21 @@ function estimateBox(node) {
                     setSaving({ error: '设置宽度失败：' + (error && error.message ? error.message : error) });
                   });
                 },
-                // Built in this scope: `base` and `post` both live here, and reaching for either
+                // Built in this scope: `detailBase` and `post` both live here, and reaching for either
                 // from Tree compiles fine and throws on click. The scope check caught exactly that.
                 onSendToChat: (nodeId) => {
-                  const node = (base.nodes || []).find((entry) => entry.id === nodeId);
+                  const node = (detailBase.nodes || []).find((entry) => entry.id === nodeId);
                   if (!node) return;
                   // Attachment first: a node with a page of text in the composer makes the composer
                   // unreadable, and the file is what the model can read in full anyway.
-                  return attachNode(node, base.name, sessionId).then(({ ok, problem }) => {
+                  return attachNode(node, detailBase.name, sessionId).then(({ ok, problem }) => {
                     if (ok) {
                       setSaving({ note: '已作为附件送进会话：' + node.title });
                       return;
                     }
                     // The fallback is the inline insert, and it announces itself. A silent fallback
                     // would hide the fact that the attachment path is broken.
-                    const quoted = '《' + base.name + ' · ' + node.title + '》'
+                    const quoted = '《' + detailBase.name + ' · ' + node.title + '》'
                       + (node.body ? '\n' + node.body : '');
                     const textProblem = insertText(quoted, sessionId);
                     setSaving(textProblem
@@ -6424,11 +7124,11 @@ function estimateBox(node) {
                 }),
                 onRevertNode: (nodeId) => {
                   // One node at a time: the same route the right-click menu uses, so the two cannot drift.
-                  post('revert', { base: base.id, node: nodeId }).then(() => setTick((current) => current + 1)).catch(() => {});
+                  post('revert', { base: detailBase.id, node: nodeId }).then(() => setTick((current) => current + 1)).catch(() => {});
                 },
                 onPurgeNode: (nodeId) => {
-                  patchNodeLocally(base.id, nodeId, { change: 'removed' });
-                  post('purgeNode', { base: base.id, node: nodeId }).then(() => {
+                  patchNodeLocally(detailBase.id, nodeId, { change: 'removed' });
+                  post('purgeNode', { base: detailBase.id, node: nodeId }).then(() => {
                     // Re-read rather than patching locally: a purged node is gone from the file, and the
                     // panel's copy has to stop containing it.
                     setTick((current) => current + 1);
@@ -6437,7 +7137,7 @@ function estimateBox(node) {
                   });
                 },
                 onCreateNode: (parent) => post('createNode', {
-                  base: base.id,
+                  base: detailBase.id,
                   title: '新节点',
                   body: '',
                   parent: parent == null ? undefined : parent,
@@ -6458,7 +7158,7 @@ function estimateBox(node) {
                  * sits in the tree is changed deliberately, with Alt+drag, not as a side effect of creating one.
                  */
                 onCreateChild: (nodeId) => post('createNode', {
-                  base: base.id,
+                  base: detailBase.id,
                   title: '新节点',
                   body: '',
                   parent: nodeId,
@@ -6470,56 +7170,56 @@ function estimateBox(node) {
                   return null;
                 }),
                 onRemoveNode: (nodeId) => {
-                  patchNodeLocally(base.id, nodeId, { change: 'removed' });
-                  post('removeNode', { base: base.id, node: nodeId }).catch(() => {});
+                  patchNodeLocally(detailBase.id, nodeId, { change: 'removed' });
+                  post('removeNode', { base: detailBase.id, node: nodeId }).catch(() => {});
                 },
-                onSetShape: (next) => chooseShape(base, next),
-                focusId: focus && focus.base === base.id ? focus.node : null,
-                colors: colors[base.id] || {},
+                onSetShape: (next) => chooseShape(detailBase, next),
+                focusId: focus && focus.detailBase === detailBase.id ? focus.node : null,
+                colors: colors[detailBase.id] || {},
                 onColor: (nodeId, hex) => {
                   // Optimistic: the stripe changes on the press, and the write follows. A failure
                   // leaves the panel showing a colour the file does not have, which the next load
                   // corrects — the alternative is a visible lag on every swatch press.
                   setColors((current) => {
-                    const forBase = Object.assign({}, current[base.id] || {});
+                    const forBase = Object.assign({}, current[detailBase.id] || {});
                     if (hex) forBase[nodeId] = hex;
                     else delete forBase[nodeId];
-                    return Object.assign({}, current, { [base.id]: forBase });
+                    return Object.assign({}, current, { [detailBase.id]: forBase });
                   });
-                  post('color', { base: base.id, node: nodeId, color: hex }).catch(() => {});
+                  post('color', { base: detailBase.id, node: nodeId, color: hex }).catch(() => {});
                 },
-                base,
+                base: detailBase,
             fullscreen,
             // Body owns which view is on screen, so the canvas only asks.
-            onShowHistory: (nodeId) => showHistory(base.id, nodeId),
-            positions: positions[base.id] || {},
-            collapsedNodes: collapsed[base.id],
-            onCollapse: (operation) => changeCollapsed(base, operation),
+            onShowHistory: (nodeId) => showHistory(detailBase.id, nodeId),
+            positions: positions[detailBase.id] || {},
+            collapsedNodes: collapsed[detailBase.id],
+            onCollapse: (operation) => changeCollapsed(detailBase, operation),
             onArrange: (updated) => {
-              setPositions((current) => ({ ...current, [base.id]: updated }));
-              post('layout', { base: base.id, positions: updated }).catch(() => {});
+              setPositions((current) => ({ ...current, [detailBase.id]: updated }));
+              post('layout', { base: detailBase.id, positions: updated }).catch(() => {});
             },
             onMove: (nodeId, x, y) => {
               const updated = {
-                ...(positions[base.id] || {}),
+                ...(positions[detailBase.id] || {}),
                 [nodeId]: { x: Math.round(x), y: Math.round(y) },
               };
-              setPositions((current) => ({ ...current, [base.id]: updated }));
-              // The whole map for this base, so the request is idempotent and a lost one
+              setPositions((current) => ({ ...current, [detailBase.id]: updated }));
+              // The whole map for this detailBase, so the request is idempotent and a lost one
               // cannot leave half the boxes behind.
-              post('layout', { base: base.id, positions: updated }).catch(() => {});
+              post('layout', { base: detailBase.id, positions: updated }).catch(() => {});
             },
-            extraLinks: drafts[base.id] || [],
-            edits: edits[base.id] || {},
+            extraLinks: drafts[detailBase.id] || [],
+            edits: edits[detailBase.id] || {},
             onEdit: (nodeId, patch) => {
               setEdits((current) => ({
                 ...current,
-                [base.id]: {
-                  ...(current[base.id] || {}),
-                  [nodeId]: { ...((current[base.id] || {})[nodeId] || {}), ...patch },
+                [detailBase.id]: {
+                  ...(current[detailBase.id] || {}),
+                  [nodeId]: { ...((current[detailBase.id] || {})[nodeId] || {}), ...patch },
                 },
               }));
-              post('changes', { base: base.id, edits: [{ node: nodeId, ...patch }] })
+              post('changes', { base: detailBase.id, edits: [{ node: nodeId, ...patch }] })
                 .then(() => {
                   // Saved, so the draft is no longer a draft — it is what is on disk, and the
                   // "not saved" mark has to go with it. It never did, which is why the warning dot
@@ -6528,33 +7228,33 @@ function estimateBox(node) {
                   // Compared rather than cleared outright: another edit can land while this request
                   // is in flight, and that one is still unsaved and must keep its mark.
                   setEdits((current) => {
-                    const forBase = { ...(current[base.id] || {}) };
+                    const forBase = { ...(current[detailBase.id] || {}) };
                     const pending = forBase[nodeId];
                     if (pending && !Object.keys(patch).every((key) => pending[key] === patch[key])) {
                       return current;
                     }
                     delete forBase[nodeId];
-                    return { ...current, [base.id]: forBase };
+                    return { ...current, [detailBase.id]: forBase };
                   });
                   // The host cleared this node's review marker, because editing it is the act
                   // of looking at it.
-                  patchNodeLocally(base.id, nodeId, { ...patch, change: undefined });
+                  patchNodeLocally(detailBase.id, nodeId, { ...patch, change: undefined });
                 })
                 .catch(() => {});
             },
             onReview: (nodeId) => {
-              post('changes', { base: base.id, review: [nodeId] })
-                .then(() => patchNodeLocally(base.id, nodeId, { change: undefined }))
+              post('changes', { base: detailBase.id, review: [nodeId] })
+                .then(() => patchNodeLocally(detailBase.id, nodeId, { change: undefined }))
                 .catch(() => {});
             },
             onLink: (from, to) => {
-              const existing = (base.links || []).concat(drafts[base.id] || []);
+              const existing = (detailBase.links || []).concat(drafts[detailBase.id] || []);
               if (existing.some((link) => link.from === from && link.to === to)) return;
               setDrafts((current) => ({
                 ...current,
-                [base.id]: (current[base.id] || []).concat([{ from, to }]),
+                [detailBase.id]: (current[detailBase.id] || []).concat([{ from, to }]),
               }));
-              post('changes', { base: base.id, links: [{ from, to }] }).catch(() => {});
+              post('changes', { base: detailBase.id, links: [{ from, to }] }).catch(() => {});
             },
             /**
              * Make one node the parent of another — the panel's only structural gesture.
@@ -6564,7 +7264,7 @@ function estimateBox(node) {
              * as the panel guessed it rather than as the file has it.
              */
             onParent: (nodeId, parentId) => {
-              post('parent', { base: base.id, node: nodeId, parent: parentId })
+              post('parent', { base: detailBase.id, node: nodeId, parent: parentId })
                 .then(() => setTick((current) => current + 1))
                 .catch((error) => setSaving({
                   error: '改父子关系失败：' + (error && error.message ? error.message : error),
@@ -6579,69 +7279,81 @@ function estimateBox(node) {
              * looks like, which is exactly the kind of quiet divergence this codebase keeps paying for.
              */
             onSetLinkNote: (from, to, note) => {
-              post('linkNote', { base: base.id, from, to, note })
-                .then(() => load())
+              post('linkNote', { base: detailBase.id, from, to, note })
+                .then(() => setTick((current) => current + 1))
                 .catch(() => {});
             },
-          }),
-          // The condition must include `note`, not only the text below. It did not, so every note this
-          // panel produced was written and never rendered — including the one explaining why a node
-          // arrived as text instead of an attachment.
-          saving === 'saving' || (saving && (saving.error || saving.note))
-            ? h('div', {
-                style: {
-                  marginTop: 8, fontSize: 11.5,
-                  color: saving.error ? '#c0392b' : 'inherit',
-                  // A note is as important as an error here: it is the only thing that says which path
-                  // ran. Dimming it is how it went unread.
-                  opacity: 1,
-                },
-              }, saving.error ? '保存失败：' + saving.error
-                : saving.note ? saving.note : '保存中…')
-            : null,
-          drafts[base.id] && drafts[base.id].length
-            ? h('div', {
-                style: {
-                  marginTop: 8, display: 'flex', alignItems: 'center', gap: 8,
-                  fontSize: 11.5, opacity: 0.65, flexWrap: 'wrap',
-                },
-              },
-                h('span', null, '这次连的 ' + drafts[base.id].length + ' 条关联'),
-                h('button', {
-                  type: 'button',
-                  onClick: undoLast,
-                  style: {
-                    padding: '2px 9px',
-                    border: '1px solid ' + HAIRLINE,
-                    borderRadius: 7,
-                    background: 'transparent',
-                    color: 'inherit',
-                    font: 'inherit',
-                    fontSize: 11.5,
-                    cursor: 'pointer',
-                  },
-                }, '撤销最后一条'),
-                h('span', null, '（或 Ctrl+Z；已经写进文件的连线要从文件里删）'),
-              )
-            : null,
+      }) : null;
+
+      const detail = detailBase ? h('div', { className: 'zs-detail' },
+        h('button', {
+          type: 'button', className: 'zs-back',
+          onClick: () => { setZsView('library'); setReadMode('read'); },
+        }, '← 全部知识库'),
+        h('div', { className: 'zs-detail-head' },
+          h('div', { className: 'zs-detail-titlewrap' },
+            h('div', { className: 'zs-eyebrow' }, '知识库'),
+            h('h1', { className: 'zs-h1' }, detailBase.name || detailBase.id),
+            h('div', { className: 'zs-detail-meta' },
+              nodesOf(detailBase).length + ' 个节点'
+              + (stampOf(detailBase) ? ' · 更新于 ' + shortWhen(stampOf(detailBase)) : '')
+              + (detailReadOnly ? ' · 只读投影' : ' · 文件 ' + DIR + '/' + detailBase.id + '.json')),
+          ),
+          h('div', { className: 'zs-detail-actions' },
+            detailReadOnly
+              ? h('span', { className: 'zs-pill', title: '只读投影：内容来自灵枢 md_cg，请在灵枢里修改' }, '只读')
+              : h('span', { className: 'zs-diary-toggle' },
+                  h('span', null, '给模型看'),
+                  h(Switch, {
+                    checked: Boolean(enabled[detailBase.id]),
+                    label: (detailBase.name || detailBase.id) + (enabled[detailBase.id] ? '：已开启' : '：已关闭'),
+                    onChange: (next) => toggleBase(detailBase.id, next),
+                  }),
+                ),
+            isDiaryBase ? null : h('div', { className: 'zs-seg', role: 'group', 'aria-label': '详情视图' },
+              [['read', '阅读'], ['canvas', '画布']].map(([id, label]) => h('button', {
+                key: id, type: 'button',
+                className: 'zs-seg-btn' + (readView === id ? ' is-on' : ''),
+                'aria-pressed': readView === id,
+                onClick: () => setReadView(id),
+              }, label)),
+            ),
+          ),
+        ),
+        h('div', { className: 'zs-canvas-wrap', style: readView === 'canvas' ? undefined : { border: '0', padding: 0, background: 'transparent', marginTop: 8 } },
+          isDiaryBase
+            ? detailCall
+            : h(React.Fragment, null,
+                readView === 'canvas'
+                  ? h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 } },
+                      h('span', { className: 'zs-legendsub' }, '画布：拖动、连线、右键菜单编辑结构'),
+                    )
+                  : null,
+                h('div', { style: { display: readView === 'canvas' ? 'block' : 'none' } }, detailCall),
+                readView === 'read' ? reader : null,
               ),
-            )
-          );
-        })),
-        open ? h(Note, null,
-          '键盘：Tab 走到节点，回车编辑，Shift+回车开始连线，再到目标节点回车完成。',
-          h('br'),
-          '按下后没等到长按就松手的那一下不移动也不编辑 —— 免得误触改到位置。',
-          h('br'),
-          '＋ 新增 · ~ 修改 · − 已废弃（保留但灰掉）· 橙色虚线是关联，不是父子关系。',
-          h('br'),
-          '带标记的节点右下角有个 ✓：点它表示看过了，会清掉标记（改内容也会清）。',
-          h('br'),
-          '编辑、连线、挪位置、开关都会立刻写进 .dsh-dev-knowledge/，不需要保存按钮。')
-          : null,
-        // Last child, so it paints over everything above it. The panel underneath stays mounted — see
-        // `historyLayer` for why that matters.
-        historyLayer,
+        ),
+        h('div', { className: 'zs-legend' },
+          readView === 'canvas'
+            ? '键盘：Tab 走到节点，回车编辑，Shift+回车开始连线。拖动移动，Alt+拖动改父子。'
+            : '编辑与废弃会立刻写进 ' + DIR + '/。画布视图里可以拖拽、连线、调整排版，右键节点还有更多操作。'),
+      ) : null;
+
+      return h('div', {
+        ref: panelRef,
+        className: 'zs-page',
+        'data-kb-view': showingDetail ? 'detail' : 'library',
+      },
+        h('style', { key: 'kb-zs' }, ZS_CSS),
+        h('div', { className: 'zs-shell' },
+          showingDetail ? null : header,
+          searchBlock || showingDetail ? null : toolbar,
+          searchBlock || showingDetail ? null : chips,
+          searchBlock || showingDetail ? null : metaRow,
+          notices,
+          searchBlock || (showingDetail ? detail : grid),
+          historyLayer,
+        ),
       );
     }
 

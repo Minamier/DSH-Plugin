@@ -4,7 +4,7 @@
 
 **English** · [简体中文](README.zh.md)
 
-A knowledge base for DeepSeek Harness that the model retrieves from **by judgement, not by similarity** — and that you edit on a canvas in the sidebar.
+A knowledge base for DeepSeek Harness that the model retrieves from **by judgement, not by similarity** — browsed as a library of bases, read as articles, and edited on a canvas from the left sidebar.
 
 ## Features
 
@@ -43,12 +43,18 @@ Every node ends with a line beginning 「什么时候该想起它：」 — "whe
 
 ## On the panel
 
+The panel has two levels: a **library** (a grid of base cards) and a **detail** view (reading / canvas).
+
 | Where | What |
 | --- | --- |
-| Top row | search, read counters, refresh |
-| One row per base | title, read progress, one switch (does this conversation read it), `⋯` menu (rename, delete, colour, export) |
-| Canvas toolbar | zoom, fit, **width** (the whole base's default width, not one node), shape, colour, layout |
-| 「定位到…」 at the bottom | type an id to jump to that node |
+| Left sidebar 「中枢苏达」 | the entry; it takes over the main panel (the old right-pane 「知识库」 tab is gone) |
+| Page header | eyebrow, title, one-line description; actions on the right (mark all read / next unread / revert / refresh) and a small activity dot |
+| Toolbar | search (two-tier), upload document |
+| Filter row | layer / type / verification state / base / keyword; on the right, the scope of the switches (default / this conversation) and the diary switch |
+| One card per base | 16:10 cover (title + body preview), name, node count and update time, summary, tags, unreviewed count; hold to drag a card to reorder |
+| `⋯` on a card | rename, delete (delete asks first) |
+| Detail view | back → base name + meta + "show to model" switch + reading/canvas toggle; the reading view has a node list on the left and the article on the right |
+| Canvas toolbar | zoom, fit, **width** (the whole base's default width), shape, locate-by-id |
 
 | Gesture | Result |
 | --- | --- |
@@ -66,13 +72,15 @@ Every node ends with a line beginning 「什么时候该想起它：」 — "whe
 
 Node size means three things in order: this node → the base's default → the canvas zoom. The toolbar's 「宽度」 is the second one.
 
-Four layouts: layers, radial, staircase, compact. Switching recomputes default placement; manual positions stay under your control.
+**Reading** is the default view of a base: a node list indented by parent/child on the left, the full body on the right; the article header offers edit, send to conversation, revision history, mark read, retire or purge. On narrow panes the list stacks above the article.
+
+**Canvas** keeps the original node graph: four layouts (layers, radial, staircase, compact), switching recomputes default placement, manual positions stay under your control. The canvas opens at 100%; press "fit" when the tree is larger — it no longer shrinks the whole base to unreadable.
 
 Collapse a branch using its title arrow or context menu. Nested folds are remembered; search, locate and unread navigation reveal the target's ancestor path. The toolbar can expand everything or arrange visible nodes. Folding affects the canvas only, not model access or injection.
 
 Long note bodies scroll independently and offer an Edit action. At title-only zoom levels, hovering or focusing a node opens a reading preview.
 
-Search, filter and ingest: the top search box calls the host two-tier search and shows rich results with **type/layer/state badges, keywords, matched terms and a snippet**; clicking a result locates the node. The toolbar filters by **layer**, **type**, **verification state** and **keyword** (also applied to search and canvas highlighting), and **Import document** uploads `.md/.txt/.json/.csv/.html` or Office files, storing the original under `assets/` and creating a `doc-rag` node. Node cards show verification and keyword badges; the editor lets you change type, layer, state, tags and keywords.
+Search, filter and ingest: the search box calls the host two-tier search; a query or any filter switches the body to a result list with **base name, type/layer/state, keywords and a snippet**; clicking a result opens that base and locates the node. The filter row covers **layer**, **type**, **verification state**, **base** and **keyword**. **Upload document** ingests `.md/.txt/.json/.csv/.html` or Office files, storing the original under `assets/` and creating a `doc-rag` node. Node meta (type, layer, state, tags, keywords) is shown in the detail header and editable from the canvas node editor.
 
 ## Install
 

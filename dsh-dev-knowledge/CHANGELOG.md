@@ -6,6 +6,7 @@
 
 ### 新增
 
+- **前端重新设计（图书馆式列表 + 阅读详情）**：按 `DESIGN.md` 的约定重写面板框架 —— 页头/眉标/大标题、工具条（搜索 + 上传）、筛选 chip 行、三列库卡片网格（封面预览、标题、元信息、摘要、标签、待读计数、长按排序、右键/⋯ 菜单）；点开进入详情：左列节点目录 + 右列文章（最大 72ch），可编辑、送进对话、看修改历史、废弃/彻底删除；画布视图保留原有节点图编辑能力，默认 100% 不再自动缩到不可读。颜色全部走宿主 `--dsw-alias-*` token，深浅色自动跟随。旧 knowledge-canvas 风格的灰底行卡片/彩色竖条/小药丸不再使用。
 - **左侧栏入口「中枢苏达」**：注册 `sidebar.panellist`（id `zhongshu-suda`、order 30、label「中枢苏达」）与同 key 的 `main` 主面板；图标 `LeftIcon` 自绘 SVG，按 `{size, active}` 渲染、用 `currentColor` 跟随主题。
 - **主面板会话解析**：`MainPanel` 从标准 prop `useSessions` 按 `retainedBy.mainView > 0`（先按 `ids` 顺序）取当前会话；没有会话显示 `NoSession` 空态，不回退其他会话。
 - **视觉重构**：面板框架采用 Minimalism & Swiss Style（标题/搜索/筛选/库卡片/画布外框），颜色只用宿主 `--dsw-alias-*` token + fallback，深浅色自动跟随；`ZS_CSS` 为 scoped 样式。

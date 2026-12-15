@@ -84,11 +84,30 @@
 
 ### 8. 前端（`client.js`）
 
+**入口与会话**
+
 - **左侧入口**：`sidebar.panellist`（`id: 'zhongshu-suda'`、`label: '中枢苏达'`）+ `main`（同 key），`MainPanel` 用 `useSessions` 取当前主会话；没有则 `NoSession` 空态。右侧栏 tab 已删除。
-- 搜索框走宿主 `search` 路由返回两级检索结果（富结果：类型/层/状态徽章、关键词、命中词、摘录），替换原先前端本地 `matches`。
-- 工具栏新增层/类型/状态/关键词筛选 chip 与「导入文档」按钮（上传 → `ingest`）。
-- 节点卡片显示类型/验证态徽章与关键词；节点编辑器可改 `type/layer/state/tags/aliases/keywords`。
-- 其余画布/手势/日记/设置/附件能力沿用改造前版本；视觉框架改按 Minimalism & Swiss Style + 宿主 token（见 §0）。
+
+**列表页（图书馆式）** —— 详见 `DESIGN.md`
+
+- 页头：眉标「知识库」、大标题「中枢苏达」、一句说明；右侧操作按钮（全部已读 / 看未读 / 撤销改动 / 刷新）与活动状态小圆点。
+- 工具条：搜索框（走宿主 `search` 两级检索）、上传文档（`ingest`）。
+- 筛选 chip 行：层 / 分类 / 验证态 / 库 / 关键词（`data-kb-filters`）；元信息行右侧是「开关作用于 默认/仅本会话」，日记开关（只对本会话）在元信息行左侧。
+- 库卡片网格（`[data-kb-group]`、`[data-kb-card]`）：16:10 封面（标题 + 最多 3 行正文摘要）、标题、节点数/更新时间、3 行摘要、标签、待读计数；长按 300ms 拖动排序（写 `order`），右键或 ⋯ 打开重命名/删除（删除走确认行），卡片标题与「打开 →」进入详情。
+- 搜索/筛选生效时主体换成结果列表（标题、库/类型/层/状态、关键词、摘录）；点结果清空检索并进入详情、定位到该节点。
+
+**详情页**
+
+- 返回 → 标题 + 元信息 + 「给模型看」开关 + 阅读/画布分段。
+- 阅读视图：左列节点目录（248px，层级缩进、添加节点 `+`、待读点），右列文章（最大 72ch）；文章头有编辑、送进对话（附件优先，失败回退文字）、修改历史、标记已读、废弃/彻底删除。编辑保存即写 `changes`。
+- 画布视图：原来的节点图（Tree/NodeBox/NodeEditor）原样可用 —— 拖拽、连线、长按、右键菜单、缩进排版、宽度/排版控件、全屏；默认 100%，不再自动缩放到不可读；说明句收在底部一行。
+- 日记库（`diary-*`）仍由 `DiaryOrTree` 给出日记本/画布切换；`DiaryBook` 与回复能力不变。
+
+**其它**
+
+- 历史视图 `HistoryView` 仍作为绝对定位层盖在面板上；节点编辑器的 `type/layer/state/tags/aliases/keywords` 能力不变。
+- `ZS_CSS` 为全局面板样式，只用宿主 `--dsw-alias-*`/主题 token，明暗自动跟随；仅作用于 `.zs-*` 与 `[data-kb-*]`。
+- 旧 knowledge-canvas 风格的灰底行卡片、左侧彩色竖条、小药丸/小字堆叠不再使用。
 
 ### 9. 保留既有能力
 
@@ -189,3 +208,6 @@ node scripts/prepublish-check.mjs   # 发布前置检查（需 CHANGELOG / npm p
 - `node test-store.mjs` → 537 passed / 0 failed（含 `TOOLS.length === 13`）。
 - `node check-public.mjs` → ok。
 - 左侧入口改造（2026-12-15 晚）：`npm run check` 9 项通过；`test-left-entry.mjs`、`test-bundle-install.mjs` 通过；上述两个坏样本（main key 不一致、忽略 mainView）均按预期失败并已恢复；`npm run check:all` 退出 0。真实 DSH 窗口刷新后的点击验收入待用户确认。
+- 前端重新设计（2026-12-15 晚）：`npm run check` 9 项 + `check-sprites` + 13 项测试全通过；`check-public.mjs`、`scripts/prepublish-check.mjs` 通过；坏样本与移植过程失误记录见下。
+  - 本地预览（`_preview/live` + Chrome headless，1440×1100、820×1100、明/暗）：列表面板、阅读详情、画布三态截图核对；缺 `base` 属性导致详情崩溃、`--dsw-alias-state-*` 被 scope 检查误判为 Body 的 `state`、暗色 token 在 `<head>` 里写 `document.body` 抛错等均为本轮实际遇到并修复的问题。
+  - 真实 DSH 窗口刷新后的点击验收仍待用户确认。
