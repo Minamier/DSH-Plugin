@@ -50,6 +50,25 @@ export class WorkflowStore {
     return state
   }
 
+  /**
+   * 只读查看状态：不触发 reviewing 状态的恢复写盘，也不会创建任何 state 文件。
+   * 用于 subagent 事件监听等不应产生副作用（尤其不能打断进行中的审核）的场景。
+   */
+  peek(sessionId) {
+    const key = String(sessionId)
+    if (this.cache.has(key)) return this.cache.get(key)
+    let state = null
+    try {
+      const raw = fs.readFileSync(this.fileFor(key), 'utf8')
+      const parsed = JSON.parse(raw)
+      if (parsed && parsed.version === STORE_VERSION && parsed.flow) state = parsed
+    } catch (error) {
+      if (error?.code !== 'ENOENT') state = null
+    }
+    this.cache.set(key, state)
+    return state
+  }
+
   ensure(sessionId) {
     const existing = this.load(sessionId)
     if (existing) return existing

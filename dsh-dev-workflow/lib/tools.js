@@ -16,6 +16,10 @@ function planItemProperties() {
       items: { type: 'string' },
       description: '依赖的其他任务 id，可选',
     },
+    estimatedMinutes: {
+      type: 'number',
+      description: '预计工时（分钟），可选；动态增项时提供有助于重算预估空转',
+    },
   }
 }
 
@@ -41,7 +45,7 @@ export function registerTools(ctx, manager) {
   const disposers = []
   disposers.push(ctx.tools.register(makeTool(
     'dev_plan',
-    '开始一次开发任务的固定流程。仅在需要修改代码/项目配置的开发任务使用；纯问答、只读查询不要调用。把任务拆成模块，每项写清相对工作区 writeScopes 与依赖。此工具会自动开启 Team 模式、为每个模块创建团队任务并同步任务栏。流程开始后，Team 开启时 lead 不得直接改代码或运行测试，必须用 subagent/subagent_fork 委派子agent。',
+    '开始一次开发任务的固定流程。仅在需要修改代码/项目配置的开发任务使用；纯问答、只读查询不要调用。先给出原始模块清单（每项写清相对工作区 writeScopes 与依赖），随后自动启动独立评估子agent按项目复杂度评估并拆分大模块/合并无冲突小模块，输出最终工作包与预估空转比例（评估与审核子agent不计入实测）。评估成功后自动开启 Team 模式、为每个最终工作包创建团队任务并同步任务栏；评估失败时不创建团队任务也不写入流程。流程开始后，Team 开启时 lead 不得直接改代码或运行测试，必须用 subagent/subagent_fork 按最终工作包委派子agent。',
     {
       type: 'object',
       properties: {
@@ -69,7 +73,7 @@ export function registerTools(ctx, manager) {
   )))
   disposers.push(ctx.tools.register(makeTool(
     'dev_update',
-    '更新开发流程：每完成一个模块立即调用，把该模块 status 设为 completed 并附上该模块的 tests（至少一条 result=pass）、必要截图路径与 notes；也可以 newItems 追加模块、screenshots 补充真实截图、summary 写完成说明。每调用一次 revision+1，任务栏同步更新。Team 开启时，completed 还要求对应的 team_task 已由子agent认领并标记 completed。',
+    '更新开发流程：每完成一个模块立即调用，把该模块 status 设为 completed 并附上该模块的 tests（至少一条 result=pass）、必要截图路径与 notes；也可以 newItems 追加模块、screenshots 补充真实截图、summary 写完成说明。每调用一次 revision+1，任务栏同步更新。最后一项完成时会冻结实测空转指标（仅统计观察到的执行子agent，评估与审核子agent不计入）。Team 开启时，completed 还要求对应的 team_task 已由子agent认领并标记 completed。',
     {
       type: 'object',
       properties: {
@@ -127,7 +131,7 @@ export function registerTools(ctx, manager) {
   )))
   disposers.push(ctx.tools.register(makeTool(
     'dev_status',
-    '查看当前开发流程的完整状态：任务模块与进度、测试/截图证据、Team 任务板、审核轮次与最近审核结论。',
+    '查看当前开发流程的完整状态：任务模块与进度、测试/截图证据、任务评估（原模块数→工作包数、拆分/合并理由、阈值）、空转指标（预估空转比例与实测空转/待完成/暂无）、Team 任务板、审核轮次与最近审核结论。',
     { type: 'object', properties: {}, additionalProperties: false },
     async (_args, exec) => manager.status(exec.agent),
   )))

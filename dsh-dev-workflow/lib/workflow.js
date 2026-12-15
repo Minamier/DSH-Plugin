@@ -12,6 +12,18 @@ import {
 } from './util.js'
 import { WorkflowStore } from './state.js'
 import { normalizeReviewResult, runReview } from './review.js'
+import {
+  EVALUATION_SCHEMA,
+  buildEvaluationPrompt,
+  normalizeEvaluationResult,
+  evaluationToFlowItems,
+} from './evaluate.js'
+import {
+  createPredictedMetrics,
+  createActualMetrics,
+  formatIdlePercent,
+  describeMetrics,
+} from './metrics.js'
 
 function normalizePlanItem(raw, label) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -32,7 +44,14 @@ function normalizePlanItem(raw, label) {
     if (raw.dependsOn.length > 20) throw new WorkflowError(`${label}.dependsOn 最多 20 项`)
     dependsOn = [...new Set(raw.dependsOn.map(normalizeId))]
   }
-  return {
+  let estimatedMinutes
+  if (raw.estimatedMinutes !== undefined && raw.estimatedMinutes !== null) {
+    if (typeof raw.estimatedMinutes !== 'number' || !Number.isFinite(raw.estimatedMinutes) || raw.estimatedMinutes <= 0) {
+      throw new WorkflowError(`${label}.estimatedMinutes 必须是大于 0 的有限数字`)
+    }
+    estimatedMinutes = raw.estimatedMinutes
+  }
+  const item = {
     id,
     title,
     module: moduleName,
@@ -44,6 +63,8 @@ function normalizePlanItem(raw, label) {
     notes: '',
     teamTaskId: null,
   }
+  if (estimatedMinutes !== undefined) item.estimatedMinutes = estimatedMinutes
+  return item
 }
 
 function normalizeTests(value, label) {
@@ -142,6 +163,130 @@ function formatItemLine(item) {
   return `- [${item.status}] ${item.id} ${item.title}${modulePart}${deps} — 范围 ${item.writeScopes.join(', ')}`
 }
 
+function createSignalWithTimeout(parentSignal, timeoutMs) {
+  const controller = new AbortController()
+  let timedOut = false
+  let timer = null
+  const onParentAbort = () => {
+    if (controller.signal.aborted) return
+    try {
+      controller.abort(parentSignal.reason)
+    } catch {
+      controller.abort()
+    }
+  }
+  if (parentSignal) {
+    if (parentSignal.aborted) onParentAbort()
+    else if (typeof parentSignal.addEventListener === 'function') {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true })
+    }
+  }
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      timedOut = true
+      const error = new Error(`任务评估超时（${timeoutMs}ms）`)
+      error.name = 'TimeoutError'
+      try {
+        controller.abort(error)
+      } catch {
+        controller.abort()
+      }
+    }, timeoutMs)
+  }
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    dispose() {
+      if (timer) clearTimeout(timer)
+      timer = null
+      if (parentSignal && typeof parentSignal.removeEventListener === 'function') {
+        parentSignal.removeEventListener('abort', onParentAbort)
+      }
+    },
+  }
+}
+
+function abortReasonToError(signal, fallbackMessage) {
+  if (signal?.reason instanceof Error) return signal.reason
+  const error = new Error(fallbackMessage || '任务已取消')
+  error.name = 'AbortError'
+  return error
+}
+
+/** 等待 promise，同时响应 abort signal（不依赖子agent是否主动响应 signal 也能保证超时退出）。 */
+function raceWithSignal(promise, signal, fallbackMessage) {
+  if (!signal) return Promise.resolve(promise)
+  if (signal.aborted) return Promise.reject(abortReasonToError(signal, fallbackMessage))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortReasonToError(signal, fallbackMessage))
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+function formatThresholdSummary(thresholds) {
+  if (!thresholds || typeof thresholds !== 'object') return '未记录'
+  return `拆分：工时 > ${thresholds.splitMinutes} 分钟 或 复杂度 >= ${thresholds.complexitySplitAt}；`
+    + `单包上限：${thresholds.maxPackageMinutes} 分钟；`
+    + `合并：成员总工时 <= ${thresholds.mergeMinutes} 分钟 且 复杂度 <= ${thresholds.complexityMergeAt}`
+}
+
+function describeEvaluationChanges(evaluation, items) {
+  const modules = Array.isArray(evaluation?.modules) ? evaluation.modules : []
+  const packages = Array.isArray(items) ? items : []
+  const splitLines = []
+  for (const mod of modules) {
+    if (!mod || mod.recommendation !== 'split') continue
+    const owners = packages.filter((pkg) => Array.isArray(pkg.originalIds) && pkg.originalIds.includes(mod.id))
+    const ownersText = owners.length
+      ? owners.map((pkg) => `${pkg.id}（${pkg.estimatedMinutes} 分钟，复杂度 ${pkg.complexity}）`).join('、')
+      : '无'
+    splitLines.push(`原模块 ${mod.id}（复杂度 ${mod.complexity}，${mod.estimatedMinutes} 分钟）拆分为 ${owners.length} 个工作包：${ownersText}`)
+  }
+  const mergeLines = []
+  for (const pkg of packages) {
+    if (!Array.isArray(pkg.originalIds) || pkg.originalIds.length <= 1) continue
+    mergeLines.push(`原模块 ${pkg.originalIds.join(' + ')} 合并为工作包 ${pkg.id}（${pkg.estimatedMinutes} 分钟，复杂度 ${pkg.complexity}）`)
+  }
+  const kept = modules.filter((mod) => mod && mod.recommendation === 'keep').map((mod) => mod.id)
+  return {
+    splitLines,
+    mergeLines,
+    kept,
+    moduleCount: modules.length,
+    packageCount: packages.length,
+  }
+}
+
+function formatOriginalIdsPart(item) {
+  const ids = Array.isArray(item.originalIds) ? item.originalIds : []
+  if (ids.length === 0) return ''
+  if (ids.length === 1 && ids[0] === item.id) return ''
+  return `，originalIds=${ids.join(', ')}`
+}
+
+function formatPredictedMetrics(metrics) {
+  if (!metrics) return '预估空转：暂无可用数据（缺少合法 estimatedMinutes 或依赖）'
+  return `预估空转比例：${formatIdlePercent(metrics)}；${describeMetrics(metrics)}`
+}
+
+function formatActualMetrics(flow) {
+  const metrics = flow?.metrics
+  if (!metrics || typeof metrics !== 'object') return '实测空转：暂无空转指标（旧流程）'
+  if (metrics.actualFrozen !== true) return '实测空转：待全部模块完成后计算'
+  if (!metrics.actual) return '实测空转：暂无可用数据（未观察到执行子agent）'
+  return `实测空转比例：${formatIdlePercent(metrics.actual)}；${describeMetrics(metrics.actual)}`
+}
+
 function formatTests(item) {
   if (!item.tests.length) return '无'
   return item.tests.map((test) => `\`${test.command}\`→${test.result}${test.summary ? `（${test.summary}）` : ''}`).join('；')
@@ -150,9 +295,34 @@ function formatTests(item) {
 function formatPlanCreated(flow) {
   const lines = []
   lines.push(`开发流程已创建：${flow.goal}`)
+  if (flow.evaluation && typeof flow.evaluation === 'object') {
+    const evaluation = flow.evaluation
+    const changes = describeEvaluationChanges(evaluation, flow.items)
+    lines.push(`任务评估：原模块 ${changes.moduleCount} 个 → 最终工作包 ${changes.packageCount} 个（项目复杂度 ${evaluation.projectComplexity}/5，由独立评估子agent完成）。`)
+    if (evaluation.thresholds) lines.push(`评估阈值：${formatThresholdSummary(evaluation.thresholds)}`)
+    if (evaluation.thresholdReason) lines.push(`阈值理由：${evaluation.thresholdReason}`)
+    if (changes.splitLines.length || changes.mergeLines.length) {
+      for (const line of changes.splitLines) lines.push(`- 拆分：${line}`)
+      for (const line of changes.mergeLines) lines.push(`- 合并：${line}`)
+      if (changes.kept.length) lines.push(`- 保留：${changes.kept.join(', ')}`)
+    } else {
+      lines.push('- 拆分/合并：本次未拆分或合并，所有原模块各自保留为独立工作包。')
+    }
+    lines.push('- 最终工作包评估：')
+    for (const item of flow.items) {
+      if (typeof item.estimatedMinutes !== 'number' && typeof item.complexity !== 'number') continue
+      const action = item.recommendation === 'split' ? '拆分' : item.recommendation === 'merge' ? '合并' : '保留'
+      const originalPart = formatOriginalIdsPart(item)
+      const reasonPart = item.reason ? `；理由：${item.reason}` : ''
+      lines.push(`  - ${item.id}：预计 ${item.estimatedMinutes ?? '未知'} 分钟，复杂度 ${item.complexity ?? '未知'}/5，动作=${action}${originalPart}${reasonPart}`)
+    }
+    lines.push(formatPredictedMetrics(flow.metrics?.predicted))
+  } else {
+    lines.push('任务评估：暂无评估数据（旧流程）')
+  }
   lines.push(`任务栏已同步（任务完成会自动更新为绿色完成）：`)
   lines.push(...flow.items.map(formatItemLine))
-  lines.push(`- 团队模式：已开启；已为 ${flow.items.length} 个模块创建团队任务。`)
+  lines.push(`- 团队模式：已开启；已为 ${flow.items.length} 个工作包创建团队任务。`)
   lines.push(`- 截图要求：${flow.requiresScreenshots ? '需要（至少一张真实截图）' : '不需要'}`)
   lines.push('请按依赖顺序用 subagent/subagent_fork 委派每个模块（队友认领并完成对应 team_task），每完成一个模块立即调用 dev_update 标记 completed 并提供该模块的测试记录与必要截图。全部模块完成后结束本轮，插件会自动创建独立子agent测试与审核。')
   return lines.join('\n')
@@ -168,6 +338,9 @@ function formatPlanUpdated(flow) {
   }
   if (flow.requiresScreenshots && flow.screenshots.length === 0) {
     lines.push('注意：这是 UI 任务，还需通过 dev_update 的 screenshots 提供至少一张真实运行截图路径。')
+  }
+  if (flow.metrics && typeof flow.metrics === 'object' && flow.metrics.actualFrozen === true) {
+    lines.push(`空转指标已冻结：${formatPredictedMetrics(flow.metrics.predicted)}；${formatActualMetrics(flow)}`)
   }
   if (completed === flow.items.length) {
     lines.push('全部模块已完成。现在结束本轮，插件会自动运行独立测试审核（最多 3 轮）。')
@@ -197,10 +370,16 @@ export class DevWorkflowManager {
       maxItems: Number.isInteger(config.maxItems) ? Math.min(Math.max(config.maxItems, 1), 100) : 50,
       maxReviewRounds: Number.isInteger(config.maxReviewRounds) ? Math.min(Math.max(config.maxReviewRounds, 1), 10) : 3,
       reviewTimeoutMs: Number.isFinite(config.reviewTimeoutMs) ? Math.max(config.reviewTimeoutMs, 30000) : 10 * 60 * 1000,
+      evalTimeoutMs: Number.isFinite(config.evalTimeoutMs) && config.evalTimeoutMs > 0 ? config.evalTimeoutMs : 10 * 60 * 1000,
       team: config.team !== false,
     }
     this.store = new WorkflowStore(config.stateDir)
     this.reviews = new Set()
+    this.evalSequence = 0
+    // 观察到的子agent父子链：child session id -> parentSessionId（含评估/审核子agent，用于向上回溯树根）
+    this.parentById = new Map()
+    // 已记录到某个根 flow 的 runId -> root session id（仅内存加速；持久化记录在 flow.subagentRuns）
+    this.rootByRunId = new Map()
   }
 
   log(level, message) {
@@ -313,21 +492,139 @@ export class DevWorkflowManager {
     }
   }
 
+  /**
+   * 运行独立评估子agent：按项目复杂度给出自适应阈值、拆分/合并后的最终工作包。
+   * 评估失败、超时或结果校验失败一律抛出 WorkflowError（fail-closed：调用方此时尚未建 Team 任务/写 state）。
+   */
+  async evaluatePlan(root, flow, sourceItems, signal) {
+    const subagents = this.ctx.subagents
+    if (!subagents || typeof subagents.getProvider !== 'function' || typeof subagents.startActivation !== 'function') {
+      throw new WorkflowError('子agent服务不可用，无法启动独立任务评估子agent')
+    }
+    const provider = subagents.getProvider('spawn')
+    if (!provider) {
+      throw new WorkflowError('spawn 子agent provider 不可用，无法启动独立任务评估子agent')
+    }
+    if (provider.capabilities?.outputSchema !== true) {
+      throw new WorkflowError('spawn 子agent provider 不支持结构化输出（outputSchema），无法启动独立任务评估子agent')
+    }
+    const cwd = workspaceCwd(root)
+    let promptText
+    try {
+      promptText = buildEvaluationPrompt({
+        goal: flow.goal,
+        description: flow.description,
+        items: sourceItems,
+        maxItems: this.config.maxItems,
+        cwd,
+      })
+    } catch (error) {
+      if (error instanceof WorkflowError) throw error
+      throw new WorkflowError(`构建任务评估提示词失败：${formatError(error)}`)
+    }
+    const timeoutMs = this.config.evalTimeoutMs
+    const combo = createSignalWithTimeout(signal, timeoutMs)
+    this.evalSequence += 1
+    const name = `dev-eval-${Date.now().toString(36)}-${this.evalSequence}`.slice(0, 32)
+    let activation
+    try {
+      try {
+        activation = await subagents.startActivation({
+          provider: 'spawn',
+          label: '任务评估',
+          name,
+          parent: root,
+          prompt: [{ type: 'text', text: promptText }],
+          outputSchema: EVALUATION_SCHEMA,
+          delivery: 'caller',
+          signal: combo.signal,
+        })
+      } catch (error) {
+        if (combo.didTimeout()) {
+          throw new WorkflowError(`任务评估超时（${timeoutMs}ms），无法启动独立任务评估子agent：${formatError(error)}`)
+        }
+        throw new WorkflowError(`无法启动独立任务评估子agent：${formatError(error)}`)
+      }
+      let result
+      try {
+        result = await raceWithSignal(activation.result, combo.signal, '任务评估被取消')
+      } catch (error) {
+        if (combo.didTimeout()) {
+          throw new WorkflowError(`任务评估超时（${timeoutMs}ms）：${formatError(error)}`)
+        }
+        throw new WorkflowError(`独立任务评估子agent执行失败：${formatError(error)}`)
+      }
+      try {
+        return normalizeEvaluationResult(result, sourceItems, this.config.maxItems)
+      } catch (error) {
+        if (error instanceof WorkflowError) throw error
+        throw new WorkflowError(`评估结果校验失败：${formatError(error)}`)
+      }
+    } finally {
+      combo.dispose()
+      if (activation && typeof activation.dispose === 'function') {
+        try {
+          await activation.dispose()
+        } catch (error) {
+          this.log('warn', `释放任务评估子agent失败：${formatError(error)}`)
+        }
+      }
+    }
+  }
+
   async createPlan(agent, args, signal) {
     const root = this.requireRoot(agent)
     const cwd = workspaceCwd(root)
     if (isCDriveLocation(cwd)) {
       throw new WorkflowError(`[开发红线] 当前工作区在 C 盘（${cwd}），禁止在 C 盘进行任何开发。请把项目放在非 C 盘目录后再开始开发流程。`)
     }
-    const state = this.store.ensure(root.id)
-    if (state.flow && (state.flow.status === 'active' || state.flow.status === 'reviewing')) {
-      throw new WorkflowError(`已存在进行中的开发流程「${state.flow.goal}」；请用 dev_update 更新进度，或用 dev_status 查看状态。不要在开发流程中直接改代码。`)
+    const existing = this.store.load(root.id)
+    if (existing?.flow && (existing.flow.status === 'active' || existing.flow.status === 'reviewing')) {
+      throw new WorkflowError(`已存在进行中的开发流程「${existing.flow.goal}」；请用 dev_update 更新进度，或用 dev_status 查看状态。不要在开发流程中直接改代码。`)
     }
     const flow = normalizePlanFlow(args, this.config.maxItems)
+    const sourceItems = flow.items.map((item) => ({
+      id: item.id,
+      title: item.title,
+      module: item.module,
+      description: item.description,
+      writeScopes: [...item.writeScopes],
+      dependsOn: [...item.dependsOn],
+    }))
+    // 独立评估子agent：失败时直接抛错，不创建 Team 任务、不写 state、不写 todo（fail-closed）
+    const evaluation = await this.evaluatePlan(root, flow, sourceItems, signal)
+    let finalItems
+    try {
+      finalItems = evaluationToFlowItems(evaluation)
+      validateGraph(finalItems)
+    } catch (error) {
+      if (error instanceof WorkflowError) throw new WorkflowError(`评估结果转换为工作包失败：${error.message}`)
+      throw new WorkflowError(`评估结果转换为工作包失败：${formatError(error)}`)
+    }
+    flow.items = finalItems
+    flow.requiresScreenshots = flow.ui || finalItems.some((item) => item.writeScopes.some(isFrontendScope))
+    flow.evaluation = {
+      projectComplexity: evaluation.projectComplexity,
+      thresholdReason: evaluation.thresholdReason,
+      thresholds: evaluation.thresholds,
+      modules: evaluation.modules,
+    }
+    try {
+      flow.metrics = {
+        predicted: createPredictedMetrics(flow.items),
+        actual: null,
+        actualFrozen: false,
+        updatedAt: Date.now(),
+      }
+    } catch (error) {
+      throw new WorkflowError(`计算预估空转指标失败：${formatError(error)}`)
+    }
+    flow.subagentRuns = []
     if (this.config.team) {
       await this.ensureTeam(root, signal)
       await this.createTeamTasks(root, flow.items, flow.items, signal)
     }
+    const state = this.store.ensure(root.id)
     state.rootId = root.id
     state.flow = flow
     this.store.save(root.id, state)
@@ -352,6 +649,74 @@ export class DevWorkflowManager {
     if (!view.ownerId || String(view.ownerId) === String(root.id)) {
       throw new WorkflowError(`模块 ${item.id} 的团队任务 ${item.teamTaskId} 必须由子agent（非 lead）认领并完成，当前 owner 是 ${view.ownerId ? 'lead/主agent' : '未认领'}`)
     }
+  }
+
+  /**
+   * 动态增项后尝试重算预估空转；所有 items 都有合法 estimatedMinutes 且依赖有效才更新，
+   * 否则保留原 predicted（旧流程或缺少工时字段时不报错、不破坏流程）。
+   */
+  refreshPredictedMetrics(flow) {
+    if (!Array.isArray(flow.items) || flow.items.length === 0) return
+    if (flow.metrics && typeof flow.metrics === 'object') {
+      try {
+        flow.metrics.predicted = createPredictedMetrics(flow.items)
+        flow.metrics.updatedAt = Date.now()
+      } catch {
+        // 保留原预估指标
+      }
+      return
+    }
+    try {
+      const predicted = createPredictedMetrics(flow.items)
+      flow.metrics = { predicted, actual: null, actualFrozen: false, updatedAt: Date.now() }
+    } catch {
+      // 旧流程或缺少 estimatedMinutes：保持无 metrics
+    }
+  }
+
+  /**
+   * 最后一项完成时冻结实测空转：基于已观察到的执行子agent runs 计算，缺失/非法数据原样体现为 complete:false。
+   * 冻结后不再重算（除非 metrics 不存在，首次补建）。
+   */
+  freezeActualMetrics(flow) {
+    if (!flow.metrics || typeof flow.metrics !== 'object') {
+      let predicted = null
+      try {
+        predicted = createPredictedMetrics(flow.items)
+      } catch {
+        predicted = null
+      }
+      flow.metrics = { predicted, actual: null, actualFrozen: false, updatedAt: Date.now() }
+    }
+    if (flow.metrics.actualFrozen === true) return
+    const runs = Array.isArray(flow.subagentRuns) ? flow.subagentRuns : []
+    let actual
+    try {
+      actual = createActualMetrics(runs.map((run) => ({
+        runId: run.runId,
+        agentId: run.agentId,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt,
+        complete: run.complete,
+      })))
+    } catch (error) {
+      actual = {
+        kind: 'actual',
+        idleRatio: null,
+        agentCount: 0,
+        runCount: runs.length,
+        makespanMs: null,
+        busyMs: null,
+        totalWindowMs: null,
+        complete: false,
+        missingCount: runs.length,
+        invalidCount: 0,
+        reason: `实测数据无法解析：${formatError(error)}`,
+      }
+    }
+    flow.metrics.actual = actual
+    flow.metrics.actualFrozen = true
+    flow.metrics.updatedAt = Date.now()
   }
 
   async updatePlan(agent, args, signal) {
@@ -454,6 +819,9 @@ export class DevWorkflowManager {
       if (this.config.team) await this.assertTeamDone(root, item)
     }
     if (newItems.length) await this.createTeamTasks(root, draft.items, newItems, signal)
+    if (newItems.length) this.refreshPredictedMetrics(draft)
+    const allCompleted = draft.items.length > 0 && draft.items.every((item) => item.status === 'completed')
+    if (allCompleted) this.freezeActualMetrics(draft)
     draft.revision = flow.revision + 1
     draft.updatedAt = new Date().toISOString()
     state.flow = draft
@@ -482,6 +850,43 @@ export class DevWorkflowManager {
     for (const item of flow.items) {
       lines.push(`- [${item.status}] ${item.id} ${item.title}${item.module ? `（${item.module}）` : ''}；依赖=${item.dependsOn.join(',') || '无'}；范围=${item.writeScopes.join(', ')}；teamTask=${item.teamTaskId || '无'}；测试=${formatTests(item)}${item.notes ? `；备注=${item.notes}` : ''}`)
     }
+    lines.push('任务评估：')
+    if (flow.evaluation && typeof flow.evaluation === 'object') {
+      const evaluation = flow.evaluation
+      const changes = describeEvaluationChanges(evaluation, flow.items)
+      lines.push(`- 原模块 ${changes.moduleCount} 个 → 最终工作包 ${changes.packageCount} 个；项目复杂度 ${evaluation.projectComplexity}/5`)
+      if (evaluation.thresholdReason) lines.push(`- 阈值理由：${evaluation.thresholdReason}`)
+      if (evaluation.thresholds) lines.push(`- 阈值：${formatThresholdSummary(evaluation.thresholds)}`)
+      for (const line of changes.splitLines) lines.push(`- 拆分：${line}`)
+      for (const line of changes.mergeLines) lines.push(`- 合并：${line}`)
+      if (!changes.splitLines.length && !changes.mergeLines.length) {
+        lines.push('- 拆分/合并：未拆分或合并，原模块各自保留为工作包')
+      }
+      for (const item of flow.items) {
+        if (typeof item.estimatedMinutes !== 'number' && typeof item.complexity !== 'number') continue
+        const action = item.recommendation === 'split' ? '拆分' : item.recommendation === 'merge' ? '合并' : item.recommendation === 'keep' ? '保留' : '未标注'
+        const originalPart = formatOriginalIdsPart(item)
+        const reasonPart = item.reason ? `；理由：${item.reason}` : ''
+        const depsPart = `；依赖=${item.dependsOn.join(',') || '无'}`
+        lines.push(`  - ${item.id}：预计 ${item.estimatedMinutes ?? '未知'} 分钟，复杂度 ${item.complexity ?? '未知'}/5，动作=${action}${originalPart}${reasonPart}${depsPart}`)
+      }
+    } else {
+      lines.push('- 暂无评估数据（旧流程）')
+    }
+    lines.push('空转比例：')
+    if (flow.metrics && typeof flow.metrics === 'object') {
+      lines.push(`- ${formatPredictedMetrics(flow.metrics.predicted)}`)
+      if (flow.metrics.actualFrozen !== true) {
+        lines.push('- 实测空转：待全部模块完成后计算')
+      } else if (!flow.metrics.actual) {
+        lines.push('- 实测空转：暂无可用数据（未观察到执行子agent）')
+      } else {
+        lines.push(`- 实测空转比例：${formatIdlePercent(flow.metrics.actual.idleRatio)}；${describeMetrics(flow.metrics.actual)}（仅统计观察到的执行子agent；评估与审核子agent不计入）`)
+      }
+    } else {
+      lines.push('- 暂无空转指标（旧流程）')
+      lines.push('- 实测空转：暂无空转指标（旧流程）')
+    }
     if (flow.summary) lines.push(`完成说明：${flow.summary}`)
     lines.push(`Team 模式：${teamEnabled ? '已开启' : '未开启'}；团队任务板：`)
     if (tasks === null) {
@@ -508,6 +913,95 @@ export class DevWorkflowManager {
       root.steer(userMessage(text))
     } catch (error) {
       this.log('warn', `无法向主agent注入流程消息：${formatError(error)}`)
+    }
+  }
+
+  /** 根据观测到的父子链向上回溯到树根 session id（未出现在 parentById 的最顶父节点）。 */
+  resolveTreeRoot(sessionId) {
+    let current = sessionId
+    const visited = new Set()
+    while (current && this.parentById.has(current)) {
+      if (visited.has(current)) break
+      visited.add(current)
+      const parent = this.parentById.get(current)
+      if (!parent || parent === current) break
+      current = parent
+    }
+    return current
+  }
+
+  peekState(sessionId) {
+    if (!sessionId) return null
+    if (typeof this.store.peek === 'function') return this.store.peek(sessionId)
+    return this.store.load(sessionId)
+  }
+
+  /**
+   * 全局 subagent/start 监听：把执行子agent的 run 归属到根 session 的进行中开发流程。
+   * 评估子agent启动时流程尚未保存、审核子agent启动时 actualFrozen 已为 true，均自然不记录。
+   */
+  onSubagentStart(info) {
+    try {
+      if (!info || typeof info !== 'object') return
+      const childId = typeof info.id === 'string' ? info.id : null
+      const parentId = typeof info.parentSessionId === 'string' ? info.parentSessionId : null
+      const runId = typeof info.runId === 'string' && info.runId ? info.runId : null
+      if (childId && parentId) this.parentById.set(childId, parentId)
+      if (!childId || !parentId || !runId) return
+      const rootId = this.resolveTreeRoot(parentId)
+      if (!rootId) return
+      if (this.rootByRunId.has(runId)) return
+      const state = this.peekState(rootId)
+      const flow = state?.flow
+      if (!flow) return
+      if (flow.status !== 'active') return
+      if (flow.metrics && flow.metrics.actualFrozen === true) return
+      if (!Array.isArray(flow.subagentRuns)) flow.subagentRuns = []
+      if (flow.subagentRuns.some((run) => run && run.runId === runId)) {
+        this.rootByRunId.set(runId, rootId)
+        return
+      }
+      flow.subagentRuns.push({
+        runId,
+        agentId: childId,
+        parentSessionId: parentId,
+        startedAt: Date.now(),
+        endedAt: null,
+        complete: false,
+        stopReason: null,
+      })
+      this.rootByRunId.set(runId, rootId)
+      this.store.save(rootId, state)
+    } catch (error) {
+      this.log('warn', `记录子agent启动事件失败：${formatError(error)}`)
+    }
+  }
+
+  /** 全局 subagent/end 监听：补齐对应 run 的结束时间与完成状态；找不到的 end 直接忽略。 */
+  onSubagentEnd(info) {
+    try {
+      if (!info || typeof info !== 'object') return
+      const childId = typeof info.id === 'string' ? info.id : null
+      const parentId = typeof info.parentSessionId === 'string' ? info.parentSessionId : null
+      const runId = typeof info.runId === 'string' && info.runId ? info.runId : null
+      if (childId && parentId) this.parentById.set(childId, parentId)
+      if (!runId) return
+      let rootId = this.rootByRunId.get(runId) || null
+      if (!rootId && parentId) rootId = this.resolveTreeRoot(parentId)
+      if (!rootId) return
+      const state = this.peekState(rootId)
+      const flow = state?.flow
+      if (!flow) return
+      if (flow.metrics && flow.metrics.actualFrozen === true) return
+      if (!Array.isArray(flow.subagentRuns)) return
+      const run = flow.subagentRuns.find((entry) => entry && entry.runId === runId)
+      if (!run || run.endedAt !== null && run.endedAt !== undefined) return
+      run.endedAt = Date.now()
+      run.complete = info.stopReason === 'completed'
+      run.stopReason = typeof info.stopReason === 'string' ? info.stopReason : null
+      this.store.save(rootId, state)
+    } catch (error) {
+      this.log('warn', `记录子agent结束事件失败：${formatError(error)}`)
     }
   }
 

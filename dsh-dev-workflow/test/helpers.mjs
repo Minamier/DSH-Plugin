@@ -99,6 +99,91 @@ export class FakeTeamService {
   }
 }
 
+function parsePromptItems(promptText) {
+  const lines = String(promptText || '').split(/\r?\n/)
+  const items = []
+  let inList = false
+  let current = null
+  for (const line of lines) {
+    if (line.startsWith('## 原始模块清单')) {
+      inList = true
+      continue
+    }
+    if (!inList) continue
+    if (line.startsWith('## ')) break
+    const head = line.match(/^- (\S+) — (.+?)(?:（模块：(.+)）)?$/)
+    if (head) {
+      current = {
+        id: head[1],
+        title: head[2],
+        module: head[3] || '',
+        description: '',
+        writeScopes: [],
+        dependsOn: [],
+      }
+      items.push(current)
+      continue
+    }
+    if (!current) continue
+    const description = line.match(/^ {2}说明：(.+)$/)
+    if (description) {
+      current.description = description[1]
+      continue
+    }
+    const scopes = line.match(/^ {2}writeScopes：(.+)$/)
+    if (scopes) {
+      current.writeScopes = scopes[1].split(/\s*,\s*/).map((value) => value.trim()).filter(Boolean)
+      continue
+    }
+    const deps = line.match(/^ {2}原依赖：(.*)$/)
+    if (deps) {
+      const value = deps[1].trim()
+      current.dependsOn = value && value !== '无' ? value.split(/\s*,\s*/).map((entry) => entry.trim()).filter(Boolean) : []
+    }
+  }
+  return items
+}
+
+/** 由评估提示词中的原始模块清单生成合法的 identity 评估结果（不拆分、不合并）。 */
+export function buildIdentityEvaluation(promptText) {
+  const sources = parsePromptItems(promptText)
+  if (sources.length === 0) throw new Error('无法从评估提示词中解析原始模块清单')
+  const thresholds = {
+    splitMinutes: 120,
+    mergeMinutes: 20,
+    maxPackageMinutes: 60,
+    complexitySplitAt: 4,
+    complexityMergeAt: 2,
+  }
+  const modules = sources.map((source) => ({
+    id: source.id,
+    complexity: 2,
+    estimatedMinutes: 10,
+    recommendation: 'keep',
+    reason: '测试默认评估：模块规模适中且独立，无需拆分或合并',
+  }))
+  const packages = sources.map((source) => ({
+    id: source.id,
+    title: source.title,
+    module: source.module || undefined,
+    description: source.description || undefined,
+    writeScopes: [...source.writeScopes],
+    dependsOn: [...source.dependsOn],
+    originalIds: [source.id],
+    estimatedMinutes: 10,
+    complexity: 2,
+    recommendation: 'keep',
+    reason: '测试默认评估：保持原模块为独立工作包',
+  }))
+  return {
+    projectComplexity: 2,
+    thresholdReason: '测试默认阈值：中等复杂度项目，按标准工时与复杂度阈值评估',
+    thresholds,
+    modules,
+    packages,
+  }
+}
+
 export function makeWorld(t) {
   const cwd = makeTmp(t, 'dsh-dev-workflow-cwd-')
   const stateDir = makeTmp(t, 'dsh-dev-workflow-state-')
@@ -148,7 +233,12 @@ export function makeWorld(t) {
       },
     },
   }
+  const evaluationState = {
+    // null 表示按评估提示词自动生成 identity 评估；可设为合法评估对象、完整 result，或 (spec) => result/Promise
+    value: null,
+  }
   const provider = { capabilities: { outputSchema: true } }
+  const isEvaluationSpec = (spec) => spec?.label === '任务评估' || spec?.outputSchema?.properties?.projectComplexity !== undefined
   const ctx = {
     tools: {
       register(tool) {
@@ -185,10 +275,41 @@ export function makeWorld(t) {
       },
       async startActivation(spec) {
         activations.push(spec)
+        let resultPromise
+        if (isEvaluationSpec(spec)) {
+          const override = evaluationState.value
+          let produced
+          if (typeof override === 'function') {
+            try {
+              produced = override(spec)
+            } catch (error) {
+              produced = Promise.reject(error)
+            }
+          } else if (override && typeof override === 'object') {
+            produced = override
+          } else {
+            const promptText = (spec.prompt || []).map((block) => block.text || '').join('\n')
+            produced = { stopReason: 'completed', structured: buildIdentityEvaluation(promptText) }
+          }
+          const settle = (value) => {
+            if (value && typeof value === 'object' && ('structured' in value || 'stopReason' in value || 'output' in value)) return value
+            return { stopReason: 'completed', structured: value }
+          }
+          if (produced && typeof produced === 'object' && typeof produced.then !== 'function'
+            && ('structured' in produced || 'stopReason' in produced || 'output' in produced)) {
+            resultPromise = Promise.resolve(produced)
+          } else if (typeof produced === 'string') {
+            resultPromise = Promise.resolve({ stopReason: 'completed', output: produced })
+          } else {
+            resultPromise = Promise.resolve(produced).then(settle)
+          }
+        } else {
+          resultPromise = Promise.resolve(reviewState.result)
+        }
         const activation = {
           childId: `child-${activations.length}`,
           name: spec.name,
-          result: Promise.resolve(reviewState.result),
+          result: resultPromise,
           dispose: async () => {
             disposed.push(activation)
           },
@@ -214,7 +335,17 @@ export function makeWorld(t) {
     disposed,
     logs,
     reviewState,
+    evaluationState,
+    setEvaluation(value) {
+      evaluationState.value = value
+    },
+    provider,
     ctx,
+    emit(event, payload) {
+      for (const listener of listeners) {
+        if (listener.event === event) listener.fn(payload)
+      }
+    },
   }
 }
 
