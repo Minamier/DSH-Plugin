@@ -1,0 +1,26 @@
+{
+  "name": "dsh-dev-workflow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH 开发任务固定流程：任务栏进度、团队协作与独立测试审核（最多 3 轮）",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "docs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

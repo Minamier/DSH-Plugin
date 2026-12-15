@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "rootId": "session-dc0a1352-e8e7-41c3-aafa-ef9224f04ff5",
+  "flow": {
+    "goal": "为 F:\\DeepseekHarness\\dsh-dev-workflow 插件加入分发前任务评估（独立评估子agent自适应拆分/合并，插件强校验）以及预估+实测空转子agent比例指标，更新测试与文档并通过验证。",
+    "description": "红线：开发只在 F:\\DeepseekHarness\\dsh-dev-workflow 进行，禁止在 C 盘进行任何开发或写入（含 DSH 配置/状态）；遵守 F:\\DeepseekHarness\\AGENTS.md（DESIGNER.md、测试直接 node test/<file>.mjs，不能用 node --test；文档中文）。插件已链接安装，修改需保持向后兼容并对旧 flow 容错。测试完成后需给出真实测试输出与证据。",
+    "ui": false,
+    "requiresScreenshots": false,
+    "items": [
+      {
+        "id": "evaluate",
+        "title": "实现任务评估模块与单元测试",
+        "module": "dsh-dev-workflow",
+        "description": "项目根目录 F:\\DeepseekHarness\\dsh-dev-workflow（实际写文件在该目录；writeScopes 字符串仅作逻辑作用域）。新增 lib/evaluate.js 和 test/evaluate.test.mjs，实现分发前任务评估：独立子agent提示词、JSON Schema、规范化与强校验。评估内容：模块复杂度1-5和预计分钟、项目自适应阈值（非固定绝对阈值）、大模块按互不重叠的 writeScopes 二次拆分、无冲突且总工时不超过合并阈值的小模块合并成一个工作包（一个包多个 originalIds）、依赖引用包id、评估理由。强校验至少覆盖：每个原模块都被覆盖；合并包的原模块 writeScopes 互不冲突；最终包 writeScopes 两两不重叠且覆盖原模块作用域；依赖存在/无自依赖/无环；包数<=maxItems；阈值合理（mergeMinutes<=splitMinutes，maxPackageMinutes<=splitMinutes等）且最终包不超其阈值；IDs合法；禁止 C 盘绝对路径 scope。只依赖 ../lib/util.js 与标准库，不访问 ctx、不写文件。导出清晰的 schema/提示词/校验函数（如 normalizeEvaluation(raw, sourceItems, maxItems)）；评估结果需可直接转换为最终 flow items（保留 estimatedMinutes、complexity、originalIds、writeScopes、dependsOn 等）。测试放 test/evaluate.test.mjs，使用 node:test/assert 风格（直接 node 运行，不用 node --test）。覆盖正常、拆分、合并、冲突/漏覆盖/环/阈值违例等。不要改其他文件；完成后运行 `node test/evaluate.test.mjs` 并报告结果。",
+        "writeScopes": [
+          "lib/evaluate.js",
+          "test/evaluate.test.mjs"
+        ],
+        "dependsOn": [],
+        "status": "pending",
+        "tests": [],
+        "notes": "",
+        "teamTaskId": "task-1"
+      },
+      {
+        "id": "metrics",
+        "title": "实现预估/实测空转比例指标模块与单元测试",
+        "module": "dsh-dev-workflow",
+        "description": "项目根目录 F:\\DeepseekHarness\\dsh-dev-workflow。新增 lib/metrics.js 与 test/metrics.test.mjs，纯函数、只用标准库，不访问 ctx/不写文件。需求：(1) 预估空转：输入最终包数组（estimatedMinutes>0 与 dependsOn 包id），按依赖 DAG 关键路径工时 makespan 计算 idle=(n*makespan - sum(est))/(n*makespan)（0..1，n=包数，无包/非法返回 null 或抛错）；独立任务 makespan=max(est)。(2) 实测空转：输入执行子agent runs [{agentId, startedAt, endedAt, complete?}]；按 distinct agentId 计 n，makespan=max(end)-min(start)，busy=每个 agentId 的 busy 总和（同agent多次运行的时长相加，中间空档计空转）；idle=1-sum(busy)/(n*makespan)；缺开始/结束或数据不完整时返回 {complete:false,...} 或不产生误导数值；空数据返回 null；时钟/负数边界处理。(3) 便于接入/序列化：提供 predicted 与 actual 对象创建函数、百分比格式化（如12.3%）、以及供 dev_status 展示的摘要文本辅助；actual 需带 agentCount、makespanMs、busyMs、complete 等字段。写清晰中文注释。测试直接 `node test/metrics.test.mjs`，覆盖无依赖并行、链式依赖、部分完成/缺失事件、同一agent多次run、单任务、百分比舍入。不要改其他文件；完成后报告测试输出。",
+        "writeScopes": [
+          "lib/metrics.js",
+          "test/metrics.test.mjs"
+        ],
+        "dependsOn": [],
+        "status": "completed",
+        "tests": [
+          {
+            "command": "node test/metrics.test.mjs",
+            "result": "pass",
+            "summary": "16 tests, 16 pass, 0 fail；覆盖预估 DAG 关键路径、实测 distinct agentId、多 run 累加、缺失事件 complete:false、百分比格式化与 describeMetrics。"
+          }
+        ],
+        "notes": "新增 F:\\DeepseekHarness\\dsh-dev-workflow\\lib\\metrics.js 与 test/metrics.test.mjs；导出 createPredictedMetrics、createActualMetrics、formatIdlePercent、describeMetrics、MetricsError；task-2 已由 metrics-dev 认领并完成。",
+        "teamTaskId": "task-2"
+      },
+      {
+        "id": "integration",
+        "title": "接入评估子agent与双口径指标到 dev_plan/dev_update/dev_status",
+        "module": "dsh-dev-workflow",
+        "description": "项目根目录 F:\\DeepseekHarness\\dsh-dev-workflow。依赖 evaluate 和 metrics 模块（先读其最终导出）。改 lib/workflow.js、lib/tools.js、index.js，必要时 lib/state.js 与 test/helpers.mjs、test/workflow.test.mjs、test/plugin.test.mjs。核心行为：\n1) createPlan 在规范化原始 items 后、ensureTeam/createTeamTasks/保存 flow 前运行独立评估子agent：ctx.subagents.startActivation({provider:'spawn',label:'任务评估',parent:root,prompt,outputSchema:EVALUATION_SCHEMA,delivery:'caller',signal:AbortSignal.any([signal,AbortSignal.timeout(evalTimeoutMs)])})，校验 provider.capabilities.outputSchema；用 evaluate 模块校验/规范化结果，评估失败或schema校验失败 fail-closed（WorkflowError：不建Team任务、不存flow）；成功后 flow.items 用最终 packages（保留 estimatedMinutes/complexity/originalIds/split/merge 等信息），flow.evaluation 存评估摘要/阈值，flow.metrics.predicted = metrics 预估空转，创建 Team 任务与 todo；formatPlanCreated 摘要展示拆分/合并、评估理由和预估空转比例。评估用 subagent 的 dispose/超时必须在 finally 里。\n2) 实测空转：index.js 注册 ctx.on('subagent/start'/'subagent/end')，按子agent树根归属到对应 active flow；info 字段 runId, provider, parentSessionId, id（child session id）, local，end 加 stopReason；根归属用观察到 parentSessionId 链回溯（start 事件 root-scoped 可看到整棵树），只记录 flow 创建之后的执行子agent（评估子agent在 flow 创建前自然排除；审核子agent应在全部模块完成之后启动，因此以“全部模块完成时冻结实测”排除）。用 state 记录每次运行 start/end（字段如 subagentRuns），并在最后一项完成时用 metrics 计算 actual 冻结保存（需考虑运行中插件重载/缺事件时 complete=false，不报假数；旧flow无指标时显示暂无）。index.js 的 RULES/prompt 规则和 dev_plan/dev_status 描述同步说明：独立评估子agent、自适应阈值、拆分/合并、无运行期自动派单、dev_status 同时显示预估/实测空转比例供算法迭代。\n3) dev_status 展示预估空转、实测空转（含样本数/耗时/是否完整）、评估阈值与最终工作包摘要；向后兼容旧 flow（无 evaluation/metrics 字段不崩）。工具 parameters 必须是合法 JSON Schema（{type:'object',properties,required,additionalProperties:false}），避免历史 Invalid schema 错误。\n4) 更新测试 fake：当前 makeWorld 的 startActivation 对所有调用返回 reviewState.result；需按 label/outputSchema 区分评估与审核结果（或允许设置 evaluationResult），并支持 subagent start/end 事件模拟/emit；旧 workflow 测试适配 createPlan 现在会调用评估，新增：评估拆分合并、评估失败不建团队任务/不存flow、dev_status 双指标展示、旧状态兼容、最后一项完成冻结实测（含缺失数据不完整）。测试全部直接 node test/<file>.mjs 运行，不能用 node --test（沙箱 spawn EPERM）。保持 C 盘红线守卫和现有行为。完成后运行全部 test/*.mjs 并报告。",
+        "writeScopes": [
+          "lib/workflow.js",
+          "lib/tools.js",
+          "lib/state.js",
+          "index.js",
+          "test/helpers.mjs",
+          "test/workflow.test.mjs",
+          "test/plugin.test.mjs"
+        ],
+        "dependsOn": [
+          "evaluate",
+          "metrics"
+        ],
+        "status": "pending",
+        "tests": [],
+        "notes": "",
+        "teamTaskId": "task-3"
+      },
+      {
+        "id": "docs",
+        "title": "更新插件文档与决策记录",
+        "module": "dsh-dev-workflow",
+        "description": "项目根目录 F:\\DeepseekHarness\\dsh-dev-workflow（请先读实现后的代码）。更新 README.md、docs/DETAIL.md，并按 F:\\DeepseekHarness\\AGENTS.md 要求新建 DESIGNER.md（功能/使用方法/开发工具/测试方法与可直接执行的验证命令和通过标准/已知限制）。另外更新 E:\\DeepSeek Harness\\workspace\\日常\\docs\\decisions-dev-workflow.md，追加本次已确认决策：评估主体为独立评估子agent+插件强校验、阈值随项目复杂度自适应（用户口径：预计耗时+复杂度，无绝对固定阈值）、大模块二次拆分、无冲突小模块合并成一个团队任务、不在运行期自动派单、dev_status 同时展示预估与实测空转比例且公式与排除项写清、C 盘开发红线不变。文档使用中文、准确描述实际导出与行为，记录验证命令（node test/*.mjs 直接运行，不能用 node --test）、安装冒烟方式（项目已链接到 profile 的 F:\\DeepseekHarness\\dsh-dev-workflow，重启/重载后验证插件加载与工具 schema 有效）和限制。不要改源码或测试。完成后报告改动的文件和如何按文档验证。",
+        "writeScopes": [
+          "README.md",
+          "docs/DETAIL.md",
+          "DESIGNER.md",
+          "docs/decisions-dev-workflow.md"
+        ],
+        "dependsOn": [
+          "integration"
+        ],
+        "status": "pending",
+        "tests": [],
+        "notes": "",
+        "teamTaskId": "task-4"
+      }
+    ],
+    "screenshots": [],
+    "summary": "",
+    "status": "active",
+    "revision": 2,
+    "round": 0,
+    "review": null,
+    "reviewForRevision": null,
+    "nudgedRevision": null,
+    "evidenceNudged": false,
+    "createdAt": "2026-12-15T19:06:47.942Z",
+    "updatedAt": "2026-12-15T19:08:46.380Z"
+  }
+}

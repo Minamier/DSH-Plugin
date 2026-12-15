@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "开发任务固定流程",
+    "description": "强制开发流程：任务栏进度、团队协作分工，以及最多三轮的独立测试审核。",
+    "detail": "docs/DETAIL.md"
+  }
+}

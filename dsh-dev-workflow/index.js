@@ -1,0 +1,26 @@
+import { DevWorkflowManager } from './lib/workflow.js'
+import { registerTools } from './lib/tools.js'
+import { registerGuards } from './lib/guards.js'
+
+export const name = 'dsh-dev-workflow'
+export const inject = ['tools', 'systemPrompt', 'subagents', 'agentTeams']
+
+const RULES = [
+  '## 开发任务固定流程（dsh-dev-workflow 插件）',
+  '红线：任何开发、修改代码、创建文件或修改 DSH 配置/状态都不得在 C 盘进行（尤其禁止手改 C 盘下 .dsh 配置目录）。开发必须使用非 C 盘项目目录（本插件开发目录为 `F:\\DeepseekHarness\\dsh-dev-workflow`）。只读查看 C 盘文件可以；DSH 的插件/配置变更只能走 plugin_manager 等管理接口，绝不能直接编辑 C 盘配置文件。',
+  '纯问答、只读查询不触发本流程。任何修改代码或项目配置的开发任务，在首次改动代码或运行测试前必须调用 `dev_plan`：把任务拆成模块，写明每项 writeScopes 和 dependsOn。dev_plan 会自动开启 Team、建立团队任务并同步任务栏。',
+  '流程活动且 Team 开启时：lead 不得直接修改代码，也不得直接运行测试/构建/安装命令；必须用 subagent/subagent_fork 委派队友，队友认领并完成 team_task 后，lead 立即用 `dev_update` 更新任务栏（completed + 该模块测试记录；UI 模块附真实截图路径）。',
+  '全部模块完成后结束本轮，插件会自动创建独立子agent测试与审核，最多 3 轮。不通过时按阻断意见修复并再次 dev_update；3 轮仍不通过就如实汇报。完成标准：测试通过 + UI 有真实截图 + 审核无阻断意见。不要用 todo_write 绕过任务栏，不要请用户充当 QA。',
+].join('\n')
+
+export function apply(ctx, config) {
+  const manager = new DevWorkflowManager(ctx, config || {})
+  registerTools(ctx, manager)
+  registerGuards(ctx, manager)
+  ctx.systemPrompt.section({
+    name: 'dsh-dev-workflow',
+    order: 50,
+    text: RULES,
+  })
+  ctx.on('agent/turn-stopping', (payload) => manager.onTurnStopping(payload))
+}

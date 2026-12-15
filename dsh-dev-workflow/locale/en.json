@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Development workflow",
+    "description": "Enforces a fixed development flow: task checklist progress, Team delegation, and independent test & review in up to three rounds.",
+    "detail": "docs/DETAIL.md"
+  }
+}
