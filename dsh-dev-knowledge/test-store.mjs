@@ -1452,30 +1452,6 @@ await saveBase(pathFor(bare, 'solo'), newBase('solo', '测试', '测试', ''))
 const bareListed = await routeModule.listWorkspaces(fakeCtx({ z: bare }), 'z', null)
 check('no selection file means null, not empty', bareListed[0].enabled === null, JSON.stringify(bareListed[0].enabled))
 
-// --- the sprite route -----------------------------------------------------------------
-// Not clickable, so not verifiable by eye: a broken image and a missing route look identical in a screenshot. This
-// drives the handler with a fake response and looks at the bytes.
-let spriteStatus = 0
-let spriteHeaders = {}
-let spriteBytes = null
-const fakeRes = {
-  writeHead(code, headers) { spriteStatus = code; spriteHeaders = headers || {} },
-  end(body) { spriteBytes = body },
-  setHeader() {},
-  write() {},
-}
-await routes.createHandler({ sessions: {} })(
-  { method: 'GET', url: (routes.PREFIX || '/dsh-dev-knowledge') + '/whale.png' },
-  fakeRes,
-)
-check('the sprite route answers 200 with image/png',
-  spriteStatus === 200 && (spriteHeaders['content-type'] || '').startsWith('image/png'),
-  spriteStatus + ' ' + JSON.stringify(spriteHeaders))
-check('and the body really is a PNG',
-  Boolean(spriteBytes) && spriteBytes.length > 1000
-    && spriteBytes[0] === 0x89 && spriteBytes[1] === 0x50 && spriteBytes[2] === 0x4e && spriteBytes[3] === 0x47,
-  spriteBytes ? spriteBytes.length + ' bytes' : 'no body')
-
 // --- the route handler ------------------------------------------------------------
 // The wiring, not the functions: a branch can be written correctly and placed where it never runs, which is
 // exactly what happened to /workspaces and what direct tests of its function could not see.

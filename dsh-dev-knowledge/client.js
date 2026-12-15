@@ -246,44 +246,10 @@ window.__ModuleLoader__.load({
     ];
 
     const MARKERS = {
-      added: { glyph: '＋', color: '#2e9e5b', text: '新增' },
-      modified: { glyph: '~', color: '#c9761b', text: '修改' },
-      removed: { glyph: '−', color: '#c0392b', text: '已废弃' },
+      added: { color: '#2e9e5b', text: '新增' },
+      modified: { color: '#c9761b', text: '修改' },
+      removed: { color: '#c0392b', text: '已废弃' },
     };
-
-      const WHALE_VERSION = '2026-10-16'
-      /** Where the grid lives. A function, not a constant: `PREFIX` is declared further down this file, so
-       *  a const initialiser here would read it before it exists and take the plugin down at load. */
-      const whaleSheet = (which) => PREFIX + '/whale' + (which ? '-' + which : '') + '.png?v=' + WHALE_VERSION
-      const WHALE_COLS = 5
-      const WHALE_ROWS = 3
-      /**
-       * The loops the mascot can play, and what each one costs to describe.
-       *
-       * `grid: true` means the sheet is the 3x5 grid rather than a single row, so the background size covers both axes and
-       * the frame walk only moves along x. Everything else is one row of frames.
-       */
-      const WHALE_LOOPS = [
-        { loop: 'walk', sheet: '', frames: 5, ms: 780, grid: true, anim: 'kb-whale-idle' },
-        { loop: 'wave', sheet: 'wave', frames: 6, ms: 960, grid: false, anim: 'kb-whale-wave' },
-        { loop: 'doze', sheet: 'doze', frames: 6, ms: 960, grid: false, anim: 'kb-whale-doze' },
-        { loop: 'work', sheet: 'work', frames: 6, ms: 900, grid: false, anim: 'kb-whale-work' },
-        { loop: 'eat', sheet: 'eat', frames: 6, ms: 950, grid: false, anim: 'kb-whale-eat' },
-      ]
-      const WHALE_IDLE_LOOPS = WHALE_LOOPS.filter((entry) => entry.loop !== 'work')
-      const WHALE_WORK = WHALE_LOOPS.find((entry) => entry.loop === 'work')
-
-      /** The one animation in the sheet, as CSS. `steps` is what keeps pixel art on its own pixels. */
-      // 240 = five frames of the walk cycle at the 48 px they are drawn at.
-      // Distances are frames times the display size: the walk cycle is 5 * 72, the three strips are 6 * 72. Written out
-      // rather than computed because CSS needs a literal, and a wrong number makes the loop skip frames instead of
-      // failing.
-      const WHALE_CSS = '@keyframes kb-whale-idle { from { background-position-x: 0 }'
-        + ' to { background-position-x: -360px } }'
-        + ' @keyframes kb-whale-wave { from { background-position-x: 0 } to { background-position-x: -432px } }'
-        + ' @keyframes kb-whale-doze { from { background-position-x: 0 } to { background-position-x: -432px } }'
-        + ' @keyframes kb-whale-work { from { background-position-x: 0 } to { background-position-x: -432px } }'
-        + ' @keyframes kb-whale-eat { from { background-position-x: 0 } to { background-position-x: -432px } }'
 
     const SURFACE = 'rgba(128,128,128,0.07)';
     // A node that overlaps another needs an opaque surface, or the box underneath shows
@@ -296,7 +262,6 @@ window.__ModuleLoader__.load({
     // order and the click. Without this, clicking Save landed on the node underneath.
     const ELEVATION = 'var(--dsw-elevation-panel, 0 2px 10px rgba(0,0,0,0.28))';
     const HAIRLINE = 'rgba(128,128,128,0.24)';
-    const MUTED = 0.62;
     // The row menu. It floats over the rows below it, so it needs the opaque surface and the
     // elevation for the same reason the node editor does.
     //
@@ -611,8 +576,6 @@ function parseMarkdown(source) {
       });
     }
 
-    /** The width range the store enforces, repeated here so the control and the store agree. */
-    const MIN_BOX_W = 120;
     const MAX_BOX_W = 720;
 
     /**
@@ -711,13 +674,6 @@ function parseMarkdown(source) {
       const found = (options || []).find((entry) => entry[0] === value);
       return found ? found[1] : (fallback || value || '');
     }
-    /** 搜索区筛选下拉的统一样式。 */
-    const KB_FILTER_STYLE = {
-      padding: '2px 4px', border: '1px solid ' + HAIRLINE, borderRadius: 6,
-      background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11,
-      maxWidth: 92,
-    };
-
     /**
      * 把会话列表快照折成「当前主会话」的 id。
      *
@@ -1005,10 +961,10 @@ function parseMarkdown(source) {
         background: var(--zs-ink-3);
         flex: none;
       }
-      .zs-live[data-kb-whale="working"] .zs-live-dot { background: #c9761b; }
-      .zs-live[data-kb-whale="happy"] .zs-live-dot { background: var(--zs-ok); }
-      .zs-live[data-kb-whale="thinking"] .zs-live-dot { background: var(--dsw-alias-brand-primary, #0f1115); }
-      .zs-live[data-kb-whale="failed"] .zs-live-dot { background: var(--zs-danger); }
+      .zs-live[data-kb-activity="working"] .zs-live-dot { background: #c9761b; }
+      .zs-live[data-kb-activity="happy"] .zs-live-dot { background: var(--zs-ok); }
+      .zs-live[data-kb-activity="thinking"] .zs-live-dot { background: var(--dsw-alias-brand-primary, #0f1115); }
+      .zs-live[data-kb-activity="failed"] .zs-live-dot { background: var(--zs-danger); }
       .zs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 
       /* ---- 按钮 ---- */
@@ -1135,7 +1091,6 @@ function parseMarkdown(source) {
         padding: 6px 4px;
       }
       .zs-chip-reset:hover { color: var(--zs-ink); }
-      .zs-chips-spacer { flex: 1 1 auto; }
       .zs-diary-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--zs-ink-2); }
       .zs-diary-hint { color: var(--zs-ink-3); }
 
@@ -1215,13 +1170,6 @@ function parseMarkdown(source) {
         border-bottom: 0;
         border-radius: 9px 9px 0 0;
         overflow: hidden;
-      }
-      .zs-doc-kicker {
-        font-size: 12px;
-        letter-spacing: .12em;
-        text-transform: uppercase;
-        color: var(--zs-ink-3);
-        line-height: 1.3;
       }
       .zs-doc-title {
         font-size: 16px;
@@ -1377,7 +1325,6 @@ function parseMarkdown(source) {
       .zs-empty { padding: 44px 0; font-size: 13px; color: var(--zs-ink-3); text-align: center; }
       .zs-empty-hint { font-size: 12px; color: var(--zs-ink-3); text-align: center; margin-top: -14px; }
       .zs-notice { font-size: 12px; color: var(--zs-ink-2); margin-top: 12px; line-height: 1.6; }
-      .zs-notice-actions { display: inline-flex; gap: 8px; margin-left: 8px; }
 
       /* ---- 详情视图 ---- */
       .zs-detail { display: flex; flex-direction: column; }
@@ -1405,7 +1352,6 @@ function parseMarkdown(source) {
       .zs-detail-titlewrap { min-width: 0; flex: 1 1 320px; }
       .zs-detail-meta { margin-top: 8px; font-size: 12px; color: var(--zs-ink-3); }
       .zs-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
-      .zs-detail-menu { position: relative; display: inline-flex; }
       .zs-canvas-wrap {
         margin-top: 18px;
         border: 1px solid var(--zs-line);
@@ -1478,22 +1424,6 @@ function parseMarkdown(source) {
         font-size: 12px;
         line-height: 1.6;
       }
-      .zs-toast {
-        position: fixed;
-        left: 50%;
-        bottom: 24px;
-        transform: translateX(-50%);
-        z-index: 40;
-        max-width: min(480px, 86vw);
-        padding: 9px 14px;
-        border-radius: 9px;
-        background: var(--dsw-alias-tooltip-bg, #1e1e1e);
-        color: var(--dsw-alias-tooltip-label, #ffffff);
-        font-size: 12px;
-        line-height: 1.55;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, .28);
-      }
-
       @media (max-width: 1080px) { .zs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       @media (max-width: 680px) {
         .zs-grid { grid-template-columns: minmax(0, 1fr); }
@@ -2238,25 +2168,6 @@ function estimateBox(node) {
       return [...next];
     }
 
-    function Glyph({ size = 16 }) {
-      return h('svg', {
-        viewBox: '0 0 16 16',
-        width: size,
-        height: size,
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.35,
-        strokeLinecap: 'round',
-        'aria-hidden': true,
-        style: { display: 'block' },
-      },
-        h('circle', { cx: 8, cy: 3.1, r: 1.75 }),
-        h('circle', { cx: 3.3, cy: 12.4, r: 1.75 }),
-        h('circle', { cx: 12.7, cy: 12.4, r: 1.75 }),
-        h('path', { d: 'M7.3 4.5 L4.1 10.9 M8.7 4.5 L11.9 10.9' }),
-      );
-    }
-
     function Switch({ checked, onChange, label }) {
       const track = 36;
       const knob = 15;
@@ -2592,65 +2503,6 @@ function estimateBox(node) {
           }, '取消'),
           h('span', { style: { fontSize: 11, opacity: 0.55 } }, '回车保存 · Esc 取消'),
         ),
-      );
-    }
-
-    /**
-     * A body that slides open and closed.
-     *
-     * Height is the one property the rules allow here — there is no transform equivalent that
-     * does not squash the content — and it costs layout on every frame, which is why the
-     * duration stays at 200ms rather than the longer feel a panel this tall seems to invite.
-     * The height is measured instead of animating to `auto`, and once open it settles back to
-     * `auto` so a tree that grows while it is open does not get clipped.
-     */
-    function Collapsible({ open, children }) {
-      const ref = React.useRef(null);
-      const [height, setHeight] = React.useState(open ? 'auto' : '0px');
-      const seen = React.useRef(false);
-
-      React.useLayoutEffect(() => {
-        const node = ref.current;
-        if (!node) return undefined;
-        // Collapsed content must not be reachable by Tab, or focus vanishes into a zero-height
-        // box and the next Tab press looks like it did nothing.
-        node.inert = !open;
-        if (!seen.current) {
-          seen.current = true;
-          setHeight(open ? 'auto' : '0px');
-          return undefined;
-        }
-        if (open) {
-          setHeight(node.scrollHeight + 'px');
-          return undefined;
-        }
-        // Closing: to a pixel value in this frame, to zero on the next. Going straight from
-        // `auto` to `0px` leaves the transition nothing to interpolate from.
-        setHeight(node.scrollHeight + 'px');
-        const frame = requestAnimationFrame(() => setHeight('0px'));
-        return () => cancelAnimationFrame(frame);
-      }, [open]);
-
-      return h('div', {
-        ref,
-        'data-kb-collapse': 'true',
-        style: { height, opacity: open ? 1 : 0, overflow: 'hidden' },
-        onTransitionEnd: (event) => {
-          // Settle back to auto once the opening motion is over.
-          if (open && event.propertyName === 'height') setHeight('auto');
-        },
-      },
-        // Rendered per instance rather than once, so it exists whenever a body does, with no
-        // dependency on some other component happening to be mounted. Duplicate identical style
-        // tags are harmless.
-        h('style', null,
-          '[data-kb-collapse] { transition: height 200ms cubic-bezier(.22,1,.36,1),'
-          + ' opacity 200ms cubic-bezier(.22,1,.36,1); }'
-          // Reduced motion keeps the fade and drops the resize movement: fewer and gentler, not
-          // zero — and the thing that changes position is what goes.
-          + '@media (prefers-reduced-motion: reduce) {'
-          + ' [data-kb-collapse] { transition: opacity 120ms linear, height 1ms linear; } }'),
-        children,
       );
     }
 
@@ -5191,42 +5043,6 @@ function estimateBox(node) {
       );
     }
 
-    /**
-     * One frame of the whale, as a square slice of the strip.
-     *
-     * `background-position` picks the frame: the sheet lies along one row, so moving it left by one frame width shows
-     * the next. `imageRendering: pixelated` is not decoration — the art is drawn on a pixel grid, and the browser's
-     * default smoothing turns it into a smudge at this size.
-     */
-    function Whale({ state, size }) {
-      // No hooks. The only thing that varies with time is which loop is showing, and the clock already varies; the panel
-      // re-renders on its poll, so a fifteen-second window flips on its own. A component with no hooks cannot mismatch
-      // them between renders, which is the bug this file hit once when the random-expression path lived here.
-      const active = Boolean(state) && state !== 'idle'
-      const pick = active
-        ? WHALE_WORK
-        : WHALE_IDLE_LOOPS[Math.floor(Date.now() / 15000) % WHALE_IDLE_LOOPS.length]
-      const style = {
-        width: size,
-        height: size,
-        flex: '0 0 auto',
-        backgroundImage: 'url("' + whaleSheet(pick.sheet) + '")',
-        backgroundSize: pick.grid
-          ? (size * WHALE_COLS) + 'px ' + (size * WHALE_ROWS) + 'px'
-          : (size * pick.frames) + 'px ' + size + 'px',
-        backgroundPosition: '0 0',
-        backgroundRepeat: 'no-repeat',
-        imageRendering: 'pixelated',
-        animation: pick.anim + ' ' + pick.ms + 'ms steps(' + pick.frames + ') infinite',
-      }
-      return h('div', {
-        'aria-hidden': 'true',
-        'data-kb-whale': state || 'idle',
-        'data-kb-whale-loop': pick.loop,
-        style,
-      })
-    }
-
     function Note({ children }) {
       return h('div', { style: { marginTop: 10, fontSize: 11.5, opacity: 0.55, lineHeight: 1.65 } }, children);
     }
@@ -6339,9 +6155,8 @@ function estimateBox(node) {
 
 
       const bases = state.bases;
-      // The header line, and the frame that goes with it. Nothing at all when the switch is off: a permanently
-      // cheerful whale over a workspace that never asked for one is furniture, and the user turned this on to watch
-      // the model work.
+      // The header line. Nothing at all when the switch is off: a permanently cheerful status over a workspace
+      // that never asked for one is furniture, and the user turned this on to watch the model work.
       const activityLine = !activity || !activity.live ? null : (() => {
         const entry = activity.entry;
         if (!entry) return { state: 'idle', text: '模型还没用过这个工作区的知识库' };
@@ -6435,7 +6250,7 @@ function estimateBox(node) {
           h('p', { className: 'zs-sub' }, '模型写的、你改的，都在这里。每个库都是工作区里的一组普通文件，可以搜索、编辑，也可以整个带走。'),
         ),
         h('div', { className: 'zs-head-side' },
-          activityLine ? h('div', { className: 'zs-live', 'data-kb-whale': activityLine.state, title: activityLine.title },
+          activityLine ? h('div', { className: 'zs-live', 'data-kb-activity': activityLine.state, title: activityLine.title },
             h('span', { className: 'zs-live-dot' }),
             h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, activityLine.text),
           ) : null,

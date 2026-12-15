@@ -12,6 +12,12 @@
 - **视觉重构**：面板框架采用 Minimalism & Swiss Style（标题/搜索/筛选/库卡片/画布外框），颜色只用宿主 `--dsw-alias-*` token + fallback，深浅色自动跟随；`ZS_CSS` 为 scoped 样式。
 - **测试**：新增 `test-left-entry.mjs` 并加入 `npm test`；`check-client-loads.mjs` 扩展为断言左侧 id/key/label/order、icon 尺寸与 session 选择；`test-bundle-install.mjs` 同步新入口契约。
 
+### 整理（2026-12-15 晚）
+
+- 删除旧界面遗留的鲸鱼精灵图（`assets/` 五张 PNG）、`WHALE_*` 常量与动画 CSS、`Whale`/`Glyph`/`Collapsible` 组件、未被引用的 `MUTED`/`MIN_BOX_W`/`KB_FILTER_STYLE` 和五条空样式规则；`data-kb-whale` 改名 `data-kb-activity`。
+- 删除 `/whale*.png` 路由及 `test-store.mjs` 里的精灵图断言；`package.json` 的 `files` 移除 `assets/`，`check:all` 不再跑 `check-sprites`。
+- 教程跟着新界面更新（n1/n2/n3/n8/n9/n21/n22），`SEED_VERSION` 22 → 23，`MANUAL.md` 重新生成。
+
 ### 移除
 
 - 右侧栏「知识库」tab：删除 `sidebarRightTabs`、`sidebar.right.pane.tab`、`sidebar.right.pane.tab.title` 注册及 `definition()`、`ChipTitle()`；`inject` 不再声明 `sidebarRightTabs`。单一入口避免两个 `Body` 同时挂载覆盖模块级 `assetSession`。

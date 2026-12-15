@@ -22,8 +22,7 @@ import { readDiaryReplies, submitDiaryReply } from './diary-replies.js'
  */
 
 import { readFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   addLink, assertId, DIRNAME, listBases, loadBase, purgeNode, removeBase, removeLink, setLinkNote, removeNode, renameBase, saveBase,
   revertNode, revertUnreviewed, upsertNode,
@@ -767,13 +766,8 @@ export function createHandler(ctx) {
         return
       }
 
-      // The sprite grid, as bytes.
-      //
-      // Served rather than embedded: as a data URI the sheet made the panel bundle 547 KB, and every panel load paid
-      // for it. This way the bytes are fetched once by the browser and cached, and replacing the art no longer means
-      // rebuilding client.js.
-      // A picture attached to a node. The path is matched against a whitelist, so there is no ".." to filter: anything else is
-  // simply not this shape.
+      // A picture attached to a node. The path is matched against a whitelist, so there is no ".." to filter:
+      // anything else is simply not this shape.
   if (action === 'asset') {
     // By workspace, not by session: an <img> request carries no session of its own, and a picture belongs to the workspace it
     // is stored in. The same guard as every other write applies — an unknown workspace is refused.
@@ -797,20 +791,6 @@ export function createHandler(ctx) {
     }
     return
   }
-
-  if (req.method === 'GET' && /^whale(-[a-z]+)?\.png$/.test(action)) {
-        try {
-          // The action comes from the URL, so it is checked above against a narrow shape and then used as a file name. A
-          // whitelist rather than sanitising: the only names that exist are these three.
-          const here = dirname(fileURLToPath(import.meta.url))
-          const bytes = await readFile(join(here, '..', 'assets', action))
-          res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=604800' })
-          res.end(bytes)
-        } catch (error) {
-          send(res, 404, { ok: false, error: 'no sprite in the package: ' + ((error && error.message) || error) })
-        }
-        return
-      }
 
       if (req.method !== 'PUT' && req.method !== 'POST') {
         send(res, 405, { ok: false, error: 'use GET /state or PUT an action' })

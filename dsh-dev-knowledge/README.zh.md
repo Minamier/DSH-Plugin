@@ -221,7 +221,7 @@ $ node report-kb-use.mjs
 
 ### 给改代码的人
 
-- `npm run check:all` 跑：client 装载、作用域、动作双向核对、标识符、TDZ、props、promise、重复键、摆放、精灵图宽高比、公开树检查，以及全部测试脚本（`test-store`、`test-brain`、`test-tools`、notebook、diary、canvas、cold-session、mixed-injection、state-locks、subtrees、bundle-install、panel-listing；数目以运行输出为准）。设计与验证标准见 [DESIGNER.md](DESIGNER.md)。
+- `npm run check:all` 跑：client 装载、作用域、动作双向核对、标识符、TDZ、props、promise、重复键、摆放、公开树检查，以及全部测试脚本（`test-store`、`test-brain`、`test-tools`、notebook、diary、canvas、cold-session、mixed-injection、state-locks、subtrees、bundle-install、panel-listing；数目以运行输出为准）。设计与验证标准见 [DESIGNER.md](DESIGNER.md)。
 - **改了手势，就改教程里对应那句**（`lib/seed.js` 顶层的操作表），否则教程会描述一个不存在的操作。
 - 旧工作区的教程**按内容认**（谁的节点 id 与种子重合过半，谁就是教程），不是按文件名 —— 这一条是被三个工作区用三种文件名教育出来的。
 
@@ -264,7 +264,7 @@ npm 的自动审查没结束，版本状态是 `Validating`。这期间 tarball 
 ## 开发
 
 ```sh
-npm run check:all      # 静态检查 + 精灵图 + 公开树 + 全部测试全绿
+npm run check:all      # 静态检查 + 公开树 + 全部测试全绿
 npm run check          # 仅静态检查
 npm test               # 仅测试（含 test-brain / test-tools）
 node scripts/prepublish-check.mjs   # 发布前置检查

@@ -12,7 +12,6 @@
     "client.js",
     "cordis.patch.yml",
     "lib/",
-    "assets/",
     "README.md",
     "README.zh.md",
     "DESIGNER.md",
@@ -36,7 +35,7 @@
   "scripts": {
     "test": "node test-store.mjs && node test-brain.mjs && node test-tools.mjs && node test-notebook.mjs && node test-diary-replies.mjs && node test-canvas-performance.mjs && node test-cold-session-routes.mjs && node test-mixed-injection.mjs && node test-state-locks.mjs && node test-subtrees.mjs && node test-left-entry.mjs && node test-bundle-install.mjs && node test-panel-listing.mjs",
     "check": "node check-client-loads.mjs && node check-scope.mjs && node check-actions.mjs && node check-identifiers.mjs && node check-tdz.mjs && node check-props.mjs && node check-promise.mjs && node check-duplicate-keys.mjs && node check-placement.mjs",
-    "check:all": "npm run check && node check-sprites.mjs && npm test",
+    "check:all": "npm run check && npm test",
     "prepublishOnly": "npm run check:all && node scripts/prepublish-check.mjs",
     "prepublish-check": "node scripts/prepublish-check.mjs"
   },

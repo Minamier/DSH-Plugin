@@ -156,7 +156,7 @@
 - 纯 Node 内置模块，**无第三方依赖、无构建步骤**，Node v24.x。
 - 入口：`index.js`（宿主插件，注册工具/路由/注入点）与 `client.js`（面板，只依赖 `react` 与宿主全局）。
 - 核心模块：`lib/brain/{taxonomy,bm25,events,write,search,ingest,service}.js`；数据层 `lib/store.js`、`lib/state.js`；路由 `lib/routes.js`；工具 `lib/tools.js`；注入/大纲 `lib/outline.js`、`lib/inject.js`；日记 `lib/diary-replies.js`、`lib/session.js`；Office 提取 `lib/office.js`；灵枢只读投影 `lib/lingshu.js`。
-- 自写静态检查（不依赖 acorn）：`check-client-loads.mjs`（client 可装载）、`check-scope.mjs`（作用域）、`check-actions.mjs`（client `post('x')` 与 routes `action === 'x'` 双向核对）、`check-identifiers.mjs`、`check-tdz.mjs`、`check-props.mjs`、`check-promise.mjs`、`check-duplicate-keys.mjs`、`check-placement.mjs`、`check-sprites.mjs`、`check-public.mjs`。
+- 自写静态检查（不依赖 acorn）：`check-client-loads.mjs`（client 可装载）、`check-scope.mjs`（作用域）、`check-actions.mjs`（client `post('x')` 与 routes `action === 'x'` 双向核对）、`check-identifiers.mjs`、`check-tdz.mjs`、`check-props.mjs`、`check-promise.mjs`、`check-duplicate-keys.mjs`、`check-placement.mjs`、`check-public.mjs`。
 - 测试脚本（`package.json` scripts.test）：`test-store.mjs`、`test-brain.mjs`、`test-tools.mjs`、`test-notebook.mjs`、`test-diary-replies.mjs`、`test-canvas-performance.mjs`、`test-cold-session-routes.mjs`、`test-mixed-injection.mjs`、`test-state-locks.mjs`、`test-subtrees.mjs`、`test-bundle-install.mjs`、`test-panel-listing.mjs`。
 
 ## 测试方法
@@ -165,7 +165,7 @@
 
 ```powershell
 cd H:\DSH\github\dsh-dev-knowledge
-npm run check:all          # 静态检查 + 精灵图 + 全部测试
+npm run check:all          # 静态检查 + 全部测试
 npm run check              # 仅静态检查
 npm test                   # 仅测试
 node scripts/prepublish-check.mjs   # 发布前置检查（需 CHANGELOG / npm pack / seed 时间戳等）
@@ -208,6 +208,6 @@ node scripts/prepublish-check.mjs   # 发布前置检查（需 CHANGELOG / npm p
 - `node test-store.mjs` → 537 passed / 0 failed（含 `TOOLS.length === 13`）。
 - `node check-public.mjs` → ok。
 - 左侧入口改造（2026-12-15 晚）：`npm run check` 9 项通过；`test-left-entry.mjs`、`test-bundle-install.mjs` 通过；上述两个坏样本（main key 不一致、忽略 mainView）均按预期失败并已恢复；`npm run check:all` 退出 0。真实 DSH 窗口刷新后的点击验收入待用户确认。
-- 前端重新设计（2026-12-15 晚）：`npm run check` 9 项 + `check-sprites` + 13 项测试全通过；`check-public.mjs`、`scripts/prepublish-check.mjs` 通过；坏样本与移植过程失误记录见下。
+- 前端重新设计（2026-12-15 晚）：`npm run check` 9 项 + 13 项测试全通过；`check-public.mjs`、`scripts/prepublish-check.mjs` 通过；坏样本与移植过程失误记录见下。
   - 本地预览（`_preview/live` + Chrome headless，1440×1100、820×1100、明/暗）：列表面板、阅读详情、画布三态截图核对；缺 `base` 属性导致详情崩溃、`--dsw-alias-state-*` 被 scope 检查误判为 Body 的 `state`、暗色 token 在 `<head>` 里写 `document.body` 抛错等均为本轮实际遇到并修复的问题。
   - 真实 DSH 窗口刷新后的点击验收仍待用户确认。
