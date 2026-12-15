@@ -935,6 +935,7 @@ function parseMarkdown(source) {
         -webkit-font-smoothing: antialiased;
         position: relative;
       }
+      .zs-page[data-kb-history="true"] { overflow: hidden; }
       .zs-page button, .zs-page select, .zs-page input { font-family: inherit; }
       .zs-page button:focus-visible, .zs-page select:focus-visible, .zs-page input:focus-visible {
         outline: 2px solid var(--zs-accent);
@@ -7038,7 +7039,8 @@ function estimateBox(node) {
             // looking at never saw it. That is why a request appeared to do nothing at all: it had already
             // been spent somewhere off screen. Search escaped this by opening the target detailBase in the same
             // batch, which is a coincidence of how it was written, not a property of the mechanism.
-            focusNode: focusNode
+            focusNode: (isDiaryBase || readView === 'canvas')
+              && focusNode
               && (detailBase.nodes || []).some((item) => item.id === focusNode.nodeId)
               ? focusNode : null,
             // The result of a locate request, shown under the search box. Three outcomes, and each one says
@@ -7346,6 +7348,7 @@ function estimateBox(node) {
         ref: panelRef,
         className: 'zs-page',
         'data-kb-view': showingDetail ? 'detail' : 'library',
+        'data-kb-history': historyFor ? 'true' : undefined,
       },
         h('style', { key: 'kb-zs' }, ZS_CSS),
         h('div', { className: 'zs-shell' },
