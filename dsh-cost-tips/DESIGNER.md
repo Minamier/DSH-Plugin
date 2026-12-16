@@ -118,6 +118,7 @@ node --check src/pricing.js
 - `node --test test/*.test.mjs`：`tests 40 / pass 40 / fail 0`。
 - `node --check client.js`、`node --check index.js`、`node --check src/pricing.js`：均退出 0。
 - 安装冒烟与 git 提交见交付汇报（由 verify-docs 执行）。
+- 真实 GUI 验证：在 DSH NEXT 桌面窗口（会话「简化面板布局并放大字体」）打开「本轮用量」弹层，模型 `codebuddy-native/deepseek-v4.1-flash`、`7,678,541 tok`；用户确认能看到「花费」费用行（元）。窗口截图（PrintWindow 抓取，弹层底部被视口截断）：`_临时/research/dsh-window-full.png`。
 
 ## 限制与已知问题
 
