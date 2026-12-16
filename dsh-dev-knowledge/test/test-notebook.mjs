@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 let spec
 globalThis.window = { __ModuleLoader__: { load: (value) => { spec = value } } }
 const React = { createElement: () => ({}), Component: class {} }
-await import('./client.js')
+await import('../client.js')
 const { diaryPages } = spec.factory(() => React).__logic
 const base = { id: 'diary-demo', nodes: [
   { id: 'root', title: '按月分组', body: '目录说明' },

@@ -6,8 +6,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { TOOLS } from './lib/tools.js'
-import { loadBase } from './lib/store.js'
+import { TOOLS } from '../lib/tools.js'
+import { loadBase } from '../lib/store.js'
 
 const cwd = await mkdtemp(join(tmpdir(), 'devkb-tools-'))
 const exec = { agent: { session: { header: { cwd, id: 'sess-tools' } } } }

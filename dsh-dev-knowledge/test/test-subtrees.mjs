@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { newBase, pathFor, saveBase } from './lib/store.js'
-import { readCollapsed, readLayout, writeLayout, writeColors, writeShape, writeCollapsed } from './lib/state.js'
-import { createHandler, setCollapsed, purgeNodeFromPanel } from './lib/routes.js'
-import { refresh, outlineFor } from './lib/outline.js'
+import { newBase, pathFor, saveBase } from '../lib/store.js'
+import { readCollapsed, readLayout, writeLayout, writeColors, writeShape, writeCollapsed } from '../lib/state.js'
+import { createHandler, setCollapsed, purgeNodeFromPanel } from '../lib/routes.js'
+import { refresh, outlineFor } from '../lib/outline.js'
 
 let spec
 globalThis.window = { __ModuleLoader__: { load: (value) => { spec = value } } }
-await import('./client.js')
+await import('../client.js')
 const { subtreeIndex, foldedNodes, applyCollapse } = spec.factory(() => ({ createElement: () => ({}), Component: class {} })).__logic
 const nodes = [
   { id: 'n0', parent: null }, { id: 'n1', parent: 'n0' }, { id: 'n2', parent: 'n1' },
@@ -32,7 +32,7 @@ assert.equal(foldedNodes(deep, ['d0']).size, 11999, 'deep folds are iterative')
 
 // Exercise the real optimistic write queue: a late response cannot undo a newer click,
 // failure returns to the last confirmed state, and an old session cannot update the new panel.
-const clientSource = (await readFile(new URL('./client.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
+const clientSource = (await readFile(new URL('../client.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 const start = clientSource.indexOf('const changeCollapsed = ') + 'const changeCollapsed = '.length
 const end = clientSource.indexOf('\n\n      const renameSession', start)
 assert.ok(start > 0 && end > start)

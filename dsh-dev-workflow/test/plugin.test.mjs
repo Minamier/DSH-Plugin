@@ -79,5 +79,12 @@ test('plugin registers tools, guard, prompt section and turn-stopping listener',
   assert.match(world.sections[0].text, /不得在 C 盘/)
   assert.match(world.sections[0].text, /独立评估/)
   assert.match(world.sections[0].text, /空转/)
-  assert.deepEqual(world.listeners.map((listener) => listener.event), ['agent/turn-stopping', 'subagent/start', 'subagent/end'])
+  assert.deepEqual(world.listeners.map((listener) => listener.event), [
+    'agent/turn-stopping',
+    'subagent/start',
+    'subagent/end',
+    'subagent/start',
+    'subagent/end',
+    'session/event',
+  ])
 })

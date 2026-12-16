@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 let spec
 globalThis.window = { __ModuleLoader__: { load: (s) => { spec = s } } }
-await import('./client.js')
+await import('../client.js')
 const { __geometry: g } = spec.factory(() => ({ createElement: () => ({}), Component: class {} }))
 const { __logic: logic } = spec.factory(() => ({ createElement: () => ({}), Component: class {} }))
 const longNote = logic.estimateBox({title:'长正文',body:'内容'.repeat(5000)})

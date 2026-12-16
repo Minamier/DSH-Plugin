@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readNodeInject, writeNodeInject } from './lib/state.js'
+import { readNodeInject, writeNodeInject } from '../lib/state.js'
 
 const cwd = await fs.mkdtemp(join(tmpdir(), 'kb-locks-'))
 const rename = fs.rename

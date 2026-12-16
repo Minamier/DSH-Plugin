@@ -4,7 +4,7 @@
 // 事故的来源。这里直接加载 client.js 的工厂，用假 ctx 走一遍 apply()，再对导出的纯逻辑
 // 逐条断言。
 //
-// Run: node test-left-entry.mjs
+// Run: node test/test-left-entry.mjs
 import assert from 'node:assert/strict'
 
 let spec
@@ -14,7 +14,7 @@ const React = {
   createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
   Component: class {},
 }
-await import('./client.js')
+await import('../client.js')
 const client = spec.factory(() => React)
 
 // --- 入口注册 -----------------------------------------------------------------

@@ -7,7 +7,7 @@
 // and the scope check sees no name from the wrong component. Both were green while the feature
 // was gone from the UI.
 //
-// Run: node check-client-loads.mjs
+// Run: node check/check-client-loads.mjs
 
 import { readFileSync } from 'node:fs'
 
@@ -44,11 +44,11 @@ try {
   }
 }
 
-await import(new URL('./client.js', import.meta.url))
+await import(new URL('../client.js', import.meta.url))
 
 const problems = []
 if (!spec) problems.push('the module never called window.__ModuleLoader__.load')
-const packageName = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).name
+const packageName = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).name
 if (spec && spec.id !== packageName) {
   problems.push(`unexpected loader id: ${spec && spec.id}`)
 }
@@ -782,14 +782,14 @@ if (!client || !client.__logic || typeof client.__logic.parseMarkdown !== 'funct
 // source and evaluated. That is fragile in the way a duplicate always is — which is why the comparison
 // exists rather than a comment asking people to keep them in step.
 {
-  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   const found = source.match(/function sessionFileName\(sessionId\) \{[\s\S]*?\n    \}/)
   if (!found) {
     problems.push('session file: sessionFileName is not in client.js any more')
   } else {
     // eslint-disable-next-line no-new-func
     const sessionFileName = new Function('sessionId', 'return (' + found[0] + ')(sessionId)')
-    const { sessionFileStem } = await import('./lib/session.js')
+    const { sessionFileStem } = await import('../lib/session.js')
     const ids = ['plain', 'session-266c1f1f-f062-46e9-8b2d-4cd4202308c7',
       'im:qq_ad251634eac6:dm:1791127482728:7F3A', '../evil', 'a b', '中文']
     for (const id of ids) {
@@ -808,7 +808,7 @@ if (!client || !client.__logic || typeof client.__logic.parseMarkdown !== 'funct
 // `.sessions/<stem>` and read it, and reported "读不到知识库" for a file that existed as `<stem>.json`.
 // The unit was right and the wiring was not — so this asserts on the wiring, by reading the call site.
 {
-  const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   const call = source.match(/DIR \+ '\/\.sessions\/' \+ [^,]+/)
   if (!call) {
     problems.push('session file: the panel no longer builds a session file path')

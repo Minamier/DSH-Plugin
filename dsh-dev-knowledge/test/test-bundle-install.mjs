@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execSync, execFileSync } from 'node:child_process'
-import { readBundleContract, validateBundleContract } from './scripts/bundle-contract.mjs'
+import { readBundleContract, validateBundleContract } from '../scripts/bundle-contract.mjs'
 
-const root = dirname(fileURLToPath(import.meta.url))
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const { pkg, patch, client, problems } = readBundleContract(root)
 assert.deepEqual(problems, [])
 // The exact two 0.4.1 defects must fail independently, before another release.

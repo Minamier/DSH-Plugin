@@ -1,4 +1,4 @@
-# Dependencies
+﻿# Dependencies
 node_modules/
 
 # Build output
@@ -15,3 +15,9 @@ _临时/
 
 # Local tool state
 .dsh-project-memory/
+# Knowledge base data written by the plugin for this workspace (local only)
+.dsh-dev-knowledge/
+
+# Local scratch / tool dumps
+_asar_tmp/
+test-results/

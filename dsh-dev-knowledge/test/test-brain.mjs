@@ -2,22 +2,22 @@
 //
 // 用临时工作区，不碰任何真实知识库；每个断言都指向一个可观察的落盘结果或返回字段。
 //
-// 运行：node test-brain.mjs
+// 运行：node test/test-brain.mjs
 
 import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { newBase, pathFor, saveBase, loadBase, listBases } from './lib/store.js'
+import { newBase, pathFor, saveBase, loadBase, listBases } from '../lib/store.js'
 import {
   buildKeywordLayers,
   normalizeLayer,
   normalizeState,
   normalizeType,
   TYPE_LABELS,
-} from './lib/brain/taxonomy.js'
-import { extractKeywords, BM25Index } from './lib/brain/bm25.js'
-import { conflictWith, readPending } from './lib/brain/write.js'
-import { verifyEvents, readEvents } from './lib/brain/events.js'
+} from '../lib/brain/taxonomy.js'
+import { extractKeywords, BM25Index } from '../lib/brain/bm25.js'
+import { conflictWith, readPending } from '../lib/brain/write.js'
+import { verifyEvents, readEvents } from '../lib/brain/events.js'
 import {
   ingestDocument,
   listKnowledge,
@@ -25,7 +25,7 @@ import {
   saveNode,
   searchKnowledge,
   verifyKnowledge,
-} from './lib/brain/service.js'
+} from '../lib/brain/service.js'
 
 let passed = 0
 let failed = 0

@@ -1,19 +1,19 @@
 // Exercise the store against a throwaway directory, so the logic is checked without a reload.
-// Run: node test-store.mjs
+// Run: node test/test-store.mjs
 
-import { officeText } from './lib/office.js'
+import { officeText } from '../lib/office.js'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   addLink, assertId, describeBase, listBases, loadBase, newBase, pathFor, revertNode, revertUnreviewed, removeNode, saveBase, upsertNode,
-} from './lib/store.js'
-import { TOOLS, parseActivity } from './lib/tools.js'
+} from '../lib/store.js'
+import { TOOLS, parseActivity } from '../lib/tools.js'
 // As a namespace as well as by name: the cache tests drive refresh/needsRefresh/outlineFor as a sequence,
 // and reading them from one object makes that sequence obvious.
-import * as outline from './lib/outline.js'
-import * as seed from './lib/seed.js'
-import { sessionFileStem, sessionIdOf } from './lib/session.js'
+import * as outline from '../lib/outline.js'
+import * as seed from '../lib/seed.js'
+import { sessionFileStem, sessionIdOf } from '../lib/session.js'
 
 let passed = 0
 let failed = 0
@@ -170,7 +170,7 @@ check('links coerced to an array', Array.isArray(loaded3.base.links))
 
 // --- the prompt outline -------------------------------------------------------
 console.log('\noutline')
-const { gistOf, renderOutline, refresh, outlineFor, invalidate } = await import('./lib/outline.js')
+const { gistOf, renderOutline, refresh, outlineFor, invalidate } = await import('../lib/outline.js')
 const sample = await loadBase(cwd, 'flow')
 
 const everything = renderOutline([sample.base], null)
@@ -208,9 +208,9 @@ check('the rebuilt outline is still there', outlineFor(cwd).includes('flow'))
 
 // --- the panel's write path ---------------------------------------------------
 console.log('\nwrite path')
-const routes = await import('./lib/routes.js')
-const workspacesModule = await import('./lib/workspaces.js')
-const state = await import('./lib/state.js')
+const routes = await import('../lib/routes.js')
+const workspacesModule = await import('../lib/workspaces.js')
+const state = await import('../lib/state.js')
 
 // A base of its own, so these checks do not depend on what the earlier ones left behind.
 const panelSeed = newBase('panel', '闈㈡澘娴嬭瘯', '测试', '')
@@ -677,8 +677,8 @@ check('reviewing an already-clean node is harmless',
 
 // --- removing a whole base ----------------------------------------------------
 console.log('\nremove a base')
-const { removeBase, listBases: listNow } = await import('./lib/store.js')
-const toolsModule = await import('./lib/tools.js')
+const { removeBase, listBases: listNow } = await import('../lib/store.js')
+const toolsModule = await import('../lib/tools.js')
 const removeBaseTool = toolsModule.TOOLS.find((tool) => tool.name === 'devkb_remove_base')
 const fakeExec = { agent: { session: { header: { cwd } } } }
 
@@ -1117,7 +1117,7 @@ const timedOutline = renderOutline([{ id: 'b', name: '测试', nodes: [
 ], links: [] }], null)
 // The instruction lives in its own early section so it is read where attention is strongest. It is a
 // constant injected verbatim, so asserting on its text is asserting on what the model receives.
-const protocolSource = await readFile(new URL('./index.js', import.meta.url), 'utf8')
+const protocolSource = await readFile(new URL('../index.js', import.meta.url), 'utf8')
 check('the protocol names the read tool', /devkb_read/.test(protocolSource))
 check('and the write tool', /devkb_write/.test(protocolSource))
 check('and the trigger convention', /什么时候该想起它/.test(protocolSource))
@@ -1373,7 +1373,7 @@ const scopeCwd = await mkdtemp(join(tmpdir(), 'kbscope-'))
 for (const id of ['one', 'two']) await saveBase(pathFor(scopeCwd, id), newBase(id, id, '测试', ''))
 await state.writeSelection(scopeCwd, new Set(['one']))
 
-const scopeRoutes = await import('./lib/routes.js')
+const scopeRoutes = await import('../lib/routes.js')
 check('a session id writes that session',
   [...(await scopeRoutes.setSelection(scopeCwd, ['two'], 's9')).enabled].join() === 'two'
   && [...(await state.readSelection(scopeCwd, 's9'))].join() === 'two',
@@ -1401,7 +1401,7 @@ const fakeCtx = (ids) => ({
     list: () => Object.keys(ids),
   },
 })
-const routeModule = await import('./lib/routes.js')
+const routeModule = await import('../lib/routes.js')
 
 check('every session is listed once per workspace',
   (await routeModule.listWorkspaces(fakeCtx({ a: wsCwd, b: wsCwd, c: 'D:/other' }), 'a', null)).length === 2)
@@ -1943,7 +1943,7 @@ await rm(raceCwd, { recursive: true, force: true })
 
 // Attachment policy: verify actual tool results and persisted routes, without invoking a model.
 {
-  const { useHostAttachments } = await import('./lib/tools.js')
+  const { useHostAttachments } = await import('../lib/tools.js')
   const ac = await mkdtemp(join(tmpdir(), 'kb-policy-'))
   const bc = await mkdtemp(join(tmpdir(), 'kb-policy-other-'))
   const assetDir = join(ac, '.dsh-dev-knowledge', 'assets')

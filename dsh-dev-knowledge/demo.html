@@ -766,6 +766,8 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 .tool-btn .icon { width: 14px; height: 14px; }
 .canvas-toolbar .tb-spacer { flex: 1; }
 .canvas-layout { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 18px; align-items: stretch; }
+.cat-canvas-view { margin-top: 22px; }
+.cat-canvas-view[hidden] { display: none; }
 .canvas-board {
   position: relative; height: 620px; overflow: hidden;
   border: 1px solid var(--line); border-radius: 14px;
@@ -795,6 +797,9 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 .edge-relation { fill: none; stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 4 4; opacity: 0.72; transition: opacity 0.14s ease; }
 .edge-parent.is-active { stroke: var(--accent); stroke-width: 1.35; }
 .edge.is-dim { opacity: 0.3; }
+.edge-extra { fill: none; stroke: var(--accent); stroke-width: 1.1; stroke-dasharray: 3 5; opacity: 0.5; transition: opacity 0.14s ease; }
+.edge-extra.is-active { opacity: 1; stroke-width: 1.3; }
+.edge-extra.is-dim { opacity: 0.22; }
 .canvas-node {
   position: absolute; width: 144px; height: 50px;
   padding: 6px 12px;
@@ -808,14 +813,25 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 }
 .canvas-node:hover { border-color: var(--line-3); background: var(--surface-2); }
 .canvas-node.is-group { background: color-mix(in srgb, var(--surface) 80%, var(--accent) 7%); border-color: var(--line-2); }
+.canvas-node.is-center { background: #efe9df; color: #171310; border-color: #efe9df; }
+.canvas-node.is-center:hover { background: #efe9df; border-color: #efe9df; }
+.canvas-node.is-center .cn-title { color: #171310; }
+.canvas-node.is-keyword { height: 34px; border-radius: 999px; padding: 0 12px; justify-content: center; background: color-mix(in srgb, var(--surface) 82%, var(--accent) 10%); border-color: var(--accent-line); }
+.canvas-node.is-keyword .cn-title { font-size: 12px; font-weight: 400; color: var(--ink-2); -webkit-line-clamp: 1; text-align: center; }
+.canvas-node.is-text { width: 220px; height: 62px; padding: 8px 12px; }
+.canvas-node.is-text .cn-title { font-size: 12px; font-weight: 400; line-height: 1.55; color: var(--ink-2); }
+.canvas-node.is-leaf { border-style: dashed; background: var(--surface-2); }
+.canvas-node.is-leaf .cn-title { font-weight: 400; color: var(--ink-2); }
 .canvas-node.is-archived { opacity: 0.55; }
 .canvas-node.is-archived .cn-title { text-decoration: line-through; text-decoration-color: var(--ink-4); }
 .canvas-node.selected { border-color: var(--accent); background: var(--surface-2); box-shadow: 0 0 0 3px var(--accent-soft), 0 12px 24px -14px rgba(0, 0, 0, 0.7); }
+.canvas-node.is-center.selected { background: #efe9df; color: #171310; border-color: var(--accent); }
 .canvas-node .cn-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; line-height: 1.45; font-weight: 500; overflow-wrap: anywhere; width: 100%; }
 .canvas-node .cn-unread { position: absolute; top: 7px; right: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .canvas-node.is-readonly::after {
   content: ""; position: absolute; right: 7px; bottom: 7px; width: 5px; height: 5px; border-radius: 50%; border: 1px solid var(--ink-4);
 }
+.canvas-node.is-keyword.is-readonly::after { display: none; }
 
 .canvas-inspector {
   display: flex; flex-direction: column;
@@ -1240,6 +1256,8 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 }
 .cat-desc { max-width: 40em; margin-top: 13px; }
 .cat-head-stats { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; padding-bottom: 4px; }
+.cat-head-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 12px; padding-bottom: 4px; }
+.cat-head-side .cat-head-stats { padding-bottom: 0; }
 .cat-big-index { font-family: var(--font-serif); font-size: 54px; line-height: 1; color: var(--ink-4); opacity: 0.6; letter-spacing: 0.02em; }
 .cat-big-label { font-size: 11px; letter-spacing: 0.24em; color: var(--ink-4); }
 .cat-search-row { margin-top: 20px; }
@@ -1248,65 +1266,56 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 .cat-search-clear { width: 30px; height: 30px; flex: none; }
 .cat-search-clear .icon { width: 15px; height: 15px; }
 
-.cat-layout { display: grid; grid-template-columns: 228px minmax(0, 1fr); gap: 38px; align-items: start; margin-top: 22px; }
-.cat-side { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; padding-right: 4px; }
-.cat-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px 8px; font-size: 12px; letter-spacing: 0.12em; color: var(--ink-3); }
-.cat-side-count { letter-spacing: 0; color: var(--ink-4); }
-.cat-tree { display: flex; flex-direction: column; gap: 2px; }
-.cat-filter {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%; padding: 8px 10px; border-radius: 9px;
-  color: var(--ink-2); font-size: 13px; text-align: left;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.cat-filter > .icon { width: 15px; height: 15px; color: var(--ink-3); flex: none; }
-.cat-filter:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
-.cat-filter.active { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
-.cat-filter.active > .icon { color: var(--accent); }
-.cat-filter-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cat-filter-count { flex: none; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.cat-filter-all { margin-bottom: 6px; }
-.cat-tree-group { display: flex; flex-direction: column; gap: 1px; }
-.cat-entry-links { display: flex; flex-direction: column; gap: 1px; margin: 0 0 9px 15px; padding-left: 10px; border-left: 1px solid var(--line); }
-.cat-entry-link { text-align: left; padding: 5px 8px; border-radius: 7px; font-size: 12px; line-height: 1.5; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background 0.14s ease, color 0.14s ease; }
-.cat-entry-link:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
-
-.cat-main { min-width: 0; }
+.cat-content { margin-top: 22px; }
 .cat-list-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 11px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink-3); min-height: 40px; }
 .cat-list-title { font-size: 15px; color: var(--ink); letter-spacing: 0.01em; }
 .cat-list-title b { font-weight: 500; }
 .cat-list-note b { color: var(--ink); font-weight: 500; }
 .cat-list-head .results-clear { margin-left: auto; }
-.cat-group { margin-top: 26px; }
-.cat-group:first-child { margin-top: 14px; }
-.cat-group-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
-.cat-group-title { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 500; color: var(--ink); padding: 2px 0; }
-.cat-group-title .icon { width: 15px; height: 15px; color: var(--ink-3); }
-.cat-group-title:hover { color: var(--accent-2); }
-.cat-group-count { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
-.cat-group-note { font-size: 12px; color: var(--ink-4); min-width: 0; flex: 1 1 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cat-group-items, .cat-results { border-top: 1px solid var(--line); }
-.entry-card {
-  display: flex; align-items: flex-start; gap: 14px;
-  width: 100%; text-align: left;
-  padding: 15px 10px; border-bottom: 1px solid var(--line);
-  transition: background 0.14s ease;
+
+/* 二级分类卡片（第一级） */
+.sub-grid, .know-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; align-items: stretch; margin-top: 20px; }
+.sub-card, .know-card {
+  display: flex; flex-direction: column; min-width: 0; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow-card);
+  transition: transform 0.2s cubic-bezier(0.2, 0.7, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
 }
-.entry-card:hover { background: color-mix(in srgb, var(--ink) 3%, transparent); }
-.entry-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.entry-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 500; line-height: 1.5; color: var(--ink); }
-.entry-card.is-archived .entry-title { color: var(--ink-4); }
-.entry-card.is-archived .entry-title > :first-child { text-decoration: line-through; text-decoration-color: var(--ink-4); }
-.entry-snippet { font-size: 13px; line-height: 1.75; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.entry-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
-.entry-meta .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--ink-4); }
-.entry-cat { display: inline-flex; align-items: center; gap: 4px; }
-.entry-cat .icon { width: 12px; height: 12px; }
-.entry-kw { display: inline-flex; flex-wrap: wrap; gap: 5px; }
-.entry-kw .tag { padding: 1px 6px; font-size: 11.5px; }
-.entry-arrow { flex: none; margin-top: 3px; color: var(--ink-4); transition: color 0.14s ease, transform 0.14s ease; }
-.entry-arrow .icon { width: 15px; height: 15px; }
-.entry-card:hover .entry-arrow { color: var(--accent-2); transform: translateX(2px); }
+.sub-card { overflow: hidden; }
+.know-card { gap: 9px; padding: 17px 18px 15px; }
+.sub-card:hover, .know-card:hover { transform: translateY(-2px); border-color: var(--line-2); box-shadow: var(--shadow-hover); }
+.sub-card:focus-visible, .know-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.sub-card-cover { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 18px; background: var(--cover-art); border-bottom: 1px solid var(--line); }
+.sub-card-icon { width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--paper); display: grid; place-items: center; color: var(--ink-2); transition: color 0.2s ease; }
+.sub-card-icon .icon { width: 18px; height: 18px; }
+.sub-card:hover .sub-card-icon { color: var(--accent-2); }
+.sub-card-count { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.sub-card-body { flex: 1; display: flex; flex-direction: column; gap: 9px; padding: 16px 18px 15px; }
+.sub-card-title { font-family: var(--font-serif); font-size: 21px; line-height: 1.3; letter-spacing: 0.04em; color: var(--ink); }
+.sub-card-desc { font-size: 13px; line-height: 1.75; color: var(--ink-2); min-height: calc(1.75em * 2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sub-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); }
+.sub-card:hover .open-link { color: var(--accent-2); gap: 7px; }
+
+/* 子分类视图 */
+.cat-sub-count { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.cat-sub-head { margin-top: 20px; }
+.cat-sub-title { margin: 0; font-family: var(--font-serif); font-weight: 400; font-size: clamp(26px, 2.6vw, 32px); line-height: 1.2; letter-spacing: 0.04em; color: var(--ink); }
+.cat-sub-desc { max-width: 42em; margin: 10px 0 0; font-size: 13px; line-height: 1.8; color: var(--ink-2); }
+
+/* 知识题目卡片（第二级） */
+.know-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.know-title { font-family: var(--font-serif); font-size: 19px; font-weight: 400; line-height: 1.4; letter-spacing: 0.03em; color: var(--ink); }
+.know-card.is-archived .know-title { color: var(--ink-4); text-decoration: line-through; text-decoration-color: var(--ink-4); }
+.know-arrow { flex: none; margin-top: 4px; color: var(--ink-4); transition: color 0.14s ease, transform 0.14s ease; }
+.know-arrow .icon { width: 15px; height: 15px; }
+.know-card:hover .know-arrow { color: var(--accent-2); transform: translateX(2px); }
+.know-snippet { font-size: 13px; line-height: 1.75; color: var(--ink-2); min-height: calc(1.75em * 2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.know-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: auto; padding-top: 11px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); }
+.know-meta .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--ink-4); flex: none; }
+.know-root { display: inline-flex; align-items: center; gap: 4px; }
+.know-root .icon { width: 12px; height: 12px; }
+.know-kw { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.know-kw .tag { padding: 1px 6px; }
 .cat-empty { padding: 56px 20px 46px; }
 
 /* ---------- 详情页：目录收起、kicker/meta、只读、历史、编辑 ---------- */
@@ -1410,12 +1419,12 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
   .cat-card .base-body { padding: 15px 17px 14px; }
   .cat-cover { padding: 13px 15px 12px; }
   .cat-cover-name { font-size: 19px; }
-  .cat-layout { gap: 28px; grid-template-columns: 208px minmax(0, 1fr); }
+  .sub-grid, .know-grid { gap: 18px; }
 }
 
 @media (max-width: 1020px) {
   .rail { width: 286px; }
-  .cat-layout { grid-template-columns: 196px minmax(0, 1fr); gap: 22px; }
+  .sub-grid, .know-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 960px) {
@@ -1434,25 +1443,10 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 
   .cat-head { gap: 14px; margin-bottom: 16px; }
   .cat-head-stats { display: none; }
+  .cat-head-side { padding-bottom: 0; }
   .cat-title { font-size: 34px; }
-  .cat-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 14px; }
-  .cat-side { position: static; max-height: none; overflow: visible; padding: 0; }
-  .cat-side-head { display: none; }
-  .cat-tree { flex-direction: row; gap: 6px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
-  .cat-tree-group { display: contents; }
-  .cat-entry-links { display: none; }
-  .cat-filter, .cat-filter-all {
-    flex: none; width: auto; margin: 0;
-    padding: 6px 12px; gap: 6px;
-    border: 1px solid var(--line); border-radius: 999px;
-    white-space: nowrap; font-size: 12.5px;
-  }
-  .cat-filter .icon { width: 13px; height: 13px; }
-  .cat-filter-count { display: none; }
-  .cat-filter.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-2); }
-  .cat-filter.active > .icon { color: var(--accent); }
-  .cat-group { margin-top: 22px; }
-  .cat-group-note { display: none; }
+  .cat-content { margin-top: 16px; }
+  .cat-sub-head { margin-top: 16px; }
 }
 
 @media (max-width: 640px) {
@@ -1463,11 +1457,13 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
   .home-grid { margin-top: 28px; gap: 18px; }
   .home-new { margin-top: 26px; }
   .cat-title { font-size: 31px; }
+  .cat-head { flex-wrap: wrap; }
+  .cat-head-side { flex-direction: row; width: 100%; align-items: center; justify-content: flex-start; }
   .lede { font-size: 13px; }
   .cat-search { height: 44px; padding: 0 10px 0 13px; gap: 9px; }
   .cat-search-count { padding-left: 9px; font-size: 11.5px; }
-  .entry-card { padding: 13px 6px; gap: 10px; }
-  .entry-snippet { font-size: 12.5px; }
+  .sub-grid, .know-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .know-card { padding: 15px 14px 13px; }
   .cat-list-head { min-height: 36px; }
   .cat-back { margin-bottom: 12px; }
   .toc-toggle-label { display: none; }
@@ -1652,7 +1648,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script id="demo-data" type="application/json">{"today":"2026-12-16","categories":[{"id":"rules","name":"规则","index":"01","icon":"shield","cover":"rules","description":"约束 Agent 言行的硬规矩：Agent 规范、项目规范与协作规范。动手之前先看这里，按规矩办事。","file":".dsh-dev-knowledge/rules.json","at":"2026-12-16 00:53","nodes":[{"id":"r-agent","parent":null,"title":"Agent 规范","body":"**约束 Agent 自身行为的规矩。** 动手前先确认三件事：知识库查过没有、结论有没有证据、写操作是否得到许可。\n\n- 先查知识库，再动手\n- 拿证据交差\n- 写操作前确认\n\n什么时候该想起它：准备开始一项任务、或不确定该不该动手的时候。","at":"2026-12-16 00:53","keywords":["Agent","规范","约束"]},{"id":"r-agent-check","parent":"r-agent","title":"先查知识库，再动手","body":"开始一项任务之前，先看知识库大纲里有没有讲过这件事。用户的偏好、项目约定、踩过的坑，可能都已经写在里面。\n\n1. 读大纲，标有全文的节点直接使用。\n2. 相关但只有摘要的节点，用 `devkb_read` 取正文，不要照着摘要猜。\n3. 没有相关条目时再自己探索；做完发现值得复用的经验，按写入规则写回一条。\n\n> 漏掉已有知识的代价，是把已经解决过的问题重新解决一遍。\n\n什么时候该想起它：接到新任务、改代码或配置前，或者觉得“这事好像有现成做法”的时候。","at":"2026-12-15 21:40","keywords":["检索","知识库","大纲"]},{"id":"r-agent-evidence","parent":"r-agent","title":"证据交差","body":"交差时不能只说“做好了”，要拿得出证据：实际跑过的命令、贴得出的输出、点得开的文件或截图。\n\n- 改代码：给出构建或测试命令与实际结果，失败时写清哪个文件、哪个用例、什么差异。\n- 改界面：附上真实运行截图，并说明截图对应的页面与状态。\n- 说不清的部分：如实写“未验证”和原因，不要用肯定语气掩盖。\n\n被纠正过一次的问题，要补一条检查拦住，防止下次再犯。\n\n什么时候该想起它：准备回复“已完成”之前，或者用户第二次指出同一个问题时。","at":"2026-12-15 21:40","keywords":["证据","测试","截图","交付"]},{"id":"r-agent-confirm","parent":"r-agent","title":"写操作前确认","body":"写操作分三类：改工作区文件、装插件或改 DSH 配置、删除或覆盖已有内容。前两类要落在明确授权的范围内，第三类必须先问。\n\n- 只写入任务允许的目录或文件，不顺手改别的文件；开发、测试、产物不落在 C 盘，统一放在非 C 盘项目目录。\n- 插件与配置的变更走 plugin_manager 等管理接口，不直接编辑宿主配置文件。\n- 覆盖、删除、重命名之前，先确认目标路径确实是预期的那个。\n\n什么时候该想起它：即将写入文件、执行删除或调整 DSH 插件与配置之前。","at":"2026-12-14 10:15","keywords":["写入","确认","权限","范围"]},{"id":"r-project","parent":null,"title":"项目规范","body":"**让仓库保持整齐的约定。** 目录结构、测试与产物去向、命名与提交格式，改文件前核对一遍。\n\n- 根目录只放元文件\n- 测试放插件内，产物进 `.gitignore`\n- 提交写成 `\u003c类型>: \u003c内容>`\n\n什么时候该想起它：在仓库里新增文件、写测试、提交代码之前。","at":"2026-12-15 21:40","keywords":["项目","规范","仓库"]},{"id":"r-project-files","parent":"r-project","title":"目录与文件规范","body":"仓库结构保持一眼能看懂，新增内容时先对照这几条：\n\n1. 除 `README.md`、`LICENSE`、`AGENTS.md` 等仓库元文件外，根目录下只放插件文件夹，不在根目录直接放代码或文件。\n2. 插件文件夹名规范为 `dsh-\u003cname>`，新增插件必须同时带 `DESIGNER.md`，写明功能、用法、开发工具与测试方法。\n3. 插件之间不相互引用；出现重复功能时抽到公共插件，并由使用方自动获取其更新，避免模块缺失。\n\n什么时候该想起它：新建插件、添加目录或文件，或者纠结某个文件该放哪一层的时候。","at":"2026-12-15 09:05","keywords":["目录","文件","插件命名","DESIGNER"]},{"id":"r-project-tests","parent":"r-project","title":"测试与产物规范","body":"测试与临时产物分开管理，既保证能复测，又不污染仓库。\n\n- 测试文件放在对应插件文件夹内，同一个场景只保留一份测试，避免重复。\n- 测试脚本要覆盖该插件的关键场景，并能持续重复运行；新功能要补对应用例。\n- 临时文件、截图与测试产物写入 `.gitignore`，不提交到 GitHub。\n- 验证失败时必须给出具体差异：哪个文件、哪个用例、哪个字段，不能只给 0/1 或“通过”。\n\n什么时候该想起它：写测试脚本、选择产物存放位置，或准备把改动提交到仓库之前。","at":"2026-12-15 09:05","keywords":["测试","产物","gitignore","复测"]},{"id":"r-project-commit","parent":"r-project","title":"提交与命名规范","body":"提交与命名都遵循固定格式，方便回溯和自动检查。\n\n- commit 文本按 `\u003c类型>: \u003c内容>` 格式书写，类型取 `feat` / `fix` / `docs` / `refactor` / `test` / `chore`，例如 `feat: add new feature`。\n- 插件、目录、文件与命令标识符用英文；文档与注释默认中文。\n- 引入第三方代码或依赖时，先确认许可证与仓库 `LICENSE` 兼容，并在对应插件说明里注明来源与许可。\n\n什么时候该想起它：写提交信息、给新文件或插件命名、准备引入第三方依赖的时候。","at":"2026-12-14 10:15","keywords":["提交","命名","commit","许可"]},{"id":"r-collab","parent":null,"title":"协作规范","body":"**人和模型一起维护知识库的默契。** 检索先于记忆，读的时候先大纲后正文，让每条知识在需要时被想起。\n\n- 先检索再写入，避免重复\n- 按项目层、规范层、全局层、否决层归类\n- 正文最后一行写触发器\n\n什么时候该想起它：要往知识库写东西，或者两个条目看起来重复、矛盾的时候。","at":"2026-12-13 18:20","keywords":["协作","检索","记忆","分层"]},{"id":"r-collab-search","parent":"r-collab","title":"检索先于记忆","body":"不要凭印象断定“库里没有”，也不要直接写一条新的。写之前先检索：同一个事实可能已经有条目，或者与旧条目相冲突。\n\n1. 先用 `devkb_search` 按关键词、标签、层级筛选；没搜到再用 `devkb_list` 浏览，因为搜索需要词，列表不需要。\n2. 搜到的条目逐条读正文，确认它是否仍然成立。\n3. 内容重复就补充旧条目；互相矛盾就放到待处理队列，和用户确认后再覆盖。\n\n什么时候该想起它：准备调用 `devkb_write` 之前，或者怀疑某条知识已经存在的时候。","at":"2026-12-15 21:40","keywords":["检索","记忆","去重","冲突"]},{"id":"r-collab-layers","parent":"r-collab","title":"分层与检索策略","body":"知识库按归属分四层，检索时先缩范围再排序，速度更快也更准。\n\n- **项目层**：只对当前项目成立，如目录约定；**规范层**：团队通用规范；**全局层**：跨项目的通用知识；**否决层**：验证为错、不再采用的结论。\n- 先用层级、类型、标签过滤做预筛，再由 BM25 按标题与正文排序，返回结果会标明是否扫全。\n- 中文查询按单字和二元组切词，短词也能命中；没有关键词时用列表浏览。\n\n什么时候该想起它：搜索结果太多或太杂、想按归属缩小范围，或者编写检索查询的时候。","at":"2026-12-13 18:20","keywords":["分层","检索","项目层","规范层","BM25"]}],"links":[{"from":"r-agent-check","to":"r-agent-evidence","note":"查到了还要拿证据说话"},{"from":"r-collab-search","to":"r-agent-check","note":"写之前先检索，做之前先查库"}]},{"id":"solutions","name":"方案","index":"02","icon":"lightbulb","cover":"solutions","description":"帮助 DSH 迭代与项目升级的做法：插件技巧、方法流程与可复用的公式模板。遇到新问题时先来这里找路子。","file":".dsh-dev-knowledge/solutions.json","at":"2026-12-15 21:40","nodes":[{"id":"s-tools","parent":null,"title":"插件与工具","body":"**装插件、验插件、迭代插件时的做法。** 从本地安装到冒烟验证，再到带节奏的开发流程，按顺序来少走弯路。\n\n- 本地安装先看手册\n- 装完做冒烟验证\n- 开发按规划—协作—审核\n\n什么时候该想起它：准备安装、升级或开发一个 DSH 插件的时候。","at":"2026-12-15 21:40","keywords":["插件","工具","安装","验证"]},{"id":"s-tools-manual","parent":"s-tools","title":"本地安装插件先看手册","body":"安装 DSH 插件时先读插件自带的 `README.md` 与 `DESIGNER.md`，确认安装方式、依赖与验证命令。\n\n1. 在目标 profile 目录执行安装命令。\n2. 手动安装时，把插件名加入该 profile `package.json` 的 `dsh.profile.bundles` 并保留已有条目；只加依赖不会应用 bundle 补丁。\n3. 区分生效方式：面板侧改动刷新页面，宿主侧（`index.js`、`lib/*`）改动需要重启 DSH。\n\n> 优先走 DSH 的插件安装入口。\n\n什么时候该想起它：拿到一个新插件准备本地安装、或安装后不确定哪里需要重启的时候。","at":"2026-12-15 21:40","keywords":["插件","安装","手册","profile"]},{"id":"s-tools-smoke","parent":"s-tools","title":"安装后的冒烟验证","body":"插件装好不等于能用。先在隔离 profile 里做冒烟验证：确认能正常加载并启动，再走一遍核心路径。\n\n- 检查日志有无加载报错，确认左侧入口或设置页出现对应项。\n- 按插件的 `DESIGNER.md` 执行验证命令：类型检查或构建、单元测试全部通过且新功能有用例。\n- 在真实界面里点一遍关键动作，保留截图与命令输出，作为交差的证据。\n\n什么时候该想起它：插件安装完成、升级之后，或者改动要交付之前。","at":"2026-12-15 09:05","keywords":["冒烟","验证","安装","隔离 profile"]},{"id":"s-tools-workflow","parent":"s-tools","title":"开发工作流：规划—协作—审核","body":"复杂改动不要一口气从头写到尾，拆成三段节奏更稳。\n\n1. **规划**：先用 `dev_plan` 把任务拆成模块，写清每项的写入范围与依赖，任务会自动同步到任务栏。\n2. **协作**：把模块分派给并行的子 Agent，各自在互不重叠的写入范围内实现并自测，负责人汇总更新进度。\n3. **审核**：全部完成后由独立子 Agent 测试与审核，不通过就按阻断意见修复再来一轮。\n\n每完成一个模块记下测试记录，界面改动附真实截图。\n\n什么时候该想起它：任务超过一个文件、需要多人并行，或者上一次交付被打了回来的时候。","at":"2026-12-14 10:15","keywords":["工作流","规划","协作","审核","dev_plan"]},{"id":"s-method","parent":null,"title":"方法与工作流","body":"**让复杂任务变轻松的做法。** 检索交给子 Agent，上下文先大纲后全文，读过的内容写成三段式笔记，减少返工。\n\n- 探索可交给子 Agent\n- 先大纲，再按需取全文\n- 读完写成可检索笔记\n\n什么时候该想起它：任务范围大、资料多，或者觉得上下文快被塞满的时候。","at":"2026-12-14 10:15","keywords":["方法","工作流","子 Agent","上下文"]},{"id":"s-method-explore","parent":"s-method","title":"探索代理把检索交给子 Agent","body":"需要翻很多文件、读很多资料才能下结论时，把探索交给子 Agent，主对话只接收结论与出处。\n\n- 子 Agent 负责搜索、阅读与比对，返回简要结论、关键路径和不确定点。\n- 主对话根据结论决定下一步，需要细节时再定点追问或读取。\n- 关键结论要能追溯到源文件与行号，避免“听上去对”。\n\n好处是主上下文不被海量原始输出占满，长任务能持续推进。\n\n什么时候该想起它：要在陌生仓库里找实现、比较多个方案，或一次要看很多文件的时候。","at":"2026-12-14 10:15","keywords":["子 Agent","探索","检索","上下文"]},{"id":"s-method-budget","parent":"s-method","title":"上下文预算：先大纲后全文","body":"上下文窗口是有限预算，花法比省法更重要：用大纲定位，再按需取全文。\n\n1. 先读知识库大纲或目录，只对相关条目取正文；不相关的摘要有意跳过。\n2. 给长文档分块阅读：先看标题与摘要，再读命中段落的上下文。\n3. 把确定要用的内容固定在当前步骤，用完的冗长输出及时压缩为结论。\n\n> 读一堆不相关的正文，比不读更糟。\n\n什么时候该想起它：资料很多、对话变长，或者发现自己在反复读同一段内容的时候。","at":"2026-12-15 09:05","keywords":["上下文","预算","大纲","阅读"]},{"id":"s-method-reading","parent":"s-method","title":"三段式阅读笔记","body":"读完一份材料，趁热写成三段式笔记，方便以后检索和复用：\n\n1. **结论**：一句话说明这件事是什么、有什么用。\n2. **要点**：三到五条关键事实、数字或步骤，带出处。\n3. **什么时候用**：写成触发器，描述在什么情境下该想起这条笔记。\n\n写完后检查触发器是否具体到可以判断“现在该用它了”，避免写成“需要时查看”这类空话。\n\n什么时候该想起它：读完一份文档、解决一个难题，或者准备往知识库写新条目的时候。","at":"2026-12-13 18:20","keywords":["阅读","笔记","触发器","三段式"]},{"id":"s-formula","parent":null,"title":"公式与模板","body":"**可以反复套用的公式与模板。** 把不确定的判断变成可计算、可核对的步骤：贝叶斯更新信念，假设—证据—结论组织排查。\n\n- 贝叶斯更新\n- 假设—证据—结论\n\n什么时候该想起它：需要评估某个判断有多可信，或要写一份排查记录的时候。","at":"2026-12-12 16:30","keywords":["公式","模板","贝叶斯","排查"]},{"id":"s-formula-bayes","parent":"s-formula","title":"贝叶斯更新公式","body":"用证据更新判断时，套贝叶斯公式：\n\n`P(H|E) = P(E|H) × P(H) / P(E)`\n\n- `P(H)` 是先验：没有新证据前，假设 H 成立的概率。\n- `P(E|H)` 是似然：H 成立时看到证据 E 的可能性。\n- `P(H|E)` 是后验：看到证据后更新出的概率。\n\n> 例：某插件在改动后有 10% 概率出错；报错在真出错时出现率为 90%，正常时误报率 5%。看到报错后，出错概率约为 0.09 / (0.09 + 0.045) ≈ 67%。\n\n什么时候该想起它：手上有新证据、需要量化某个判断的可信度，或评估误报率的时候。","at":"2026-12-12 16:30","keywords":["贝叶斯","概率","证据","公式"]},{"id":"s-formula-hypo","parent":"s-formula","title":"假设—证据—结论","body":"排查问题时用固定结构，避免跳步下结论：\n\n1. **假设**：把可能原因写成可验证的陈述，一次列两三个，按可能性排序。\n2. **证据**：针对每条假设给出可执行的检查命令或观察点，记录实际输出。\n3. **结论**：说明哪条假设被证实、哪条被排除，以及剩余的不确定是什么。\n\n> 只写“看起来是配置问题”没有价值；写出“改 A 之后 B 的输出从 X 变成 Y”才算证据。\n\n什么时候该想起它：调试失败、定位根因，或者要给出一份让别人能复核的分析时。","at":"2026-12-12 16:30","keywords":["假设","证据","结论","排查"]}],"links":[{"from":"s-tools-manual","to":"s-tools-smoke","note":"装完先冒烟，再谈用起来"},{"from":"s-method-budget","to":"s-method-reading","note":"先大纲后全文，读完写成笔记"}]},{"id":"apps","name":"应用","index":"03","icon":"layout-grid","cover":"apps","description":"用起来的说明书与实现地图：新版知识库的使用说明、dsh-dev-knowledge 插件文档，以及项目与 API 契约。","file":".dsh-dev-knowledge/apps.json","at":"2026-12-16 00:53","nodes":[{"id":"a-guide","parent":null,"title":"使用说明","body":"**当前知识库（中枢苏达）的新版使用说明。** 左侧悬浮的 `>` 按钮打开抽屉导航；首页居中展示品牌与规则、方案、应用三张卡片。\n\n- 类目页按层级浏览与检索\n- 详情页目录可收起，阅读与画布可切换\n\n什么时候该想起它：第一次打开知识库，或不确定某个入口在哪、怎么操作的时候。","at":"2026-12-16 00:53","keywords":["使用说明","知识库","中枢苏达","新版"]},{"id":"a-guide-what","parent":"a-guide","title":"这个知识库是什么","body":"中枢苏达是给模型用的知识库：把可复用的经验、规范与文档按「规则、方案、应用」三类沉淀，供 Agent 先查再动手，也方便人翻阅。\n\n- 规则：约束 Agent 的知识，如 Agent 规范、项目规范、协作规范。\n- 方案：帮助 DSH 迭代与升级的知识，如插件技巧、方法流程、公式模板。\n- 应用：使用说明、插件与项目文档、API 与源码说明。\n\n写入规则：模型先查再动手；把可复用经验写成独立条目并归入子分类；正文末行写一句「什么时候该想起它」触发器，说清什么情境下用它。\n\n什么时候该想起它：想知道这个知识库用来做什么、怎么写一条新知识点的时候。","at":"2026-12-16 00:53","keywords":["知识库","中枢苏达","规则","方案","应用","写入规则"]},{"id":"a-guide-home","parent":"a-guide","title":"首页：三张卡片","body":"打开知识库先看到首页：页面居中展示「中枢苏达」品牌，下面并排放着规则、方案、应用三张大卡片。\n\n- 每张卡片有编号、图标、类目名和一句说明，并标明节点数与最近更新时间。\n- 点击卡片进入对应类目页；卡片左上角是类目自带的封面图形，右侧是简介。\n- 首页不堆放其他入口，抽屉导航里可以回到首页、切换类目，或新建知识库。\n\n什么时候该想起它：想快速进入某个类目，或者向别人介绍新版首页长什么样的时候。","at":"2026-12-15 21:40","keywords":["首页","三卡","导航","类目"]},{"id":"a-guide-category","parent":"a-guide","title":"分类与检索","body":"类目页把一个大类按层级展开：左边是子分类与条目的树，每条都带更新时间和关键词；右边显示当前选中的内容。\n\n- 子分类在上，条目挂在对应子分类下面，点击即可切换。\n- 顶部搜索框按标题、正文与关键词即时过滤，命中部分会高亮，清空后恢复完整树。\n- 条目正文和页面都会展示「更新时间」，方便判断内容是否还新鲜。\n\n什么时候该想起它：在某个类目里找具体条目，或者搜索结果太多需要缩小范围的时候。","at":"2026-12-15 21:40","keywords":["分类","层级","检索","搜索"]},{"id":"a-guide-read","parent":"a-guide","title":"目录与画布","body":"详情页默认是阅读视图：左侧目录列出全部节点与层级，可以收起，把更多宽度留给正文；右侧是渲染后的 Markdown 正文与底部触发器。\n\n- 右上角可以在「阅读」与「画布」之间切换。\n- 画布把节点按层级画成图，拖动可以移动位置，连线表示关联，线旁的注释说明两端为什么相关。\n- 详情页顶部显示类目的节点数、更新时间与数据文件路径。\n\n什么时候该想起它：想专心读一篇文章，或者想从关系图上看整个类目的结构时。","at":"2026-12-14 10:15","keywords":["详情页","目录","画布","阅读"]},{"id":"a-plugin","parent":null,"title":"插件文档","body":"**dsh-dev-knowledge 插件说明。** 数据文件、路由、模型工具与面板入口都在这一组。\n\n- 每个知识库一个 JSON\n- 面板直读，宿主管工具与路由\n- 13 个 `devkb_*` 工具\n\n什么时候该想起它：要排查“面板看不到知识库”、改插件代码，或确认某个工具怎么调用的时候。","at":"2026-12-14 10:15","keywords":["插件","dsh-dev-knowledge","文档"]},{"id":"a-plugin-data","parent":"a-plugin","title":"dsh-dev-knowledge 的数据与路由","body":"数据都在工作区的 `.dsh-dev-knowledge/` 目录：\n\n- `\u003cbase id>.json`：一个知识库一个文件，存节点与关联。\n- `events.jsonl` 是只追加、带哈希链的事件日志，为事实来源；`pending.json` 存待确认冲突；`selection.json` 记录注入方式；`layout.json` 记录画布位置；`assets/` 存放附件。\n\n面板 `client.js` 直接读取这些 JSON；宿主 `index.js`、`lib/*` 负责注入、工具、路由与内置教程。\n\n什么时候该想起它：想知道某份数据存在哪个文件，或者排查面板与宿主为什么不一致的时候。","at":"2026-12-14 10:15","keywords":["数据","路由","JSON","events.jsonl","selection.json"]},{"id":"a-plugin-tools","parent":"a-plugin","title":"13 个 devkb_* 工具","body":"模型通过 13 个 `devkb_*` 工具读写知识库：\n\n- 读：`devkb_read` `devkb_search` `devkb_list`\n- 写：`devkb_create_base` `devkb_write` `devkb_ingest`\n- 维护：`devkb_verify` `devkb_link` `devkb_unlink` `devkb_remove_node` `devkb_remove_base` `devkb_select` `devkb_show_images`\n\n什么时候该想起它：不知道某个操作用哪个 `devkb_*` 工具，或者核对工具名的时候。","at":"2026-12-15 09:05","keywords":["工具","devkb","API","检索"]},{"id":"a-plugin-panel","parent":"a-plugin","title":"面板与入口","body":"插件在左侧导航提供「中枢苏达」入口，点开后接管主面板。\n\n- 面板由 `client.js` 构成，包含首页三卡、类目页、详情页的阅读与画布，以及设置里的知识库区块。\n- 宿主改动 `index.js` 或 `lib/*` 后需要重启 DSH；面板改动刷新页面即可。\n- 首次打开工作区会生成内置教程库，随版本升级，用户改过的节点不会被覆盖。\n- 设置里可按工作区调整每个知识库的记录调用与注入方式。\n\n什么时候该想起它：找不到入口、改完插件不确定要不要重启，或者想调整工作区设置的时候。","at":"2026-12-13 18:20","keywords":["面板","入口","client.js","设置"]},{"id":"a-api","parent":null,"title":"项目与 API","body":"**给开发者的数据结构与接口说明。** 节点字段、HTTP 路由与工具契约都在这一组，改插件或写集成时按字段核对。\n\n- 知识节点 Schema\n- 路由与工具共享同一套管线\n\n什么时候该想起它：修改插件代码、新增工具或路由，或者写脚本读取数据文件之前。","at":"2026-12-12 16:30","keywords":["项目","API","Schema","路由"]},{"id":"a-api-schema","parent":"a-api","title":"知识节点 Schema","body":"节点核心字段：\n\n- `id` 唯一；`parent` 为父 id，顶层 `null`；`body` 为正文，末行写触发器。\n- `type`：`doc-rag` `memory` `rule` `structured` `code`。\n- `layer`：`project` `standard` `global` `rejected`；`state`：`unverified` `verified` `doubted` `expired`。\n- `keywords`、`tags`、`aliases` 供检索；`at` 为更新时间。\n\n`links` 为 `{ from, to, note }`，端点须同类。\n\n什么时候该想起它：读写知识库 JSON 或排查字段时。","at":"2026-12-12 16:30","keywords":["Schema","节点","字段","JSON"]},{"id":"a-api-http","parent":"a-api","title":"HTTP 路由与工具契约","body":"宿主在 `lib/routes.js` 注册知识库相关路由，面板通过它们与宿主交互；模型工具在 `lib/tools.js` 定义，最终走同一套存储与写入管线。\n\n- 建库、写节点、导入、检索、读节点、校验事件链等操作，都对应一条路由与一个 `devkb_*` 工具。\n- 写入管线负责内容哈希去重、同层同类冲突入队、五类内容分类与自动关键词，以及追加式哈希链事件日志。\n- 工具返回创建或命中节点的 id、时间戳与所在文件，方便后续以 `parent` 引用。\n\n什么时候该想起它：需要了解面板与宿主如何通信，或者确认某个工具背后做了哪些检查的时候。","at":"2026-12-11 09:30","keywords":["HTTP","路由","工具契约","写入管线"]}],"links":[{"from":"a-guide-home","to":"a-guide-category","note":"三张卡片就是三个类目入口"},{"from":"a-plugin-tools","to":"a-api-http","note":"工具与路由走同一套管线"}]}],"lingshu":{"id":"ls-lingshu","name":"灵枢","root":"C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg","at":"2026-12-16 00:53","memoryCount":122,"layerCounts":{"knowledge":3,"contextual":114,"rejected":5},"nodes":[{"id":"ls-group-knowledge","parent":null,"title":"知识 · 3","body":"灵枢 knowledge 层，共 3 条。内容来自 `C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg`。","at":"","layer":"knowledge","readOnly":true},{"id":"mem_1795858798705_c2d0c7","parent":"ls-group-knowledge","title":"有线网络周期性断线定位（Windows 客户端侧）","body":"# 功能名：有线网络周期性断线定位（Windows 客户端侧）\n# 生效条件：用户报告有线连接下游戏周期性掉线或网络波动，需区分本地链路故障与上游 WAN 故障；单机 Windows 10/11，有线为主链路\n# 子功能：链路层取证；路径 MTU 测定；网卡电源项核查；驱动版本核查；双目标在线取证\n# 执行：先跑链路层 → MTU → 电源 → 驱动四项取证，再以 net_watch.ps1 常驻双目标秒级探测，用户在打游戏期间留证，结束后用 Import-Csv 聚合丢包点并逐条比对同一时刻网关状态\n# 验证方式：网关 0 丢包而公网连续丢包即判 WAN 侧中断；网关同时丢包即判本地网卡/网线/端口。实测 17:38:14–17:38:38 公网连续丢包 24 秒、恢复瞬间 RTT 227ms，同期网关 100% 通、RTT 0–1ms\n# 不适用条件：Wi-Fi 为主链路；VPN 或代理接管默认路由；断线由游戏服务器或反作弊侧造成；企业网屏蔽 ICMP 致探测无效；目标地址限速或宕机\n\n详细步骤：\n\n1. 链路层：Get-NetAdapter / Get-NetAdapterStatistics，看 Status、LinkSpeed、ReceivedPacketErrors、ReceivedDiscardedPackets。全 0 说明线材与网口干净。\n\n2. 路径 MTU：ping -f -l 二分测真实 PMTU；netsh interface ipv4 show destinationcache 看 Windows 学到的 PMTU。缓存恒 1500 而实测边界 1492，说明上游不回 ICMP fragmentation-needed，PMTUD 失效，需手工设 MTU=1492。\n\n3. 网卡电源：Get/Set-NetAdapterAdvancedProperty 用 -RegistryKeyword（EnableGreenEthernet / PowerSavingMode / GigaLite），0=关闭。PowerShell 5.1 这些 cmdlet 没有 -InterfaceIndex，只接受 -Name 或 -InterfaceDescription；换驱动后这三项会被重置回 1，需复查。\n\n4. 驱动版本：Win32_PnPSignedDriver 有 WMI 缓存，换绑后仍返回旧 InfName，必须用 Get-PnpDeviceProperty -KeyName DEVPKEY_Device_DriverVersion 读实时值。oemNN.inf 只是驱动库槽位序号，与版本无关。\n\n5. 在线取证：网关连续 3 秒失败才记 LINK-DROP，避免单次抖动误报。","at":"2026-11-28 17:39","layer":"knowledge","readOnly":true,"meta":{"layer":"knowledge","verification_state":"unverified","confidence":0.6,"importance":0.7,"tags":["cap:network-diagnosis","cap:windows-netsh","net:mtu","net:nic-power"]}},{"id":"mem_1796404365875_8465df","parent":"ls-group-knowledge","title":"ShipSurvival 工作区 agent 规则的分层落点（AGENTS.md 全局/项目/本地叠加）","body":"# 功能名：ShipSurvival 工作区 agent 规则的分层落点（AGENTS.md 全局/项目/本地叠加）\n# 生效条件：DSH desktop；cwd=F:\\Unity\\svn_unity\\Unity_260409\\UE_ShipSurvival\\ShipSurvival；该目录链上无 .git（.svn 只在 F:\\Unity\\svn_unity\\Unity_260409 与 F:\\Unity）；agent-instructions 插件 projectRootMarkers=['.git']，无 .git 时项目根退回 cwd，项目链只有 cwd 一层。\n# 子功能：① 全局规则文件 C:\\Users\\aimer\\.dsh\\AGENTS.md（$DSH_HOME/AGENTS.md，490 B，2026/12/5 0:59:50 创建，内容「任务流程规范」①②③：分轮追问→/grill、约束问全+两三套方案→/architect、交差要测试结果与截图→/prove-it）；② 项目级应建 \u003ccwd>\\AGENTS.md，同目录 AGENTS.local.md 放本地私有覆盖不入 SVN；③ 优先级全局链先、项目链后叠加，仅同内容同文件去重，单链 maxBytes 65536；④ 不监视外部编辑，靠成功 read/write/edit 与切目录重载。\n# 执行：全局写入 C:\\Users\\aimer\\.dsh\\AGENTS.md；项目级写入 F:\\Unity\\svn_unity\\Unity_260409\\UE_ShipSurvival\\ShipSurvival\\AGENTS.md；SVN 工作副本内新建文件会以 ? 出现在 svn status，需决定 svn add 还是 svn propset svn:ignore。\n# 验证方式：系统提示出现 \"Instructions from: ~/.dsh/AGENTS.md\" 即注入成功；Get-Item 得 Length=490、CreationTime=2026/12/5 0:59:50；上溯脚本输出 ShipSurvival / UE_ShipSurvival / Unity_260409 三层均 AGENTS.md=False、.git=False，仅 Unity_260409 的 .svn=True。\n# 不适用条件：在 F:\\Unity\\svn_unity\\Unity_260409 等上层目录新开会话时无效（那里不是项目根，读不到 ShipSurvival\\AGENTS.md）；需要跨工作区共享的规则也不适用项目级，必须放全局 ~/.dsh/AGENTS.md。","at":"2026-12-05 01:12","layer":"knowledge","readOnly":true,"meta":{"layer":"knowledge","verification_state":"unverified","confidence":0.6,"importance":0.7,"tags":["AGENTS.md","DSH","instructions","ShipSurvival","SVN","用途:做记录","身份:dsh/agent"]}},{"id":"mem_1796840804252_eb8398","parent":"ls-group-knowledge","title":"锤子 SM_Hammer 建模→合并→导出→UE 替换流程","body":"# 功能名：锤子 SM_Hammer 建模→合并→导出→UE 替换流程\n# 生效条件：用户明确授权修改 ShipSurvival 物品网格时（样例 /Game/Mesh/SamplePort/Tool/SM_Hammer），且改动范围已被用户限定\n# 子功能：①Blender 侧三件 SM_Hammer_Body/Head/Cap 位于 Saved/Blender/ShipSurvival_Items.blend，join 前必须备份，join 后 transform_apply(location/rotation/scale)；②导出 export_scene.fbx(use_selection=True, apply_unit_scale=True, apply_scale_options='FBX_SCALE_ALL', object_types={'MESH'}) → Saved/Blender/SM_Hammer.fbx；③UE 侧 AssetImportTask + FbxImportUI(import_as_skeletal=False, import_materials=False, combine_meshes=True)，destination /Game/Mesh/SamplePort/Tool、name SM_Hammer、replace_existing=True，材质槽自动保持 MI_SamplePort_Item_Wood/Rubber/Steel；④提交 svn commit Content\\Mesh\\SamplePort\\Tool\\SM_Hammer.uasset -F \u003cmsgfile> --encoding UTF-8\n# 执行：MCP 桥不可用时直接跑 Steam 版 blender --background --factory-startup --python \u003cscript> -- \u003cblend> \u003cout.blend> \u003cout.fbx>（本机 F:\\SteamLibrary\\steamapps\\common\\Blender\\blender.exe）；要用 MCP 桥需在 Blender 偏好设置→系统→网络 勾「允许在线访问」\n# 验证方式：Blender 合并后打印 verts/dims/mats；UE 导入后 ue_run_python_script 读 bbox 与 static_materials 名称；svn commit 回显 revision；渲染 PNG 存档\n# 不适用条件：未获授权不得改几何；用户正在 Blender 编辑时禁止 open_mainfile（会丢弃未保存改动，曾导致用户摆放丢失）；Live Coding 不算交差（不写 DLL）","at":"2026-12-10 02:26","layer":"knowledge","readOnly":true,"meta":{"layer":"knowledge","verification_state":"unverified","confidence":0.6,"importance":0.7,"tags":["cap:blender","cap:ue5","cap:asset-pipeline","用途:做记录","身份:dsh/agent"]}},{"id":"ls-group-contextual","parent":null,"title":"情景 · 114","body":"灵枢 contextual 层，共 114 条。内容来自 `C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg`。","at":"","layer":"contextual","readOnly":true},{"id":"mem_1794506759632_9d1f83","parent":"ls-group-contextual","title":"为什么我的明日方舟主题没生效","body":"为什么我的明日方舟主题没生效","at":"2026-11-13 02:05","layer":"contextual","readOnly":true,"meta":{"layer":"contextual","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["dsh","user"]}},{"id":"mem_1795856353362_ab6314","parent":"ls-group-contextual","title":"检查一下我的网络，为什么总是网络波动太大了，我玩游戏5分钟断线一次，之前只会一天…","body":"检查一下我的网络，为什么总是网络波动太大了，我玩游戏5分钟断线一次，之前只会一天一两次","at":"2026-11-28 16:59","layer":"contextual","readOnly":true,"meta":{"layer":"contextual","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["dsh","user"]}},{"id":"ls-group-rejected","parent":null,"title":"否证 · 5","body":"灵枢 rejected 层，共 5 条。内容来自 `C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg`。","at":"","layer":"rejected","readOnly":true},{"id":"rej_660bd15625","parent":"ls-group-rejected","title":"假设：【功能名】锤子(SM_Hammer)建模→合并→导出→UE 替换流程","body":"# 假设：【功能名】锤子(SM_Hammer)建模→合并→导出→UE 替换流程\n【生效条件】用户要求改 ShipSurvival 的物品网格（当前样例：锤子，/Game/Mesh/SamplePort/Tool/SM_Hammer），且已明确授权改动范围。\n【子功能】\n1) Blender 侧：ShipSurvival_Items.blend 中三件 SM_Hammer_Body / SM_Hammer_H\n# 否决原因：缺少必需要素：功能名、生效条件、子功能、执行、验证方式、不适用条件（补齐后重写即可，本条未入库）\n# 验证：other","at":"2026-12-10 02:26","layer":"rejected","readOnly":true,"meta":{"layer":"rejected","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["cap:blender","cap:ue5","cap:asset-pipeline","cap:user-preference","用途:做记录","身份:dsh/agent"]}},{"id":"rej_778a2180cc","parent":"ls-group-rejected","title":"假设：功能名：锤子 SM_Hammer 头/身拆分与人工微调闭环","body":"# 假设：功能名：锤子 SM_Hammer 头/身拆分与人工微调闭环\n生效条件：Blender 通道可用（mcp_blender_execute_blender_code 可执行 bpy）；工程文件 Saved/Blender/ShipSurvival_Items.blend 存在；UE 编辑器在线（127.0.0.1:17861）\n子功能：①按材质把锤头从整锤里分离成独立对象 ②保存 .blend 供人工\n# 否决原因：缺少必需要素：功能名、生效条件、子功能、执行、验证方式、不适用条件（补齐后重写即可，本条未入库）\n# 验证：other","at":"2026-12-10 01:45","layer":"rejected","readOnly":true,"meta":{"layer":"rejected","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["用途:做记录","身份:dsh/agent"]}}],"links":[]}}</script>
+<script id="demo-data" type="application/json">{"today":"2026-12-16","categories":[{"id":"rules","name":"规则","index":"01","icon":"shield","cover":"rules","description":"约束 Agent 言行的硬规矩：Agent 规范、项目规范与协作规范。动手之前先看这里，按规矩办事。","file":".dsh-dev-knowledge/rules.json","at":"2026-12-16 00:53","nodes":[{"id":"r-agent","parent":null,"title":"Agent 规范","body":"**约束 Agent 自身行为的规矩。** 动手前先确认三件事：知识库查过没有、结论有没有证据、写操作是否得到许可。\n\n- 先查再动手\n- 证据交差\n- 写操作前确认\n\n什么时候该想起它：准备开始一项任务、或不确定该不该动手的时候。","at":"2026-12-16 00:53","keywords":["Agent","规范","约束"]},{"id":"r-agent-check","parent":"r-agent","title":"先查再动手","body":"开始一项任务之前，先看知识库大纲里有没有讲过这件事。用户的偏好、项目约定、踩过的坑，可能都已经写在里面。\n\n1. 读大纲，标有全文的节点直接使用。\n2. 相关但只有摘要的节点，用 `devkb_read` 取正文，不要照着摘要猜。\n3. 没有相关条目时再自己探索；做完发现值得复用的经验，按写入规则写回一条。\n\n> 漏掉已有知识的代价，是把已经解决过的问题重新解决一遍。\n\n什么时候该想起它：接到新任务、改代码或配置前，或者觉得“这事好像有现成做法”的时候。","at":"2026-12-15 21:40","keywords":["检索","知识库","大纲"]},{"id":"r-agent-evidence","parent":"r-agent","title":"证据交差","body":"交差时不能只说“做好了”，要拿得出证据：实际跑过的命令、贴得出的输出、点得开的文件或截图。\n\n- 改代码：给出构建或测试命令与实际结果，失败时写清哪个文件、哪个用例、什么差异。\n- 改界面：附上真实运行截图，并说明截图对应的页面与状态。\n- 说不清的部分：如实写“未验证”和原因，不要用肯定语气掩盖。\n\n被纠正过一次的问题，要补一条检查拦住，防止下次再犯。\n\n什么时候该想起它：准备回复“已完成”之前，或者用户第二次指出同一个问题时。","at":"2026-12-15 21:40","keywords":["证据","测试","截图","交付"]},{"id":"r-agent-confirm","parent":"r-agent","title":"写操作前确认","body":"写操作分三类：改工作区文件、装插件或改 DSH 配置、删除或覆盖已有内容。前两类要落在明确授权的范围内，第三类必须先问。\n\n- 只写入任务允许的目录或文件，不顺手改别的文件；开发、测试、产物不落在 C 盘，统一放在非 C 盘项目目录。\n- 插件与配置的变更走 plugin_manager 等管理接口，不直接编辑宿主配置文件。\n- 覆盖、删除、重命名之前，先确认目标路径确实是预期的那个。\n\n什么时候该想起它：即将写入文件、执行删除或调整 DSH 插件与配置之前。","at":"2026-12-14 10:15","keywords":["写入","确认","权限","范围"]},{"id":"r-project","parent":null,"title":"项目规范","body":"**让仓库保持整齐的约定。** 目录结构、测试与产物去向、命名与提交格式，改文件前核对一遍。\n\n- 根目录只放元文件\n- 测试放插件内，产物进 `.gitignore`\n- 提交写成 `<类型>: <内容>`\n\n什么时候该想起它：在仓库里新增文件、写测试、提交代码之前。","at":"2026-12-15 21:40","keywords":["项目","规范","仓库"]},{"id":"r-project-files","parent":"r-project","title":"目录与文件","body":"仓库结构保持一眼能看懂，新增内容时先对照这几条：\n\n1. 除 `README.md`、`LICENSE`、`AGENTS.md` 等仓库元文件外，根目录下只放插件文件夹，不在根目录直接放代码或文件。\n2. 插件文件夹名规范为 `dsh-<name>`，新增插件必须同时带 `DESIGNER.md`，写明功能、用法、开发工具与测试方法。\n3. 插件之间不相互引用；出现重复功能时抽到公共插件，并由使用方自动获取其更新，避免模块缺失。\n\n什么时候该想起它：新建插件、添加目录或文件，或者纠结某个文件该放哪一层的时候。","at":"2026-12-15 09:05","keywords":["目录","文件","插件命名","DESIGNER"]},{"id":"r-project-tests","parent":"r-project","title":"测试与产物","body":"测试与临时产物分开管理，既保证能复测，又不污染仓库。\n\n- 测试文件放在对应插件文件夹内，同一个场景只保留一份测试，避免重复。\n- 测试脚本要覆盖该插件的关键场景，并能持续重复运行；新功能要补对应用例。\n- 临时文件、截图与测试产物写入 `.gitignore`，不提交到 GitHub。\n- 验证失败时必须给出具体差异：哪个文件、哪个用例、哪个字段，不能只给 0/1 或“通过”。\n\n什么时候该想起它：写测试脚本、选择产物存放位置，或准备把改动提交到仓库之前。","at":"2026-12-15 09:05","keywords":["测试","产物","gitignore","复测"]},{"id":"r-project-commit","parent":"r-project","title":"提交与命名","body":"提交与命名都遵循固定格式，方便回溯和自动检查。\n\n- commit 文本按 `<类型>: <内容>` 格式书写，类型取 `feat` / `fix` / `docs` / `refactor` / `test` / `chore`，例如 `feat: add new feature`。\n- 插件、目录、文件与命令标识符用英文；文档与注释默认中文。\n- 引入第三方代码或依赖时，先确认许可证与仓库 `LICENSE` 兼容，并在对应插件说明里注明来源与许可。\n\n什么时候该想起它：写提交信息、给新文件或插件命名、准备引入第三方依赖的时候。","at":"2026-12-14 10:15","keywords":["提交","命名","commit","许可"]},{"id":"r-collab","parent":null,"title":"协作规范","body":"**人和模型一起维护知识库的默契。** 检索先于记忆，读的时候先大纲后正文，让每条知识在需要时被想起。\n\n- 先检索再写入，避免重复\n- 按项目层、规范层、全局层、否决层归类\n- 正文最后一行写触发器\n\n什么时候该想起它：要往知识库写东西，或者两个条目看起来重复、矛盾的时候。","at":"2026-12-13 18:20","keywords":["协作","检索","记忆","分层"]},{"id":"r-collab-search","parent":"r-collab","title":"检索先于记忆","body":"不要凭印象断定“库里没有”，也不要直接写一条新的。写之前先检索：同一个事实可能已经有条目，或者与旧条目相冲突。\n\n1. 先用 `devkb_search` 按关键词、标签、层级筛选；没搜到再用 `devkb_list` 浏览，因为搜索需要词，列表不需要。\n2. 搜到的条目逐条读正文，确认它是否仍然成立。\n3. 内容重复就补充旧条目；互相矛盾就放到待处理队列，和用户确认后再覆盖。\n\n什么时候该想起它：准备调用 `devkb_write` 之前，或者怀疑某条知识已经存在的时候。","at":"2026-12-15 21:40","keywords":["检索","记忆","去重","冲突"]},{"id":"r-collab-layers","parent":"r-collab","title":"分层与检索","body":"知识库按归属分四层，检索时先缩范围再排序，速度更快也更准。\n\n- **项目层**：只对当前项目成立，如目录约定；**规范层**：团队通用规范；**全局层**：跨项目的通用知识；**否决层**：验证为错、不再采用的结论。\n- 先用层级、类型、标签过滤做预筛，再由 BM25 按标题与正文排序，返回结果会标明是否扫全。\n- 中文查询按单字和二元组切词，短词也能命中；没有关键词时用列表浏览。\n\n什么时候该想起它：搜索结果太多或太杂、想按归属缩小范围，或者编写检索查询的时候。","at":"2026-12-13 18:20","keywords":["分层","检索","项目层","规范层","BM25"]}],"links":[{"from":"r-agent-check","to":"r-agent-evidence","note":"查到了还要拿证据说话"},{"from":"r-collab-search","to":"r-agent-check","note":"写之前先检索，做之前先查库"}]},{"id":"solutions","name":"方案","index":"02","icon":"lightbulb","cover":"solutions","description":"帮助 DSH 迭代与项目升级的做法：插件技巧、方法流程与可复用的公式模板。遇到新问题时先来这里找路子。","file":".dsh-dev-knowledge/solutions.json","at":"2026-12-15 21:40","nodes":[{"id":"s-tools","parent":null,"title":"插件与工具","body":"**装插件、验插件、迭代插件时的做法。** 从本地安装到冒烟验证，再到带节奏的开发流程，按顺序来少走弯路。\n\n- 本地安装先看手册\n- 装完做冒烟验证\n- 开发按规划—协作—审核\n\n什么时候该想起它：准备安装、升级或开发一个 DSH 插件的时候。","at":"2026-12-15 21:40","keywords":["插件","工具","安装","验证"]},{"id":"s-tools-manual","parent":"s-tools","title":"插件安装","body":"安装 DSH 插件时先读插件自带的 `README.md` 与 `DESIGNER.md`，确认安装方式、依赖与验证命令。\n\n1. 在目标 profile 目录执行安装命令。\n2. 手动安装时，把插件名加入该 profile `package.json` 的 `dsh.profile.bundles` 并保留已有条目；只加依赖不会应用 bundle 补丁。\n3. 区分生效方式：面板侧改动刷新页面，宿主侧（`index.js`、`lib/*`）改动需要重启 DSH。\n\n> 优先走 DSH 的插件安装入口。\n\n什么时候该想起它：拿到一个新插件准备本地安装、或安装后不确定哪里需要重启的时候。","at":"2026-12-15 21:40","keywords":["插件","安装","手册","profile"]},{"id":"s-tools-smoke","parent":"s-tools","title":"冒烟验证","body":"插件装好不等于能用。先在隔离 profile 里做冒烟验证：确认能正常加载并启动，再走一遍核心路径。\n\n- 检查日志有无加载报错，确认左侧入口或设置页出现对应项。\n- 按插件的 `DESIGNER.md` 执行验证命令：类型检查或构建、单元测试全部通过且新功能有用例。\n- 在真实界面里点一遍关键动作，保留截图与命令输出，作为交差的证据。\n\n什么时候该想起它：插件安装完成、升级之后，或者改动要交付之前。","at":"2026-12-15 09:05","keywords":["冒烟","验证","安装","隔离 profile"]},{"id":"s-tools-workflow","parent":"s-tools","title":"开发流程","body":"复杂改动不要一口气从头写到尾，拆成三段节奏更稳。\n\n1. **规划**：先用 `dev_plan` 把任务拆成模块，写清每项的写入范围与依赖，任务会自动同步到任务栏。\n2. **协作**：把模块分派给并行的子 Agent，各自在互不重叠的写入范围内实现并自测，负责人汇总更新进度。\n3. **审核**：全部完成后由独立子 Agent 测试与审核，不通过就按阻断意见修复再来一轮。\n\n每完成一个模块记下测试记录，界面改动附真实截图。\n\n什么时候该想起它：任务超过一个文件、需要多人并行，或者上一次交付被打了回来的时候。","at":"2026-12-14 10:15","keywords":["工作流","规划","协作","审核","dev_plan"]},{"id":"s-method","parent":null,"title":"方法与工作流","body":"**让复杂任务变轻松的做法。** 检索交给子 Agent，上下文先大纲后全文，读过的内容写成三段式笔记，减少返工。\n\n- 探索可交给子 Agent\n- 先大纲，再按需取全文\n- 读完写成可检索笔记\n\n什么时候该想起它：任务范围大、资料多，或者觉得上下文快被塞满的时候。","at":"2026-12-14 10:15","keywords":["方法","工作流","子 Agent","上下文"]},{"id":"s-method-explore","parent":"s-method","title":"检索委派","body":"需要翻很多文件、读很多资料才能下结论时，把探索交给子 Agent，主对话只接收结论与出处。\n\n- 子 Agent 负责搜索、阅读与比对，返回简要结论、关键路径和不确定点。\n- 主对话根据结论决定下一步，需要细节时再定点追问或读取。\n- 关键结论要能追溯到源文件与行号，避免“听上去对”。\n\n好处是主上下文不被海量原始输出占满，长任务能持续推进。\n\n什么时候该想起它：要在陌生仓库里找实现、比较多个方案，或一次要看很多文件的时候。","at":"2026-12-14 10:15","keywords":["子 Agent","探索","检索","上下文"]},{"id":"s-method-budget","parent":"s-method","title":"上下文预算","body":"上下文窗口是有限预算，花法比省法更重要：用大纲定位，再按需取全文。\n\n1. 先读知识库大纲或目录，只对相关条目取正文；不相关的摘要有意跳过。\n2. 给长文档分块阅读：先看标题与摘要，再读命中段落的上下文。\n3. 把确定要用的内容固定在当前步骤，用完的冗长输出及时压缩为结论。\n\n> 读一堆不相关的正文，比不读更糟。\n\n什么时候该想起它：资料很多、对话变长，或者发现自己在反复读同一段内容的时候。","at":"2026-12-15 09:05","keywords":["上下文","预算","大纲","阅读"]},{"id":"s-method-reading","parent":"s-method","title":"阅读笔记","body":"读完一份材料，趁热写成三段式笔记，方便以后检索和复用：\n\n1. **结论**：一句话说明这件事是什么、有什么用。\n2. **要点**：三到五条关键事实、数字或步骤，带出处。\n3. **什么时候用**：写成触发器，描述在什么情境下该想起这条笔记。\n\n写完后检查触发器是否具体到可以判断“现在该用它了”，避免写成“需要时查看”这类空话。\n\n什么时候该想起它：读完一份文档、解决一个难题，或者准备往知识库写新条目的时候。","at":"2026-12-13 18:20","keywords":["阅读","笔记","触发器","三段式"]},{"id":"s-formula","parent":null,"title":"公式与模板","body":"**可以反复套用的公式与模板。** 把不确定的判断变成可计算、可核对的步骤：贝叶斯更新信念，假设—证据—结论组织排查。\n\n- 贝叶斯更新\n- 假设—证据—结论\n\n什么时候该想起它：需要评估某个判断有多可信，或要写一份排查记录的时候。","at":"2026-12-12 16:30","keywords":["公式","模板","贝叶斯","排查"]},{"id":"s-formula-bayes","parent":"s-formula","title":"贝叶斯更新","body":"用证据更新判断时，套贝叶斯公式：\n\n`P(H|E) = P(E|H) × P(H) / P(E)`\n\n- `P(H)` 是先验：没有新证据前，假设 H 成立的概率。\n- `P(E|H)` 是似然：H 成立时看到证据 E 的可能性。\n- `P(H|E)` 是后验：看到证据后更新出的概率。\n\n> 例：某插件在改动后有 10% 概率出错；报错在真出错时出现率为 90%，正常时误报率 5%。看到报错后，出错概率约为 0.09 / (0.09 + 0.045) ≈ 67%。\n\n什么时候该想起它：手上有新证据、需要量化某个判断的可信度，或评估误报率的时候。","at":"2026-12-12 16:30","keywords":["贝叶斯","概率","证据","公式"]},{"id":"s-formula-hypo","parent":"s-formula","title":"假设—证据—结论","body":"排查问题时用固定结构，避免跳步下结论：\n\n1. **假设**：把可能原因写成可验证的陈述，一次列两三个，按可能性排序。\n2. **证据**：针对每条假设给出可执行的检查命令或观察点，记录实际输出。\n3. **结论**：说明哪条假设被证实、哪条被排除，以及剩余的不确定是什么。\n\n> 只写“看起来是配置问题”没有价值；写出“改 A 之后 B 的输出从 X 变成 Y”才算证据。\n\n什么时候该想起它：调试失败、定位根因，或者要给出一份让别人能复核的分析时。","at":"2026-12-12 16:30","keywords":["假设","证据","结论","排查"]}],"links":[{"from":"s-tools-manual","to":"s-tools-smoke","note":"装完先冒烟，再谈用起来"},{"from":"s-method-budget","to":"s-method-reading","note":"先大纲后全文，读完写成笔记"}]},{"id":"apps","name":"应用","index":"03","icon":"layout-grid","cover":"apps","description":"用起来的说明书与实现地图：新版知识库的使用说明、dsh-dev-knowledge 插件文档，以及项目与 API 契约。","file":".dsh-dev-knowledge/apps.json","at":"2026-12-16 00:53","nodes":[{"id":"a-guide","parent":null,"title":"使用说明","body":"**当前知识库（中枢苏达）的新版使用说明。** 左侧悬浮的 `>` 按钮打开抽屉导航；首页居中展示品牌与规则、方案、应用三张卡片。\n\n- 类目页按卡片两级浏览与检索\n- 详情页目录可收起，阅读与画布可切换\n\n什么时候该想起它：第一次打开知识库，或不确定某个入口在哪、怎么操作的时候。","at":"2026-12-16 00:53","keywords":["使用说明","知识库","中枢苏达","新版"]},{"id":"a-guide-what","parent":"a-guide","title":"知识库是什么","body":"中枢苏达是给模型用的知识库：把可复用的经验、规范与文档按「规则、方案、应用」三类沉淀，供 Agent 先查再动手，也方便人翻阅。\n\n- 规则：约束 Agent 的知识，如 Agent 规范、项目规范、协作规范。\n- 方案：帮助 DSH 迭代与升级的知识，如插件技巧、方法流程、公式模板。\n- 应用：使用说明、插件与项目文档、API 与源码说明。\n\n写入规则：模型先查再动手；把可复用经验写成独立条目并归入子分类；正文末行写一句「什么时候该想起它」触发器，说清什么情境下用它。\n\n什么时候该想起它：想知道这个知识库用来做什么、怎么写一条新知识点的时候。","at":"2026-12-16 00:53","keywords":["知识库","中枢苏达","规则","方案","应用","写入规则"]},{"id":"a-guide-home","parent":"a-guide","title":"首页三卡","body":"打开知识库先看到首页：页面居中展示「中枢苏达」品牌，下面并排放着规则、方案、应用三张大卡片。\n\n- 每张卡片有编号、图标、类目名和一句说明，并标明节点数与最近更新时间。\n- 点击卡片进入对应类目页；卡片左上角是类目自带的封面图形，右侧是简介。\n- 首页不堆放其他入口，抽屉导航里可以回到首页、切换类目，或新建知识库。\n\n什么时候该想起它：想快速进入某个类目，或者向别人介绍新版首页长什么样的时候。","at":"2026-12-15 21:40","keywords":["首页","三卡","导航","类目"]},{"id":"a-guide-category","parent":"a-guide","title":"分类与检索","body":"类目页用卡片分两级浏览：先列出全部子分类，点进某个子分类，再列出它下面的知识题目。\n\n- 子分类卡片显示名称、题目数量与简短说明；题目卡片显示标题、摘要、关键词与更新时间，点击进入详情。\n- 顶部可以返回全部子分类、返回大类或首页；地址带 `#cat/<类目>/<子分类>`，浏览器前进后退可用。\n- 搜索框在类目内跨全部子分类检索标题、正文与关键词，结果以卡片显示，命中部分会高亮；清除搜索后恢复原来的视图。\n\n什么时候该想起它：在某个类目里找具体题目，或者搜索后想缩小范围的时候。","at":"2026-12-15 21:40","keywords":["分类","层级","检索","搜索"]},{"id":"a-guide-read","parent":"a-guide","title":"目录与画布","body":"详情页默认是阅读视图：左侧目录列出全部节点与层级，可以收起，把更多宽度留给正文；右侧是渲染后的 Markdown 正文与底部触发器。\n\n- 右上角可以在「阅读」与「画布」之间切换。\n- 画布把节点按层级画成图，拖动可以移动位置，连线表示关联，线旁的注释说明两端为什么相关。\n- 详情页顶部显示类目的节点数、更新时间与数据文件路径。\n\n什么时候该想起它：想专心读一篇文章，或者想从关系图上看整个类目的结构时。","at":"2026-12-14 10:15","keywords":["详情页","目录","画布","阅读"]},{"id":"a-plugin","parent":null,"title":"插件文档","body":"**dsh-dev-knowledge 插件说明。** 数据文件、路由、模型工具与面板入口都在这一组。\n\n- 每个知识库一个 JSON\n- 面板直读，宿主管工具与路由\n- 13 个 `devkb_*` 工具\n\n什么时候该想起它：要排查“面板看不到知识库”、改插件代码，或确认某个工具怎么调用的时候。","at":"2026-12-14 10:15","keywords":["插件","dsh-dev-knowledge","文档"]},{"id":"a-plugin-data","parent":"a-plugin","title":"数据与路由","body":"数据都在工作区的 `.dsh-dev-knowledge/` 目录：\n\n- `<base id>.json`：一个知识库一个文件，存节点与关联。\n- `events.jsonl` 是只追加、带哈希链的事件日志，为事实来源；`pending.json` 存待确认冲突；`selection.json` 记录注入方式；`layout.json` 记录画布位置；`assets/` 存放附件。\n\n面板 `client.js` 直接读取这些 JSON；宿主 `index.js`、`lib/*` 负责注入、工具、路由与内置教程。\n\n什么时候该想起它：想知道某份数据存在哪个文件，或者排查面板与宿主为什么不一致的时候。","at":"2026-12-14 10:15","keywords":["数据","路由","JSON","events.jsonl","selection.json"]},{"id":"a-plugin-tools","parent":"a-plugin","title":"工具清单","body":"模型通过 13 个 `devkb_*` 工具读写知识库：\n\n- 读：`devkb_read` `devkb_search` `devkb_list`\n- 写：`devkb_create_base` `devkb_write` `devkb_ingest`\n- 维护：`devkb_verify` `devkb_link` `devkb_unlink` `devkb_remove_node` `devkb_remove_base` `devkb_select` `devkb_show_images`\n\n什么时候该想起它：不知道某个操作用哪个 `devkb_*` 工具，或者核对工具名的时候。","at":"2026-12-15 09:05","keywords":["工具","devkb","API","检索"]},{"id":"a-plugin-panel","parent":"a-plugin","title":"面板与入口","body":"插件在左侧导航提供「中枢苏达」入口，点开后接管主面板。\n\n- 面板由 `client.js` 构成，包含首页三卡、类目页、详情页的阅读与画布，以及设置里的知识库区块。\n- 宿主改动 `index.js` 或 `lib/*` 后需要重启 DSH；面板改动刷新页面即可。\n- 首次打开工作区会生成内置教程库，随版本升级，用户改过的节点不会被覆盖。\n- 设置里可按工作区调整每个知识库的记录调用与注入方式。\n\n什么时候该想起它：找不到入口、改完插件不确定要不要重启，或者想调整工作区设置的时候。","at":"2026-12-13 18:20","keywords":["面板","入口","client.js","设置"]},{"id":"a-api","parent":null,"title":"项目与 API","body":"**给开发者的数据结构与接口说明。** 节点字段、HTTP 路由与工具契约都在这一组，改插件或写集成时按字段核对。\n\n- 节点结构\n- 路由与工具共享同一套管线\n\n什么时候该想起它：修改插件代码、新增工具或路由，或者写脚本读取数据文件之前。","at":"2026-12-12 16:30","keywords":["项目","API","Schema","路由"]},{"id":"a-api-schema","parent":"a-api","title":"节点结构","body":"节点核心字段：\n\n- `id` 唯一；`parent` 为父 id，顶层 `null`；`body` 为正文，末行写触发器。\n- `type`：`doc-rag` `memory` `rule` `structured` `code`。\n- `layer`：`project` `standard` `global` `rejected`；`state`：`unverified` `verified` `doubted` `expired`。\n- `keywords`、`tags`、`aliases` 供检索；`at` 为更新时间。\n\n`links` 为 `{ from, to, note }`，端点须同类。\n\n什么时候该想起它：读写知识库 JSON 或排查字段时。","at":"2026-12-12 16:30","keywords":["Schema","节点","字段","JSON"]},{"id":"a-api-http","parent":"a-api","title":"路由与工具契约","body":"宿主在 `lib/routes.js` 注册知识库相关路由，面板通过它们与宿主交互；模型工具在 `lib/tools.js` 定义，最终走同一套存储与写入管线。\n\n- 建库、写节点、导入、检索、读节点、校验事件链等操作，都对应一条路由与一个 `devkb_*` 工具。\n- 写入管线负责内容哈希去重、同层同类冲突入队、五类内容分类与自动关键词，以及追加式哈希链事件日志。\n- 工具返回创建或命中节点的 id、时间戳与所在文件，方便后续以 `parent` 引用。\n\n什么时候该想起它：需要了解面板与宿主如何通信，或者确认某个工具背后做了哪些检查的时候。","at":"2026-12-11 09:30","keywords":["HTTP","路由","工具契约","写入管线"]}],"links":[{"from":"a-guide-home","to":"a-guide-category","note":"三张卡片就是三个类目入口"},{"from":"a-plugin-tools","to":"a-api-http","note":"工具与路由走同一套管线"}]}],"lingshu":{"id":"ls-lingshu","name":"灵枢","root":"C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg","at":"2026-12-16 00:53","memoryCount":122,"layerCounts":{"knowledge":3,"contextual":114,"rejected":5},"nodes":[{"id":"ls-group-knowledge","parent":null,"title":"知识 · 3","body":"灵枢 knowledge 层，共 3 条。内容来自 `C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg`。","at":"","layer":"knowledge","readOnly":true},{"id":"mem_1795858798705_c2d0c7","parent":"ls-group-knowledge","title":"有线网络周期性断线定位（Windows 客户端侧）","body":"# 功能名：有线网络周期性断线定位（Windows 客户端侧）\n# 生效条件：用户报告有线连接下游戏周期性掉线或网络波动，需区分本地链路故障与上游 WAN 故障；单机 Windows 10/11，有线为主链路\n# 子功能：链路层取证；路径 MTU 测定；网卡电源项核查；驱动版本核查；双目标在线取证\n# 执行：先跑链路层 → MTU → 电源 → 驱动四项取证，再以 net_watch.ps1 常驻双目标秒级探测，用户在打游戏期间留证，结束后用 Import-Csv 聚合丢包点并逐条比对同一时刻网关状态\n# 验证方式：网关 0 丢包而公网连续丢包即判 WAN 侧中断；网关同时丢包即判本地网卡/网线/端口。实测 17:38:14–17:38:38 公网连续丢包 24 秒、恢复瞬间 RTT 227ms，同期网关 100% 通、RTT 0–1ms\n# 不适用条件：Wi-Fi 为主链路；VPN 或代理接管默认路由；断线由游戏服务器或反作弊侧造成；企业网屏蔽 ICMP 致探测无效；目标地址限速或宕机\n\n详细步骤：\n\n1. 链路层：Get-NetAdapter / Get-NetAdapterStatistics，看 Status、LinkSpeed、ReceivedPacketErrors、ReceivedDiscardedPackets。全 0 说明线材与网口干净。\n\n2. 路径 MTU：ping -f -l 二分测真实 PMTU；netsh interface ipv4 show destinationcache 看 Windows 学到的 PMTU。缓存恒 1500 而实测边界 1492，说明上游不回 ICMP fragmentation-needed，PMTUD 失效，需手工设 MTU=1492。\n\n3. 网卡电源：Get/Set-NetAdapterAdvancedProperty 用 -RegistryKeyword（EnableGreenEthernet / PowerSavingMode / GigaLite），0=关闭。PowerShell 5.1 这些 cmdlet 没有 -InterfaceIndex，只接受 -Name 或 -InterfaceDescription；换驱动后这三项会被重置回 1，需复查。\n\n4. 驱动版本：Win32_PnPSignedDriver 有 WMI 缓存，换绑后仍返回旧 InfName，必须用 Get-PnpDeviceProperty -KeyName DEVPKEY_Device_DriverVersion 读实时值。oemNN.inf 只是驱动库槽位序号，与版本无关。\n\n5. 在线取证：网关连续 3 秒失败才记 LINK-DROP，避免单次抖动误报。","at":"2026-11-28 17:39","layer":"knowledge","readOnly":true,"meta":{"layer":"knowledge","verification_state":"unverified","confidence":0.6,"importance":0.7,"tags":["cap:network-diagnosis","cap:windows-netsh","net:mtu","net:nic-power"]}},{"id":"mem_1796404365875_8465df","parent":"ls-group-knowledge","title":"ShipSurvival 工作区 agent 规则的分层落点（AGENTS.md 全局/项目/本地叠加）","body":"# 功能名：ShipSurvival 工作区 agent 规则的分层落点（AGENTS.md 全局/项目/本地叠加）\n# 生效条件：DSH desktop；cwd=F:\\Unity\\svn_unity\\Unity_260409\\UE_ShipSurvival\\ShipSurvival；该目录链上无 .git（.svn 只在 F:\\Unity\\svn_unity\\Unity_260409 与 F:\\Unity）；agent-instructions 插件 projectRootMarkers=['.git']，无 .git 时项目根退回 cwd，项目链只有 cwd 一层。\n# 子功能：① 全局规则文件 C:\\Users\\aimer\\.dsh\\AGENTS.md（$DSH_HOME/AGENTS.md，490 B，2026/12/5 0:59:50 创建，内容「任务流程规范」①②③：分轮追问→/grill、约束问全+两三套方案→/architect、交差要测试结果与截图→/prove-it）；② 项目级应建 <cwd>\\AGENTS.md，同目录 AGENTS.local.md 放本地私有覆盖不入 SVN；③ 优先级全局链先、项目链后叠加，仅同内容同文件去重，单链 maxBytes 65536；④ 不监视外部编辑，靠成功 read/write/edit 与切目录重载。\n# 执行：全局写入 C:\\Users\\aimer\\.dsh\\AGENTS.md；项目级写入 F:\\Unity\\svn_unity\\Unity_260409\\UE_ShipSurvival\\ShipSurvival\\AGENTS.md；SVN 工作副本内新建文件会以 ? 出现在 svn status，需决定 svn add 还是 svn propset svn:ignore。\n# 验证方式：系统提示出现 \"Instructions from: ~/.dsh/AGENTS.md\" 即注入成功；Get-Item 得 Length=490、CreationTime=2026/12/5 0:59:50；上溯脚本输出 ShipSurvival / UE_ShipSurvival / Unity_260409 三层均 AGENTS.md=False、.git=False，仅 Unity_260409 的 .svn=True。\n# 不适用条件：在 F:\\Unity\\svn_unity\\Unity_260409 等上层目录新开会话时无效（那里不是项目根，读不到 ShipSurvival\\AGENTS.md）；需要跨工作区共享的规则也不适用项目级，必须放全局 ~/.dsh/AGENTS.md。","at":"2026-12-05 01:12","layer":"knowledge","readOnly":true,"meta":{"layer":"knowledge","verification_state":"unverified","confidence":0.6,"importance":0.7,"tags":["AGENTS.md","DSH","instructions","ShipSurvival","SVN","用途:做记录","身份:dsh/agent"]}},{"id":"mem_1796840804252_eb8398","parent":"ls-group-knowledge","title":"锤子 SM_Hammer 建模→合并→导出→UE 替换流程","body":"# 功能名：锤子 SM_Hammer 建模→合并→导出→UE 替换流程\n# 生效条件：用户明确授权修改 ShipSurvival 物品网格时（样例 /Game/Mesh/SamplePort/Tool/SM_Hammer），且改动范围已被用户限定\n# 子功能：①Blender 侧三件 SM_Hammer_Body/Head/Cap 位于 Saved/Blender/ShipSurvival_Items.blend，join 前必须备份，join 后 transform_apply(location/rotation/scale)；②导出 export_scene.fbx(use_selection=True, apply_unit_scale=True, apply_scale_options='FBX_SCALE_ALL', object_types={'MESH'}) → Saved/Blender/SM_Hammer.fbx；③UE 侧 AssetImportTask + FbxImportUI(import_as_skeletal=False, import_materials=False, combine_meshes=True)，destination /Game/Mesh/SamplePort/Tool、name SM_Hammer、replace_existing=True，材质槽自动保持 MI_SamplePort_Item_Wood/Rubber/Steel；④提交 svn commit Content\\Mesh\\SamplePort\\Tool\\SM_Hammer.uasset -F <msgfile> --encoding UTF-8\n# 执行：MCP 桥不可用时直接跑 Steam 版 blender --background --factory-startup --python <script> -- <blend> <out.blend> <out.fbx>（本机 F:\\SteamLibrary\\steamapps\\common\\Blender\\blender.exe）；要用 MCP 桥需在 Blender 偏好设置→系统→网络 勾「允许在线访问」\n# 验证方式：Blender 合并后打印 verts/dims/mats；UE 导入后 ue_run_python_script 读 bbox 与 static_materials 名称；svn commit 回显 revision；渲染 PNG 存档\n# 不适用条件：未获授权不得改几何；用户正在 Blender 编辑时禁止 open_mainfile（会丢弃未保存改动，曾导致用户摆放丢失）；Live Coding 不算交差（不写 DLL）","at":"2026-12-10 02:26","layer":"knowledge","readOnly":true,"meta":{"layer":"knowledge","verification_state":"unverified","confidence":0.6,"importance":0.7,"tags":["cap:blender","cap:ue5","cap:asset-pipeline","用途:做记录","身份:dsh/agent"]}},{"id":"ls-group-contextual","parent":null,"title":"情景 · 114","body":"灵枢 contextual 层，共 114 条。内容来自 `C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg`。","at":"","layer":"contextual","readOnly":true},{"id":"mem_1794506759632_9d1f83","parent":"ls-group-contextual","title":"为什么我的明日方舟主题没生效","body":"为什么我的明日方舟主题没生效","at":"2026-11-13 02:05","layer":"contextual","readOnly":true,"meta":{"layer":"contextual","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["dsh","user"]}},{"id":"mem_1795856353362_ab6314","parent":"ls-group-contextual","title":"检查一下我的网络，为什么总是网络波动太大了，我玩游戏5分钟断线一次，之前只会一天…","body":"检查一下我的网络，为什么总是网络波动太大了，我玩游戏5分钟断线一次，之前只会一天一两次","at":"2026-11-28 16:59","layer":"contextual","readOnly":true,"meta":{"layer":"contextual","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["dsh","user"]}},{"id":"ls-group-rejected","parent":null,"title":"否证 · 5","body":"灵枢 rejected 层，共 5 条。内容来自 `C:\\Users\\aimer\\.dsh\\.dsh-memory\\data\\mdcg`。","at":"","layer":"rejected","readOnly":true},{"id":"rej_660bd15625","parent":"ls-group-rejected","title":"假设：【功能名】锤子(SM_Hammer)建模→合并→导出→UE 替换流程","body":"# 假设：【功能名】锤子(SM_Hammer)建模→合并→导出→UE 替换流程\n【生效条件】用户要求改 ShipSurvival 的物品网格（当前样例：锤子，/Game/Mesh/SamplePort/Tool/SM_Hammer），且已明确授权改动范围。\n【子功能】\n1) Blender 侧：ShipSurvival_Items.blend 中三件 SM_Hammer_Body / SM_Hammer_H\n# 否决原因：缺少必需要素：功能名、生效条件、子功能、执行、验证方式、不适用条件（补齐后重写即可，本条未入库）\n# 验证：other","at":"2026-12-10 02:26","layer":"rejected","readOnly":true,"meta":{"layer":"rejected","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["cap:blender","cap:ue5","cap:asset-pipeline","cap:user-preference","用途:做记录","身份:dsh/agent"]}},{"id":"rej_778a2180cc","parent":"ls-group-rejected","title":"假设：功能名：锤子 SM_Hammer 头/身拆分与人工微调闭环","body":"# 假设：功能名：锤子 SM_Hammer 头/身拆分与人工微调闭环\n生效条件：Blender 通道可用（mcp_blender_execute_blender_code 可执行 bpy）；工程文件 Saved/Blender/ShipSurvival_Items.blend 存在；UE 编辑器在线（127.0.0.1:17861）\n子功能：①按材质把锤头从整锤里分离成独立对象 ②保存 .blend 供人工\n# 否决原因：缺少必需要素：功能名、生效条件、子功能、执行、验证方式、不适用条件（补齐后重写即可，本条未入库）\n# 验证：other","at":"2026-12-10 01:45","layer":"rejected","readOnly":true,"meta":{"layer":"rejected","verification_state":"unverified","confidence":0.6,"importance":0.35,"tags":["用途:做记录","身份:dsh/agent"]}}],"links":[]}}</script>
 <script>
 /* ============================================================
  * 中枢苏达 · 知识库设计稿 v2 —— 核心：数据、状态、路由、通用 UI
@@ -1939,8 +1935,9 @@ const state = {
   enabled: {},
   injectMode: 'on-demand',
   catQuery: '',
-  catFilter: 'all',
   catBaseId: null,
+  catSub: null,
+  catMode: 'read',
   tocOpen: true,
   editing: false,
   history: {},
@@ -1949,7 +1946,10 @@ const state = {
   popMenu: null,
   theme: 'dark',
   canvas: {
+    view: null,
     baseId: null,
+    nodeId: null,
+    sig: null,
     layout: 'compact',
     zoom: 1,
     panX: 0,
@@ -1963,7 +1963,8 @@ for (const b of state.bases) if (!b.readonly) state.enabled[b.id] = true;
 
 /* ---------- 路由 ----------
  * #home
- * #cat/<catId>                    类目页
+ * #cat/<catId>                    类目页（阅读：两级卡片）
+ * #cat/<catId>?view=canvas        类目页（画布：整库层级脑图）
  * #base/<baseId>/<nodeId>         详情（阅读）
  * #base/<baseId>/<nodeId>?view=canvas  详情（画布）
  * #settings                       设置
@@ -1978,7 +1979,7 @@ function parseHash() {
   try { params = new URLSearchParams(queryPart); } catch (e) { params = new Map(); }
   const getParam = k => (typeof params.get === 'function' ? params.get(k) : '');
   if (parts[0] === 'settings') return { page: 'settings' };
-  if (parts[0] === 'cat' && parts[1]) return { page: 'category', baseId: parts[1] };
+  if (parts[0] === 'cat' && parts[1]) return { page: 'category', baseId: parts[1], subId: parts[2] || null, mode: getParam('view') === 'canvas' ? 'canvas' : 'read' };
   if (parts[0] === 'base' && parts[1]) {
     return { page: 'detail', baseId: parts[1], nodeId: parts[2] || null, mode: getParam('view') === 'canvas' ? 'canvas' : 'read' };
   }
@@ -1987,17 +1988,26 @@ function parseHash() {
 function hashFor(route) {
   const enc = s => encodeURIComponent(s);
   if (route.page === 'settings') return '#settings';
-  if (route.page === 'category') return '#cat/' + enc(route.baseId);
+  if (route.page === 'category') return '#cat/' + enc(route.baseId) + (route.mode === 'canvas' ? '?view=canvas' : (route.subId ? '/' + enc(route.subId) : ''));
   if (route.page === 'detail') return '#base/' + enc(route.baseId) + '/' + enc(route.nodeId || '') + (route.mode === 'canvas' ? '?view=canvas' : '');
   return '#home';
 }
 function pushHash(hash) {
   if (location.hash === hash) return;
   try { history.pushState(null, '', hash); } catch (e) { location.hash = hash; }
+  // jsdom 等运行时 pushState 不改 location.hash，补一次与 replaceHash 一致的兜底
+  if (location.hash !== hash) { try { location.hash = hash; } catch (e) { /* ignore */ } }
 }
 function replaceHash(hash) {
   if (location.hash === hash) return;
+  const cur = parseHash();
   try { history.replaceState(null, '', hash); } catch (e) { /* ignore */ }
+  // 部分运行时（如 jsdom）的 replaceState 不改 location，也不触发 hashchange；
+  // 这里直接把新 hash 交给 applyRoute（applyRoute 幂等），保持状态与地址一致。
+  if (location.hash !== hash) { try { location.hash = hash; } catch (e) { /* ignore */ } }
+  const next = parseHash();
+  const sig = r => JSON.stringify(r);
+  if (sig(next) !== sig(cur)) applyRoute(next);
 }
 
 function applyRoute(route) {
@@ -2010,11 +2020,16 @@ function applyRoute(route) {
     state.page = 'category';
     state.baseId = base.id;
     state.nodeId = null;
-    if (state.catBaseId !== base.id) {
+    const subNode = route.subId ? nodeOf(base, route.subId) : null;
+    const subId = subNode && !subNode.parent ? subNode.id : null;
+    if (route.subId && route.subId !== subId) replaceHash(hashFor({ page: 'category', baseId: base.id, subId: subId }));
+    const catMode = route.mode === 'canvas' ? 'canvas' : 'read';
+    if (state.catBaseId !== base.id || state.catSub !== subId) {
       state.catBaseId = base.id;
+      state.catSub = subId;
       state.catQuery = '';
-      state.catFilter = 'all';
     }
+    state.catMode = catMode;
   } else if (route && route.page === 'detail' && base) {
     state.page = 'detail';
     state.baseId = base.id;
@@ -2040,11 +2055,15 @@ function openHome() {
   pushHash(hash);
   applyRoute({ page: 'home' });
 }
-function openCategory(catId) {
+function openCategory(catId, subId) {
   const base = baseById(catId);
   if (!base || base.kind !== 'category') { openHome(); return; }
-  pushHash(hashFor({ page: 'category', baseId: catId }));
-  applyRoute({ page: 'category', baseId: catId });
+  const subNode = subId ? nodeOf(base, subId) : null;
+  const sub = subNode && !subNode.parent ? subNode.id : null;
+  const route = { page: 'category', baseId: catId, subId: sub };
+  state.page = 'category'; state.baseId = catId; state.catSub = sub; state.catMode = 'read';
+  pushHash(hashFor(route));
+  applyRoute(route);
 }
 function openSettings() {
   pushHash('#settings');
@@ -2056,6 +2075,7 @@ function openNode(baseId, nodeId, opts) {
   if (!base) { openHome(); return; }
   const nid = nodeId && nodeOf(base, nodeId) ? nodeId : defaultNodeId(base);
   const mode = o.mode === 'canvas' ? 'canvas' : 'read';
+  state.page = 'detail'; state.baseId = base.id; state.nodeId = nid; state.mode = mode; state.catMode = 'read';
   const route = { page: 'detail', baseId: base.id, nodeId: nid, mode };
   const hash = hashFor(route);
   if (o.replace) replaceHash(hash); else pushHash(hash);
@@ -2388,7 +2408,7 @@ function catStats(base) {
 function cardHTML(base) {
   const stats = catStats(base);
   const art = COVER_ART[base.cover] || COVER_ART[base.id] || COVER_ART.solutions;
-  return `<article class="base-card cat-card" role="button" tabindex="0" data-cat-id="${esc(base.id)}" aria-label="${esc(base.name)}，${stats.items} 个条目，进入类目">
+  return `<article class="base-card cat-card" role="button" tabindex="0" data-cat-id="${esc(base.id)}" aria-label="${esc(base.name)}，${stats.items} 个题目，进入类目">
     <div class="base-cover cat-cover cover-${esc(base.cover || base.id)}">
       <div class="cat-cover-top">
         <span class="cover-index">${esc(base.index || '')}</span>
@@ -2403,7 +2423,7 @@ function cardHTML(base) {
     <div class="base-body">
       <div class="base-head"><h2>${esc(base.name)}</h2></div>
       <p class="base-summary">${esc(base.description)}</p>
-      <div class="base-meta"><span>${stats.roots} 个子分类</span><span class="sep"></span><span>${stats.items} 个条目</span></div>
+      <div class="base-meta"><span>${stats.roots} 个子分类</span><span class="sep"></span><span>${stats.items} 个题目</span></div>
       <div class="base-foot">
         <span class="base-updated">${fmtMeta(base.at)}</span>
         <span class="open-link">打开${icon('arrow-right')}</span>
@@ -2458,46 +2478,68 @@ function createNewBase() {
 
 ;
 /* ============================================================
- * 类目页（#cat/<catId>）：类目说明 + 分类层级树 + 实时搜索 + 条目列表
- * 展示「图书馆」式的层级关系与更快的检索。
+ * 类目页（#cat/<catId> 或 #cat/<catId>/<subId>）：
+ * 两级卡片——先选子分类，再看知识题目卡片；顶部搜索跨全部子分类。
  * ============================================================ */
 
-function catFiltered(base) {
-  const q = String(state.catQuery || '').trim().toLowerCase();
-  const filter = state.catFilter || 'all';
-  const tree = treeOf(base);
-  const rootMap = new Map(tree.roots.map(r => [r.id, r]));
-  const entries = [];
-  for (const r of tree.roots) {
-    if (filter !== 'all' && r.id !== filter) continue;
-    for (const c of (tree.byParent.get(r.id) || [])) entries.push({ node: c, root: r });
+function rootOfNode(base, node) {
+  let cur = node;
+  let guard = 0;
+  while (cur && cur.parent && guard++ < 32) {
+    const parent = nodeOf(base, cur.parent);
+    if (!parent) break;
+    cur = parent;
   }
-  let list = entries;
-  if (q) {
-    const words = q.split(/\s+/).filter(Boolean);
-    list = entries.filter(({ node, root }) => {
-      const hay = [node.title, node.body, (node.keywords || []).join(' '), root.title, root.body].join('\n').toLowerCase();
-      return words.every(w => hay.indexOf(w) !== -1);
-    });
-  }
-  return { tree, rootMap, entries: list, total: entries.length, query: q, filter };
+  return cur && cur.parent ? null : cur;
 }
 
-function entryCardHTML(base, node, root, q) {
-  const snippet = mdSnippet(node.body, 130);
-  const kw = (node.keywords || []).slice(0, 4);
-  return `<button class="entry-card${node.archived ? ' is-archived' : ''}" type="button" data-node-id="${esc(node.id)}">
-    <span class="entry-main">
-      <span class="entry-title">${highlight(node.title, q)}${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}</span>
-      <span class="entry-snippet">${q ? highlight(snippet, q) : esc(snippet)}</span>
-      <span class="entry-meta">
-        <span class="entry-cat">${icon('folder')}${esc(root ? root.title : '')}</span>
-        <span class="sep"></span>
-        <span>${fmtMeta(node.at)}</span>
-        ${kw.length ? `<span class="sep"></span><span class="entry-kw">${kw.map(k => '<span class="tag">' + esc(k) + '</span>').join('')}</span>` : ''}
+function catItems(base) {
+  const tree = treeOf(base);
+  const items = [];
+  for (const r of tree.roots) {
+    for (const c of (tree.byParent.get(r.id) || [])) items.push({ node: c, root: r });
+  }
+  return { tree, items };
+}
+
+function catSubView(base) {
+  const sub = state.catSub ? nodeOf(base, state.catSub) : null;
+  return sub && !sub.parent ? sub : null;
+}
+
+function subCardHTML(root, kids) {
+  const desc = mdSnippet(splitTrigger(root.body).body, 60);
+  return `<button class="sub-card" type="button" data-sub-id="${esc(root.id)}" aria-label="${esc(root.title)}，${kids.length} 个题目，进入子分类">
+    <span class="sub-card-cover">
+      <span class="sub-card-icon">${icon('folder')}</span>
+      <span class="sub-card-count">${kids.length} 个题目</span>
+    </span>
+    <span class="sub-card-body">
+      <span class="sub-card-title">${esc(root.title)}</span>
+      <span class="sub-card-desc">${esc(desc)}</span>
+      <span class="sub-card-foot">
+        <span>${fmtMeta(root.at)}</span>
+        <span class="open-link">查看题目${icon('arrow-right')}</span>
       </span>
     </span>
-    <span class="entry-arrow" aria-hidden="true">${icon('arrow-right')}</span>
+  </button>`;
+}
+
+function knowCardHTML(node, root, q, showRoot) {
+  const snippet = mdSnippet(node.body, 120);
+  const kw = (node.keywords || []).slice(0, 4);
+  const rootChip = showRoot && root
+    ? `<span class="know-root">${icon('folder')}${esc(root.title)}</span><span class="sep"></span>`
+    : '';
+  return `<button class="know-card${node.archived ? ' is-archived' : ''}" type="button" data-node-id="${esc(node.id)}">
+    <span class="know-top">
+      <span class="know-title">${highlight(node.title, q)}${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}</span>
+      <span class="know-arrow" aria-hidden="true">${icon('arrow-right')}</span>
+    </span>
+    <span class="know-snippet">${q ? highlight(snippet, q) : esc(snippet)}</span>
+    <span class="know-meta">
+      ${rootChip}<span>${fmtMeta(node.at)}</span>${kw.length ? `<span class="sep"></span><span class="know-kw">${kw.map(k => '<span class="tag">' + esc(k) + '</span>').join('')}</span>` : ''}
+    </span>
   </button>`;
 }
 
@@ -2509,19 +2551,7 @@ function renderCategory() {
     root.innerHTML = emptyStateHTML('library', '没有找到这个知识库', '它可能不在演示数据里，返回首页看看三大基础类目。', `<button class="btn-outline" type="button" data-cat-back>${icon('arrow-left')}全部知识库</button>`);
     return;
   }
-  const tree = treeOf(base);
   const stats = catStats(base);
-  const filter = state.catFilter || 'all';
-  const treeHTML = tree.roots.map(r => {
-    const kids = tree.byParent.get(r.id) || [];
-    const entryLinks = kids.map(k => `<button class="cat-entry-link${state.nodeId === k.id ? ' active' : ''}" type="button" data-node-id="${esc(k.id)}" title="${esc(k.title)}">${esc(k.title)}</button>`).join('');
-    return `<div class="cat-tree-group" data-root="${esc(r.id)}">
-      <button class="cat-filter${filter === r.id ? ' active' : ''}" type="button" data-filter="${esc(r.id)}" aria-pressed="${filter === r.id}">
-        ${icon('folder')}<span class="cat-filter-name">${esc(r.title)}</span><span class="cat-filter-count">${kids.length}</span>
-      </button>
-      ${kids.length ? `<div class="cat-entry-links">${entryLinks}</div>` : ''}
-    </div>`;
-  }).join('');
   root.innerHTML = `
     <button class="back cat-back" type="button" data-cat-back>
       ${icon('arrow-left')}<span>全部知识库</span>
@@ -2534,16 +2564,22 @@ function renderCategory() {
         <div class="detail-meta">
           <span class="meta-at">${fmtMeta(base.at)}</span>
           <span class="sep"></span><span>${stats.roots} 个子分类</span>
-          <span class="sep"></span><span>${stats.items} 个条目</span>
+          <span class="sep"></span><span>${stats.items} 个题目</span>
           <span class="sep"></span><code>${esc(base.file || '')}</code>
         </div>
       </div>
-      <div class="cat-head-stats" aria-hidden="true">
-        <span class="cat-big-index">${esc(base.index || '')}</span>
-        <span class="cat-big-label">${esc(coverEn(base.cover))}</span>
+      <div class="cat-head-side">
+        <div class="seg" id="cat-view-seg" role="group" aria-label="类目视图">
+          <button type="button" data-cat-mode="read"${state.catMode === 'canvas' ? '' : ' class="on" aria-pressed="true"'}><svg class="icon" aria-hidden="true"><use href="#i-layout-grid"></use></svg>阅读</button>
+          <button type="button" data-cat-mode="canvas"${state.catMode === 'canvas' ? ' class="on" aria-pressed="true"' : ''}><svg class="icon" aria-hidden="true"><use href="#i-network"></use></svg>画布</button>
+        </div>
+        <div class="cat-head-stats" aria-hidden="true">
+          <span class="cat-big-index">${esc(base.index || '')}</span>
+          <span class="cat-big-label">${esc(coverEn(base.cover))}</span>
+        </div>
       </div>
     </header>
-    <div class="cat-search-row">
+    <div class="cat-search-row"${state.catMode === 'canvas' ? ' hidden' : ''}>
       <div class="search cat-search">
         ${icon('search')}
         <input id="cat-search-input" type="search" placeholder="在「${esc(base.name)}」中搜索标题、正文、关键词…" autocomplete="off" spellcheck="false" aria-label="搜索${esc(base.name)}" value="${esc(state.catQuery || '')}">
@@ -2551,76 +2587,91 @@ function renderCategory() {
         <button class="icon-btn cat-search-clear" id="cat-search-clear" type="button" aria-label="清除搜索" title="清除搜索" hidden>${icon('x')}</button>
       </div>
     </div>
-    <div class="cat-layout">
-      <aside class="cat-side" aria-label="分类层级">
-        <div class="cat-side-head"><span>分类层级</span><span class="cat-side-count">${base.nodes.length} 节点</span></div>
-        <div class="cat-tree" id="cat-tree">
-          <button class="cat-filter cat-filter-all${filter === 'all' ? ' active' : ''}" type="button" data-filter="all" aria-pressed="${filter === 'all'}">
-            ${icon('layers')}<span class="cat-filter-name">全部条目</span><span class="cat-filter-count">${stats.items}</span>
-          </button>
-          ${treeHTML}
-        </div>
-      </aside>
-      <div class="cat-main">
-        <div class="cat-list-head" id="cat-list-head"></div>
-        <div class="entry-list" id="entry-list"></div>
-      </div>
+    <div class="cat-content"${state.catMode === 'canvas' ? ' hidden' : ''}>
+      <div class="cat-list-head" id="cat-list-head"></div>
+      <div id="cat-body"></div>
     </div>
+    <div class="canvas-view cat-canvas-view" id="cat-canvas"${state.catMode === 'canvas' ? '' : ' hidden'}></div>
   `;
-  updateCategoryResults();
+  if (state.catMode === 'canvas') {
+    if (state.catQuery) state.catQuery = '';
+    prepareCategoryCardCanvas(base);
+  } else {
+    updateCategoryResults();
+  }
+}
+
+function setCategoryMode(mode) {
+  const base = currentBase();
+  if (!base || base.kind !== 'category') return;
+  const m = mode === 'canvas' ? 'canvas' : 'read';
+  state.catMode = m;
+  renderCategory();
+  replaceHash(hashFor({ page: 'category', baseId: base.id, subId: m === 'read' ? state.catSub : null, mode: m }));
+}
+
+function prepareCategoryCardCanvas(base) {
+  ensureCanvas(base, state.catSub || '');
+  if (!cardHasNode(state.canvas.selected)) state.canvas.selected = state.catSub || base.nodes[0].id;
+  renderCardCanvas(base);
 }
 
 function updateCategoryResults() {
   const base = currentBase();
   if (!base || state.page !== 'category') return;
-  const res = catFiltered(base);
-  const q = res.query;
-  const countEl = $('#cat-search-count');
-  const clearBtn = $('#cat-search-clear');
-  if (countEl) countEl.textContent = q ? res.entries.length + ' 条结果' : '共 ' + res.total + ' 条';
-  if (clearBtn) clearBtn.hidden = !q;
-  const filter = state.catFilter || 'all';
-  $$('#cat-tree [data-filter]').forEach(btn => {
-    const on = (btn.dataset.filter || 'all') === filter;
-    btn.classList.toggle('active', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
+  const raw = String(state.catQuery || '').trim();
+  const q = raw.toLowerCase();
+  const { tree, items } = catItems(base);
+  const total = items.length;
+  const sub = catSubView(base);
   const input = $('#cat-search-input');
   if (input && input.value !== (state.catQuery || '')) input.value = state.catQuery || '';
+  const clearBtn = $('#cat-search-clear');
+  if (clearBtn) clearBtn.hidden = !raw;
+  const countEl = $('#cat-search-count');
   const head = $('#cat-list-head');
-  const list = $('#entry-list');
-  if (!head || !list) return;
+  const body = $('#cat-body');
+  if (!head || !body) return;
+
   if (q) {
-    head.innerHTML = `<span class="cat-list-title">搜索「<b>${esc(state.catQuery.trim())}</b>」</span><span class="cat-list-note">找到 <b>${res.entries.length}</b> 条</span><button class="results-clear" type="button" data-clear-search>${icon('x')}清除搜索</button>`;
-  } else if (filter !== 'all') {
-    const rootNode = res.rootMap.get(filter);
-    head.innerHTML = `<span class="cat-list-title">${esc(rootNode ? rootNode.title : '')}</span><span class="cat-list-note">${res.entries.length} 个条目</span><button class="results-clear" type="button" data-filter="all">${icon('layers')}查看全部</button>`;
-  } else {
-    head.innerHTML = `<span class="cat-list-title">全部条目</span><span class="cat-list-note">${res.total} 个条目 · 按子分类展开层级</span>`;
-  }
-  if (!res.entries.length) {
-    const emptyTitle = q ? '没有找到匹配的条目' : '这个子分类还没有条目';
-    const emptyDesc = q ? '换个关键词，或清除搜索查看「' + base.name + '」的全部条目。' : '切换其他子分类，或者回到全部条目。';
-    list.innerHTML = `<div class="empty cat-empty"><span class="empty-icon">${icon('search')}</span><h3>${esc(emptyTitle)}</h3><p>${esc(emptyDesc)}</p><button class="btn-outline btn-small" type="button" data-clear-search>${q ? '清除搜索' : '查看全部条目'}</button></div>`;
+    const words = q.split(/\s+/).filter(Boolean);
+    const results = items.filter(({ node, root }) => {
+      const hay = [node.title, node.body, (node.keywords || []).join(' '), root.title, root.body].join('\n').toLowerCase();
+      return words.every(w => hay.indexOf(w) !== -1);
+    });
+    if (countEl) countEl.textContent = results.length + ' 条结果';
+    head.innerHTML = `<span class="cat-list-title">搜索「<b>${esc(raw)}</b>」</span><span class="cat-list-note">找到 <b>${results.length}</b> 个题目（跨全部子分类）</span><button class="results-clear" type="button" data-clear-search>${icon('x')}清除搜索</button>`;
+    if (!results.length) {
+      body.innerHTML = `<div class="empty cat-empty"><span class="empty-icon">${icon('search')}</span><h3>没有找到匹配的题目</h3><p>换个关键词，或清除搜索查看「${esc(base.name)}」的全部题目。</p><button class="btn-outline btn-small" type="button" data-clear-search>清除搜索</button></div>`;
+      return;
+    }
+    body.innerHTML = `<div class="know-grid">${results.map(({ node, root }) => knowCardHTML(node, root, q, true)).join('')}</div>`;
     return;
   }
-  if (q || filter !== 'all') {
-    list.innerHTML = `<div class="result-list cat-results">${res.entries.map(({ node, root }) => entryCardHTML(base, node, root, q)).join('')}</div>`;
+
+  if (sub) {
+    const kids = tree.byParent.get(sub.id) || [];
+    if (countEl) countEl.textContent = kids.length + ' 个题目';
+    head.innerHTML = `<button class="back cat-subback" type="button" data-sub-back>${icon('arrow-left')}<span>全部子分类</span></button><span class="cat-sub-count">${kids.length} 个题目</span>`;
+    const subHead = `<div class="cat-sub-head">
+        <h2 class="cat-sub-title">${esc(sub.title)}</h2>
+        ${sub.body ? `<p class="cat-sub-desc">${esc(mdSnippet(splitTrigger(sub.body).body, 160))}</p>` : ''}
+      </div>`;
+    if (!kids.length) {
+      body.innerHTML = `${subHead}<div class="empty cat-empty"><span class="empty-icon">${icon('folder')}</span><h3>这个子分类还没有题目</h3><p>回到全部子分类，看看其他分类。</p><button class="btn-outline btn-small" type="button" data-sub-back>返回全部子分类</button></div>`;
+      return;
+    }
+    body.innerHTML = `${subHead}<div class="know-grid">${kids.map(node => knowCardHTML(node, sub, '', false)).join('')}</div>`;
     return;
   }
-  const groups = res.tree.roots.map(r => ({ root: r, items: res.entries.filter(e => e.root.id === r.id) })).filter(g => g.items.length);
-  list.innerHTML = groups.map(g => {
-    const rootNode = g.root;
-    const rootSnippet = mdSnippet(rootNode.body, 48);
-    return `<section class="cat-group" data-group="${esc(rootNode.id)}">
-      <div class="cat-group-head">
-        <button class="cat-group-title" type="button" data-filter="${esc(rootNode.id)}">${icon('folder')}<span>${esc(rootNode.title)}</span></button>
-        <span class="cat-group-count">${g.items.length} 个条目</span>
-        ${rootSnippet ? `<span class="cat-group-note">${esc(rootSnippet)}</span>` : ''}
-      </div>
-      <div class="cat-group-items">${g.items.map(({ node }) => entryCardHTML(base, node, rootNode, q)).join('')}</div>
-    </section>`;
-  }).join('');
+
+  if (countEl) countEl.textContent = total + ' 个题目';
+  head.innerHTML = `<span class="cat-list-title">子分类</span><span class="cat-list-note">${tree.roots.length} 个子分类 · ${total} 个题目</span>`;
+  if (!tree.roots.length) {
+    body.innerHTML = `<div class="empty cat-empty"><span class="empty-icon">${icon('folder')}</span><h3>这个知识库还没有子分类</h3><p>换一个知识库，或回到首页。</p><button class="btn-outline btn-small" type="button" data-cat-back>全部知识库</button></div>`;
+    return;
+  }
+  body.innerHTML = `<div class="sub-grid">${tree.roots.map(r => subCardHTML(r, tree.byParent.get(r.id) || [])).join('')}</div>`;
 }
 
 function clearCategorySearch() {
@@ -2642,6 +2693,7 @@ function openNodeInPlace(baseId, nodeId, opts) {
   if (!base) { openHome(); return; }
   const nid = nodeId && nodeOf(base, nodeId) ? nodeId : defaultNodeId(base);
   const mode = o.mode === 'canvas' ? 'canvas' : 'read';
+  state.page = 'detail'; state.baseId = base.id; state.nodeId = nid; state.mode = mode; state.catMode = 'read';
   const route = { page: 'detail', baseId: base.id, nodeId: nid, mode };
   const hash = hashFor(route);
   if (o.replace) replaceHash(hash); else pushHash(hash);
@@ -2654,8 +2706,11 @@ function openNodeInPlace(baseId, nodeId, opts) {
 
 function goDetailBack() {
   const base = currentBase();
-  if (base && base.kind === 'category') openCategory(base.id);
-  else openHome();
+  if (base && base.kind === 'category') {
+    const node = nodeOf(base, state.nodeId);
+    const sub = node ? rootOfNode(base, node) : null;
+    openCategory(base.id, sub && sub.id !== node.id ? sub.id : null);
+  } else openHome();
 }
 
 function setDetailMode(mode) {
@@ -2707,7 +2762,12 @@ function prepareDetail() {
 
   // 顶部返回
   const backLabel = $('#detail-back-label');
-  if (backLabel) backLabel.textContent = base.kind === 'category' ? '返回「' + base.name + '」' : '返回首页';
+  {
+    const par = node.parent ? nodeOf(base, node.parent) : null;
+    if (backLabel) backLabel.textContent = base.kind === 'category'
+      ? '返回「' + (par && !par.parent ? par.title : base.name) + '」'
+      : '返回首页';
+  }
 
   // 只读 chip
   const chips = $('#detail-top-chips');
@@ -2727,7 +2787,7 @@ function prepareDetail() {
     const stats = catStats(base);
     metaEl.innerHTML = base.kind === 'projection'
       ? `<span class="meta-at">${fmtMeta(base.at)}</span><span class="sep"></span><span>${base.nodes.length} 个演示节点</span><span class="sep"></span><span>只读</span>`
-      : `<span class="meta-at">${fmtMeta(base.at)}</span><span class="sep"></span><span>${stats.roots} 个子分类</span><span class="sep"></span><span>${stats.items} 个条目</span><span class="sep"></span><code>${esc(base.file || '')}</code>`;
+      : `<span class="meta-at">${fmtMeta(base.at)}</span><span class="sep"></span><span>${stats.roots} 个子分类</span><span class="sep"></span><span>${stats.items} 个题目</span><span class="sep"></span><code>${esc(base.file || '')}</code>`;
   }
 
   // 给模型看（全局开关，不区分会话）
@@ -2762,9 +2822,10 @@ function prepareDetail() {
     renderToc(base);
     renderArticle(base);
   } else {
-    ensureCanvas(base);
-    if (state.canvas.selected !== node.id) state.canvas.selected = node.id;
-    renderCanvas(base);
+    ensureCanvas(base, node.id);
+    const centerId = (base.kind === 'category' ? nodeCenterId(base, node) : node.id);
+    if (state.canvas.selected !== centerId) state.canvas.selected = centerId;
+    renderCanvas(base, node);
   }
 }
 
@@ -3025,9 +3086,16 @@ function restoreNode(nodeId) {
 
 const NODE_W = 144;
 const NODE_H = 50;
+const CARD_BOARD = 'board';
+const CARD_PREFIX = 'card-';
 
-function canvasTree(base) {
-  const nodes = base.nodes || [];
+/* ---------- 画布卡片模型 ----------
+ * 两种画布共用一套渲染/平移/缩放/布局/检查器：
+ * - card：类目页「画布」态的整库层级脑图（知识库根 → 子分类 → 条目 → 更深层级）
+ * - state：详情页「画布」态的当前知识点文章脑图（中心知识点 + 关键词 + 正文要点 + 触发时机）
+ */
+function cardState(card) {
+  const nodes = card.nodes || [];
   const ids = new Set(nodes.map(n => n.id));
   const byParent = new Map();
   for (const n of nodes) {
@@ -3036,143 +3104,426 @@ function canvasTree(base) {
     byParent.get(p).push(n);
   }
   const roots = nodes.filter(n => !n.parent || !ids.has(n.parent));
-  return { roots, byParent };
+  return { nodes, byId: new Map(nodes.map(n => [n.id, n])), byParent, roots, edges: card.edges || [] };
 }
 
-function boundsOf(pos, padX, padY) {
+function cardRoots(card) {
+  return cardState(card).roots;
+}
+
+function cardHasNode(nodeId) {
+  const cv = state.canvas;
+  return !!(cv && cv.positions && cv.positions.pos && nodeId && Object.prototype.hasOwnProperty.call(cv.positions.pos, nodeId));
+}
+
+function nodeDims(n, card) {
+  if (card && card.view === 'state') {
+    const t = (n && n.type) || 'node';
+    if (t === 'keyword') return { w: 100, h: 34 };
+    if (t === 'point' || t === 'trigger') return { w: 220, h: 62 };
+  }
+  return { w: NODE_W, h: NODE_H };
+}
+
+function stageSlot(stage, extra) {
+  if (stage === 'kw') return { stage: 'kw', x: 28 + 8 + (extra || 0), w: 14 + 54 + 8 };
+  return { stage: 'node', x: 28 + (extra || 0), w: NODE_W + 16 };
+}
+
+function boundsOf(pos, card, padX, padY) {
   let maxX = 0;
   let maxY = 0;
+  let minX = Infinity;
+  const byId = card && card.byId;
   for (const id in pos) {
     const p = pos[id];
-    maxX = Math.max(maxX, p.x + NODE_W);
-    maxY = Math.max(maxY, p.y + NODE_H);
+    if (!p) continue;
+    const d = nodeDims(byId && byId.get ? byId.get(id) : null, card);
+    maxX = Math.max(maxX, p.x + d.w);
+    maxY = Math.max(maxY, p.y + d.h);
+    minX = Math.min(minX, p.x);
   }
-  return { width: Math.max(700, maxX + (padX || 90)), height: Math.max(560, maxY + (padY || 80)) };
+  return {
+    width: Math.max(700, maxX + (padX || 90)),
+    height: Math.max(560, maxY + (padY || 80)),
+    minX: minX === Infinity ? 0 : minX,
+  };
 }
 
-/* 紧凑：子分类在左列、条目在右列，按子分类成组纵向排布 */
-function layoutCompact(base) {
-  const tree = canvasTree(base);
-  const pos = {};
-  const COL_GAP = 96;
+/* ---------- 类目页：整库层级脑图 ----------
+ * base 即 card：nodes 为整库全部节点，edges 为 base.links（虚线关联）。
+ */
+function categoryCard(base) {
+  const links = base.links || [];
+  const edges = links.map(l => ({ from: l.from, to: l.to, kind: 'rel', note: l.note || '' }));
+  // 父子实线：按 parent 关系从全部节点推出，父 → 子
+  for (const n of (base.nodes || [])) {
+    if (n.parent && (base.nodes || []).some(x => x.id === n.parent)) edges.push({ from: n.parent, to: n.id, kind: 'parent' });
+  }
+  return { view: 'card', baseId: base.id, kind: base.kind, name: base.name, readonly: !!base.readonly, nodes: base.nodes || [], edges };
+}
+
+function depthMap(card) {
+  const cs = cardState(card);
+  const depth = new Map();
+  const walk = (n, d) => {
+    if (depth.has(n.id)) return;
+    depth.set(n.id, d);
+    for (const c of (cs.byParent.get(n.id) || [])) walk(c, d + 1);
+  };
+  for (const r of cs.roots) walk(r, 0);
+  for (const n of cs.nodes) if (!depth.has(n.id)) depth.set(n.id, 0);
+  return depth;
+}
+
+/* 紧凑：每层一列（根 → 子分类 → 条目 → …），按子分类分块，块内叶子对齐 */
+function layoutCompact(card) {
+  const cs = cardState(card);
+  const COL_GAP = 44;
   const ROW_GAP = 16;
   const GROUP_GAP = 26;
-  const x0 = 28;
-  const x1 = x0 + NODE_W + COL_GAP;
-  let cursor = 28;
-  for (const r of tree.roots) {
-    const kids = tree.byParent.get(r.id) || [];
-    const blockH = kids.length ? kids.length * NODE_H + (kids.length - 1) * ROW_GAP : NODE_H;
-    pos[r.id] = { x: x0, y: Math.round(cursor + blockH / 2 - NODE_H / 2) };
-    kids.forEach((k, i) => { pos[k.id] = { x: x1, y: Math.round(cursor + i * (NODE_H + ROW_GAP)) }; });
-    cursor += blockH + GROUP_GAP;
+  const colWidth = new Map();
+  const colX = [];
+  let acc = 28;
+  for (let d = 0; d < 12; d++) {
+    const w = d === 0 ? NODE_W : Math.max(NODE_W, 126);
+    colX.push(acc);
+    acc += w + COL_GAP;
   }
-  const b = boundsOf(pos);
+  const pos = {};
+  let cursor = 28;
+  const place = (node, depth) => {
+    const kids = cs.byParent.get(node.id) || [];
+    const x = colX[Math.min(depth, colX.length - 1)];
+    if (!kids.length) {
+      pos[node.id] = { x, y: Math.round(cursor) };
+      cursor += NODE_H + ROW_GAP;
+      return;
+    }
+    const y = Math.round(cursor);
+    cursor += NODE_H + 8;
+    for (const k of kids) place(k, depth + 1);
+    pos[node.id] = { x, y };
+    cursor += GROUP_GAP;
+  };
+  for (const r of cs.roots) place(r, 0);
+  cursor += 8;
+  const b = boundsOf(pos, card);
   return { pos, width: b.width, height: Math.max(600, b.height) };
 }
 
-/* 分层：上面一行子分类，下面一行按组展开条目 */
-function layoutLayered(base) {
-  const tree = canvasTree(base);
+/* 分层：自顶向下按层展开，每层一行 */
+function layoutLayered(card) {
+  const cs = cardState(card);
+  const depth = depthMap(card);
   const pos = {};
-  const XGAP = 26;
-  let rx = 28;
-  for (const r of tree.roots) { pos[r.id] = { x: rx, y: 28 }; rx += NODE_W + XGAP; }
-  let cx = 28;
-  for (const r of tree.roots) {
-    const kids = tree.byParent.get(r.id) || [];
-    const rowY = 28 + NODE_H + 84;
-    kids.forEach((k, i) => { pos[k.id] = { x: cx + i * (NODE_W + 18), y: rowY }; });
-    cx += Math.max(kids.length * (NODE_W + 18), NODE_W + XGAP);
+  {
+    const rows = [];
+    for (const n of cs.nodes) {
+      const d = depth.get(n.id) || 0;
+      if (!rows[d]) rows[d] = [];
+      rows[d].push(n);
+    }
+    let cursor = 28;
+    for (const row of rows) {
+      if (!row) continue;
+      let cx = 28;
+      for (const n of row) {
+        pos[n.id] = { x: cx, y: cursor };
+        cx += NODE_W + 20;
+      }
+      cursor += NODE_H + 56;
+    }
   }
-  const b = boundsOf(pos);
-  return { pos, width: Math.max(b.width, rx + 40), height: Math.max(600, b.height) };
+  const b = boundsOf(pos, card);
+  return { pos, width: Math.max(b.width, 1180), height: Math.max(600, b.height) };
 }
 
-/* 放射：子分类围成一圈，条目在各自外侧扇形展开 */
-function layoutRadial(base) {
-  const tree = canvasTree(base);
+/* 放射：根居中，按层围圈 */
+function layoutRadial(card) {
+  const cs = cardState(card);
+  const depth = depthMap(card);
   const pos = {};
-  const cx = 420;
-  const cy = 330;
-  const R1 = 170;
-  const R2 = 110;
-  const count = Math.max(1, tree.roots.length);
-  tree.roots.forEach((r, i) => {
-    const a = -Math.PI / 2 + (i * 2 * Math.PI) / count;
-    pos[r.id] = { x: Math.round(cx + Math.cos(a) * R1 - NODE_W / 2), y: Math.round(cy + Math.sin(a) * R1 - NODE_H / 2) };
-    const kids = tree.byParent.get(r.id) || [];
-    const span = Math.PI / 2.6;
-    kids.forEach((k, j) => {
-      const ka = a + (kids.length === 1 ? 0 : ((j / (kids.length - 1)) - 0.5) * span);
-      pos[k.id] = { x: Math.round(cx + Math.cos(ka) * (R1 + R2) - NODE_W / 2), y: Math.round(cy + Math.sin(ka) * (R1 + R2) - NODE_H / 2) };
+  const cx = 460;
+  const cy = 320;
+  const R = [0, 180, 360, 520, 640];
+  const layers = [];
+  for (const n of cs.nodes) {
+    const d = depth.get(n.id) || 0;
+    if (!layers[d]) layers[d] = [];
+    layers[d].push(n);
+  }
+  layers.forEach((list, d) => {
+    if (!list) return;
+    list.forEach((n, i) => {
+      const a = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, list.length) + d * 0.4;
+      pos[n.id] = {
+        x: Math.round(cx + Math.cos(a) * R[Math.min(d, R.length - 1)] - NODE_W / 2),
+        y: Math.round(cy + Math.sin(a) * R[Math.min(d, R.length - 1)] - NODE_H / 2),
+      };
     });
   });
   let minX = Infinity;
   let minY = Infinity;
   for (const id in pos) { minX = Math.min(minX, pos[id].x); minY = Math.min(minY, pos[id].y); }
   for (const id in pos) { pos[id].x += Math.round(28 - minX); pos[id].y += Math.round(28 - minY); }
-  const b = boundsOf(pos);
+  const b = boundsOf(pos, card);
   return { pos, width: b.width, height: Math.max(640, b.height) };
 }
 
-/* 阶梯：条目逐条向右下错开，呈现层级递进 */
-function layoutStaggered(base) {
-  const tree = canvasTree(base);
+/* 阶梯：每个子分类一块，块内逐层向右下错开 */
+function layoutStaggered(card) {
+  const cs = cardState(card);
   const pos = {};
   let cursor = 28;
-  for (const r of tree.roots) {
-    const kids = tree.byParent.get(r.id) || [];
-    const blockH = Math.max(NODE_H, kids.length * (NODE_H + 26));
-    pos[r.id] = { x: 28, y: cursor + 14 };
-    kids.forEach((k, i) => {
-      pos[k.id] = { x: 28 + (NODE_W + 56) + i * 34, y: cursor + i * (NODE_H + 26) + 34 };
-    });
-    cursor += blockH + 42;
+  const place = (node, depth) => {
+    const kids = cs.byParent.get(node.id) || [];
+    pos[node.id] = { x: 28 + depth * 66, y: Math.round(cursor) };
+    cursor += NODE_H + 12;
+    for (const k of kids) place(k, depth + 1);
+    cursor += 10;
+  };
+  for (const r of cs.roots) {
+    place(r, 0);
+    cursor += 30;
   }
-  const b = boundsOf(pos);
+  const b = boundsOf(pos, card);
   return { pos, width: b.width, height: Math.max(600, b.height) };
 }
 
-function layoutFor(base, layout) {
-  if (layout === 'layered') return layoutLayered(base);
-  if (layout === 'radial') return layoutRadial(base);
-  if (layout === 'staggered') return layoutStaggered(base);
-  return layoutCompact(base);
+function layoutFor(card, layout) {
+  if (layout === 'layered') return layoutLayered(card);
+  if (layout === 'radial') return layoutRadial(card);
+  if (layout === 'staggered') return layoutStaggered(card);
+  return layoutCompact(card);
 }
 
-function ensureCanvas(base) {
+/* ---------- 详情页：当前知识点文章脑图 ----------
+ * 只画当前知识点自身的文章结构，不引入知识库层级（整体层级脑图只在类目页画布）：
+ * 中心节点 = 当前知识点（子分类节点归并到其下属条目，保持单中心）
+ * 右列：关键词 + 正文要点 + 触发时机（均来自该节点的 body / keywords）
+ */
+function nodeCenterId(base, node) {
+  // 中心节点 = 传入节点本身（不归并到第一个子节点），打开哪个知识就画哪个知识的脑图
+  return node ? node.id : '';
+}
+
+function bodyPoints(body) {
+  const parts = splitTrigger(body || '');
+  const text = String(parts.body || '');
+  const pts = [];
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let inCode = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^```/.test(line)) { inCode = !inCode; continue; }
+    if (inCode) continue;
+    const m = line.match(/^(?:[-*+]|\d+[.)])\s+(.*)$/);
+    if (m) {
+      const t = plainText(m[1]);
+      if (t) pts.push(shortPoint(t, 34));
+    }
+  }
+  if (!pts.length) {
+    const seps = text.split(/\n{2,}/).map(s => plainText(s)).filter(Boolean);
+    for (const s of seps.slice(0, 2)) pts.push(shortPoint(s, 34));
+    if (!seps.length) pts.push('（这条知识还没有正文）');
+  }
+  return pts.slice(0, 4);
+}
+
+function shortPoint(text, max) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  return t.slice(0, max).replace(/\s+\S*$/, '') + '…';
+}
+
+function shortLabel(text, max) {
+  return shortPoint(text, max || 12);
+}
+
+function nodeProfile(base, node) {
+  const chain = pathOf(base, node);
+  const parent = node.parent ? nodeOf(base, node.parent) : null;
+  const kids = treeOf(base).byParent.get(node.id) || [];
+  const links = (base.links || []).filter(l => l.from === node.id || l.to === node.id);
+  const parts = splitTrigger(node.body || '');
+  return {
+    chain,
+    parent,
+    kids,
+    links,
+    keywords: (node.keywords || []).slice(0, 6),
+    bodyPoints: bodyPoints(node.body || ''),
+    trigger: parts.trigger ? shortPoint(plainText(parts.trigger), 44) : '',
+  };
+}
+
+/* 详情页「当前知识点文章脑图」：只画该知识点自身的文章结构。
+ * 不引入知识库层级节点（知识库根 __base、上级链/子分类、关联知识、下属条目都不进详情画布；
+ * 整库层级脑图只在类目页画布的 categoryCard 中展示）。 */
+function buildNodeCard(base, node) {
+  const prof = nodeProfile(base, node);
+  const nodes = [];
+  const edges = [];
+  const seen = new Set();
+  const addNode = (n) => { if (seen.has(n.id)) return nodes.find(x => x.id === n.id); seen.add(n.id); nodes.push(n); return n; };
+  const addEdge = (from, to, kind, extra) => { edges.push(Object.assign({ from, to, kind: kind || 'parent' }, extra || {})); };
+  const centerId = node.id;
+
+  addNode({ id: centerId, title: node.title, type: 'node', center: true, parent: null, keywords: node.keywords || [], archived: node.archived, role: '当前知识点', sourceId: centerId });
+
+  // 关键词 / 正文要点 / 触发时机：中心节点（当前知识点）的叶子
+  prof.keywords.forEach((kw, i) => {
+    const kid = 'kw:' + i;
+    addNode({ id: kid, title: kw, type: 'keyword', parent: centerId, role: '关键词' });
+    addEdge(centerId, kid, 'parent', { role: '关键词' });
+  });
+  prof.bodyPoints.forEach((pt, i) => {
+    const kpt = 'pt:' + i;
+    addNode({ id: kpt, title: pt, type: 'point', parent: centerId, role: '正文要点' });
+    addEdge(centerId, kpt, 'parent', { role: '要点' });
+  });
+  if (prof.trigger) {
+    addNode({ id: 'trigger', title: '想起它：' + prof.trigger, type: 'trigger', parent: centerId, role: '触发时机' });
+    addEdge(centerId, 'trigger', 'parent', { role: '触发' });
+  }
+
+  const card = { view: 'state', baseId: base.id, kind: base.kind, name: base.name, readonly: !!base.readonly, centerId, nodes, edges, base };
+  card.byId = cardState(card).byId;
+  return card;
+}
+function centerCard(base, node) {
+  if (!node) return categoryCard(base);
+  // 类目库与只读投影库的底层节点都走同一套「当前知识点文章脑图」
+  return buildNodeCard(base, node);
+}
+
+/* ---------- 布局：详情页当前知识点文章脑图 ----------
+ * 中心知识点在左、文章分支（关键词 / 正文要点 / 触发时机）在右；整体水平居中，
+ * 不再预留左侧知识层级列，避免空列造成大片留白。 */
+const STATE_PAD = 28;
+
+function layoutState(card) {
+  const cs = cardState(card);
+  const pos = {};
+  const nodes = cs.nodes;
+  const typeOf = n => n.type || 'node';
+  const dims = n => nodeDims(n, card);
+  const center = nodes.find(n => n.center) || nodes[0];
+  if (!center) return { pos, width: 700, height: 600 };
+  const centerId = center.id;
+  const GAP = 14;
+  const COL_GAP = 74;
+  const stackHeight = list => { let h = 0; for (const n of list) h += dims(n).h + GAP; return Math.max(0, h - GAP); };
+  const kidsAll = nodes.filter(n => n.parent === centerId);
+  const kw = kidsAll.filter(n => typeOf(n) === 'keyword');
+  const pts = kidsAll.filter(n => typeOf(n) === 'point' || typeOf(n) === 'trigger');
+  const subNodes = kidsAll.filter(n => typeOf(n) === 'node');
+  const right = [...kw, ...pts, ...subNodes];
+  // 左列：无父的库内节点（详情脑图已不产生，保留兼容）；右列：关键词、要点、触发时机
+  const leftNodes = nodes.filter(n => n.parent !== centerId && typeOf(n) === 'node' && n.id !== centerId && !n.center);
+  const cDims = dims(center);
+  const rightMaxW = right.reduce((m, n) => Math.max(m, dims(n).w), 0);
+  const leftMaxW = leftNodes.reduce((m, n) => Math.max(m, dims(n).w), 0);
+  const rightH = stackHeight(right);
+  const centerColH = Math.max(cDims.h, rightH);
+  const leftH = stackHeight(leftNodes);
+  const totalH = Math.max(leftH, centerColH, 120);
+  const mainW = (leftNodes.length ? leftMaxW + COL_GAP : 0) + cDims.w + (right.length ? COL_GAP + rightMaxW : 0);
+  const padX = Math.max(STATE_PAD, Math.round((860 - mainW) / 2));
+  let x = padX;
+  if (leftNodes.length) {
+    const ly0 = Math.round((totalH - leftH) / 2);
+    let ly = ly0;
+    for (const n of leftNodes) {
+      pos[n.id] = { x: padX, y: Math.round(ly) };
+      ly += dims(n).h + GAP;
+    }
+    x += leftMaxW + COL_GAP;
+  }
+  const centerX = x;
+  const centerY = Math.round((totalH - cDims.h) / 2);
+  pos[centerId] = { x: centerX, y: centerY };
+  const rightX = centerX + cDims.w + COL_GAP;
+  const ry0 = Math.round((totalH - rightH) / 2);
+  let ry = ry0;
+  for (const n of right) {
+    pos[n.id] = { x: rightX, y: Math.round(ry) };
+    ry += dims(n).h + GAP;
+  }
+  const b = boundsOf(pos, card, padX, 56);
+  return { pos, width: b.width, height: Math.max(600, totalH + 56 * 2) };
+}
+
+function stateLayoutFor(card, layout) {
+  // 当前知识点文章脑图：中心知识点在左、文章分支（关键词/要点/触发）在右；layered/staggered 也走同一布局
+  return layoutState(card);
+}
+
+function layoutForCard(card, layout) {
+  if (card.view === 'state') return stateLayoutFor(card, layout);
+  return layoutFor(card, layout);
+}
+
+/* ---------- 画布状态与渲染 ---------- */
+function canvasSig(card) {
+  if (card.view === 'state') {
+    const nodes = card.nodes.map(n => n.id + ':' + (n.title || '').slice(0, 24)).join('|');
+    return 'state|' + card.baseId + '|' + card.centerId + '|' + card.nodes.length + '|' + hashStr(nodes);
+  }
+  return 'card|' + card.baseId + '|' + card.nodes.length + '|' + (card.edges || []).length;
+}
+
+function hashStr(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+  return String(h);
+}
+
+function ensureCanvas(base, focusId) {
   const cv = state.canvas;
-  if (cv.baseId !== base.id) {
-    cv.baseId = base.id;
-    cv.layout = 'compact';
-    cv.zoom = 1;
-    cv.panX = 0;
-    cv.panY = 0;
-    cv.positions = layoutFor(base, cv.layout);
+  const node = base.kind === 'category' && focusId ? nodeOf(base, focusId) : null;
+  const card = base.kind === 'category' && !node ? categoryCard(base) : centerCard(base, node || nodeOf(base, focusId || state.nodeId));
+  const view = card.view;
+  const cardId = card.baseId + '|' + (card.centerId || '');
+  const sig = canvasSig(card);
+  if (cv.view !== view || cv.baseId !== card.baseId || cv.cardId !== cardId || cv.sig !== sig) {
+    const keepPositions = cv.view === view && cv.baseId === card.baseId && cv.cardId === cardId;
+    cv.view = view;
+    cv.baseId = card.baseId;
+    cv.cardId = cardId;
+    cv.sig = sig;
+    if (!keepPositions || cv.layout !== 'compact' || !layoutForCard) cv.layout = 'compact';
+    cv.layout = cv.layout || 'compact';
+    cv.positions = layoutForCard(card, cv.layout);
+    if (!keepPositions) { cv.zoom = 1; cv.panX = 0; cv.panY = 0; cv.selected = null; }
     cv.needsCenter = true;
-    cv.selected = state.nodeId || defaultNodeId(base);
   }
-  if (!cv.positions || !cv.positions.pos || Object.keys(cv.positions.pos).length !== base.nodes.length) {
-    cv.positions = layoutFor(base, cv.layout);
+  if (!cv.positions || !cv.positions.pos || Object.keys(cv.positions.pos).length !== card.nodes.length) {
+    cv.positions = layoutForCard(card, cv.layout || 'compact');
   }
-  if (!nodeOf(base, cv.selected)) cv.selected = state.nodeId || defaultNodeId(base);
+  if (!cardHasNode(cv.selected)) cv.selected = card.centerId || (card.nodes[0] && card.nodes[0].id) || null;
+  return card;
 }
 
 function applyCanvasTransform() {
   const cv = state.canvas;
-  const world = $('#canvas-world');
+  const scope = cv.view === 'state' ? ($('#detail-canvas') || document) : ($('#cat-canvas') || document);
+  const world = (scope.querySelector && scope.querySelector('#canvas-world')) || $('#canvas-world');
   if (!world) return;
   world.style.transform = 'translate(' + cv.panX + 'px, ' + cv.panY + 'px) scale(' + cv.zoom + ')';
-  const pct = $('#detail-canvas .zoom-pct');
+  const pct = (scope.querySelector && scope.querySelector('.zoom-pct')) || $('#detail-canvas .zoom-pct, #cat-canvas .zoom-pct');
   if (pct) pct.textContent = Math.round(cv.zoom * 100) + '%';
 }
 
 function centerCanvasView(base, opts) {
   const o = opts || {};
-  const board = $('#canvas-board');
-  if (!board) return;
   const cv = state.canvas;
+  const scope = cv.view === 'state' ? ($('#detail-canvas') || document) : ($('#cat-canvas') || document);
+  const board = (scope.querySelector && scope.querySelector('.canvas-board')) || $('#canvas-board');
+  if (!board) return;
   const pos = cv.positions;
   if (!pos) return;
   const bw = board.clientWidth || 760;
@@ -3193,7 +3544,8 @@ function centerCanvasView(base, opts) {
 
 function setCanvasZoom(base, z) {
   const cv = state.canvas;
-  const board = $('#canvas-board');
+  const scope = cv.view === 'state' ? ($('#detail-canvas') || document) : ($('#cat-canvas') || document);
+  const board = (scope.querySelector && scope.querySelector('.canvas-board')) || $('#canvas-board');
   if (!board) return;
   const bw = board.clientWidth || 760;
   const bh = board.clientHeight || 620;
@@ -3209,12 +3561,23 @@ function setCanvasZoom(base, z) {
 function panToNode(base, nodeId) {
   const cv = state.canvas;
   const p = cv.positions && cv.positions.pos[nodeId];
-  const board = $('#canvas-board');
+  const scope = cv.view === 'state' ? ($('#detail-canvas') || document) : ($('#cat-canvas') || document);
+  const board = (scope.querySelector && scope.querySelector('.canvas-board')) || $('#canvas-board');
   if (!p || !board) return;
-  cv.panX = Math.round(board.clientWidth / 2 - (p.x + NODE_W / 2) * cv.zoom);
-  cv.panY = Math.round(board.clientHeight / 2 - (p.y + NODE_H / 2) * cv.zoom);
+  const card = cv.view === 'state' ? currentCanvasCard(base) : categoryCard(base);
+  const d = nodeDims(cv.view === 'state' ? card.byId.get(nodeId) : null, card);
+  cv.panX = Math.round(board.clientWidth / 2 - (p.x + d.w / 2) * cv.zoom);
+  cv.panY = Math.round(board.clientHeight / 2 - (p.y + d.h / 2) * cv.zoom);
   cv.needsCenter = false;
   applyCanvasTransform();
+}
+
+function currentCanvasCard(base) {
+  if (state.canvas.view === 'state' && base) {
+    const node = nodeOf(base, state.canvas.centerNodeId || state.nodeId);
+    if (node) return centerCard(base, node);
+  }
+  return categoryCard(base);
 }
 
 function edgePath(a, b) {
@@ -3255,19 +3618,138 @@ function relPath(a, b) {
   return 'M' + x1 + ' ' + y1 + ' C' + (x1 + dx) + ' ' + (y1 + dy) + ', ' + (x2 - dx) + ' ' + (y2 - dy) + ', ' + x2 + ' ' + y2;
 }
 
-function renderCanvas(base) {
-  const el = $('#detail-canvas');
-  if (!el) return;
+function canvasRootEl(card) {
+  return card && card.view === 'state' ? $('#detail-canvas') : $('#cat-canvas');
+}
+
+function buildLayers(card) {
   const cv = state.canvas;
-  const tree = canvasTree(base);
-  const sel = nodeOf(base, cv.selected) ? cv.selected : (state.nodeId || defaultNodeId(base));
+  const pos = cv.positions;
+  const rootEl = canvasRootEl(card);
+  const scoped = (sel) => (rootEl && rootEl.querySelector(sel)) || $(sel);
+  const host = scoped('.canvas-nodes');
+  if (!host || !pos) return;
+  const cs = cardState(card);
+  const isState = card.view === 'state';
+  const sel = cv.selected;
+  const nodeHTML = n => {
+    const p = pos.pos[n.id] || { x: 0, y: 0 };
+    const d = nodeDims(n, card);
+    const cls = ['canvas-node'];
+    if (isState) {
+      if (n.center) cls.push('is-center');
+      if (n.type === 'keyword') cls.push('is-keyword');
+      else if (n.type === 'point' || n.type === 'trigger') cls.push('is-text');
+      if (n.type === 'node' && !n.center && (n.parent === card.centerId || !n.parent)) cls.push('is-group');
+      if (n.type === 'node' && !n.center) cls.push('is-leaf');
+    } else {
+      if (cs.roots.some(r => r.id === n.id)) cls.push('is-group');
+      if (cs.byParent.get(n.id) && cs.byParent.get(n.id).length) cls.push('is-group');
+    }
+    if (n.archived) cls.push('is-archived');
+    if (card.readonly) cls.push('is-readonly');
+    if (n.id === sel) cls.push('selected');
+    const title = n.type === 'point' || n.type === 'trigger' ? n.title : shortLabel(n.title, 26);
+    return `<button class="${cls.join(' ')}" type="button" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${d.w}px;height:${d.h}px" aria-pressed="${n.id === sel}" title="${esc(n.title || '')}">
+      <span class="cn-title">${esc(title)}</span>
+    </button>`;
+  };
+  host.innerHTML = (card.nodes || []).map(nodeHTML).join('');
+  const hostKind = card.view === 'state' ? 'detail' : 'cat';
+  host.setAttribute('data-canvas-kind', hostKind);
+  const world = scoped('.canvas-world');
+  if (world) {
+    world.style.width = pos.width + 'px';
+    world.style.height = pos.height + 'px';
+  }
+  const svg = scoped('.canvas-edges');
+  if (svg) {
+    svg.setAttribute('width', pos.width);
+    svg.setAttribute('height', pos.height);
+    svg.setAttribute('viewBox', '0 0 ' + pos.width + ' ' + pos.height);
+  }
+  drawCanvasEdges(card);
+}
+
+function drawCanvasEdges(card) {
+  const rootEl = canvasRootEl(card);
+  const scoped = (sel) => (rootEl && rootEl.querySelector(sel)) || $(sel);
+  const svg = scoped('.canvas-edges');
+  if (!svg) return;
+  const cv = state.canvas;
+  const pos = cv.positions && cv.positions.pos;
+  if (!pos) return;
+  const sel = cv.selected;
+  const cs = cardState(card);
+  const parts = [];
+  const notes = [];
+  const isState = card.view === 'state';
+  for (const e of (card.edges || [])) {
+    const a = pos[e.from];
+    const b = pos[e.to];
+    if (!a || !b) continue;
+    if (e.kind === 'rel') {
+      const active = sel === e.from || sel === e.to || (isState && card.centerId && (sel === card.centerId));
+      parts.push(`<path class="edge edge-relation${active ? '' : ' is-dim'}" d="${relPath(a, b)}"/>`);
+      if (active) {
+        const other = cs.byId.get(sel === e.from ? e.to : e.from) || cs.byId.get(e.from) || cs.byId.get(e.to);
+        if (other) notes.push({ other, note: e.note || '' });
+      }
+    } else if (e.kind === 'parent') {
+      const active = sel === e.from || sel === e.to || (isState && card.centerId && (e.from === card.centerId || e.to === card.centerId));
+      parts.push(`<path class="edge edge-parent${active && (sel === e.from || sel === e.to) ? ' is-active' : ''}" d="${edgePath(a, b)}"/>`);
+    } else {
+      const active = sel === e.from || sel === e.to;
+      parts.push(`<path class="edge edge-extra${active ? ' is-active' : ' is-dim'}" d="${relPath(a, b)}"/>`);
+    }
+  }
+  svg.innerHTML = parts.join('');
+  const rel = scoped('#canvas-rel');
+  if (rel) {
+    if (notes.length) {
+      rel.hidden = false;
+      rel.innerHTML = `<span class="cr-label">${icon('link')}关联注释</span><span class="cr-body">${notes.map(r => `<span class="cr-item"><b>${esc(r.other.title)}</b>${r.note ? ' — ' + esc(r.note) : ''}</span>`).join('')}</span>`;
+    } else {
+      rel.hidden = true;
+      rel.innerHTML = '';
+    }
+  }
+}
+
+function locateGroups(card) {
+  const cs = cardState(card);
+  if (card.view === 'state') {
+    return cs.nodes
+      .filter(n => n.type === 'node')
+      .map(n => ({ label: n.center ? '中心' : (n.role || '节点'), ids: [n.id] }))
+      .filter(g => g.ids.length);
+  }
+  return cs.roots.map(r => {
+    const ids = [];
+    const walk = (n) => { ids.push(n.id); for (const c of (cs.byParent.get(n.id) || [])) walk(c); };
+    walk(r);
+    return { label: r.title, ids };
+  });
+}
+
+function renderBoard(card) {
+  const rootEl = canvasRootEl(card);
+  if (!rootEl) return;
+  const cv = state.canvas;
+  const isState = card.view === 'state';
+  const cs = cardState(card);
+  const sel = cardHasNode(cv.selected) ? cv.selected : (card.nodes[0] && card.nodes[0].id);
   cv.selected = sel;
   const layoutOpts = Object.keys(LAYOUTS).map(k => `<option value="${k}"${cv.layout === k ? ' selected' : ''}>${esc(LAYOUTS[k])}</option>`).join('');
-  const locateOpts = tree.roots.map(r => {
-    const kids = tree.byParent.get(r.id) || [];
-    return `<optgroup label="${esc(r.title)}"><option value="${esc(r.id)}"${sel === r.id ? ' selected' : ''}>${esc(r.title)}</option>${kids.map(k => `<option value="${esc(k.id)}"${sel === k.id ? ' selected' : ''}>${esc(k.title)}</option>`).join('')}</optgroup>`;
+  const locateOpts = locateGroups(card).map(g => {
+    const opts = g.ids.map(id => {
+      const n = cs.byId.get(id);
+      return `<option value="${esc(id)}"${sel === id ? ' selected' : ''}>${esc(shortLabel(n.title || id, 18))}</option>`;
+    }).join('');
+    return `<optgroup label="${esc(g.label)}">${opts}</optgroup>`;
   }).join('');
-  el.innerHTML = `
+  const scopeLabel = isState ? '当前知识点文章脑图' : '整库层级画布';
+  rootEl.innerHTML = `
     <div class="canvas-toolbar">
       <div class="zoom-group" role="group" aria-label="缩放">
         <button type="button" data-canvas="zoom-out" aria-label="缩小" title="缩小">${icon('minus')}</button>
@@ -3283,7 +3765,7 @@ function renderCanvas(base) {
     </div>
     <div class="canvas-rel" id="canvas-rel" hidden></div>
     <div class="canvas-layout">
-      <div class="canvas-board" id="canvas-board" tabindex="0" aria-label="知识画布">
+      <div class="canvas-board" id="canvas-board" tabindex="0" aria-label="${scopeLabel}">
         <div class="canvas-world" id="canvas-world">
           <svg class="canvas-edges" id="canvas-edges" aria-hidden="true"></svg>
           <div class="canvas-nodes" id="canvas-nodes"></div>
@@ -3291,114 +3773,59 @@ function renderCanvas(base) {
       </div>
       <aside class="canvas-inspector" id="canvas-inspector" aria-label="节点检查器"></aside>
     </div>`;
-  buildCanvasNodes(base);
-  renderInspector(base);
+  buildLayers(card);
+  renderInspector(card);
   applyCanvasTransform();
-  bindCanvasBoard(base);
+  bindCanvasBoard(card);
   requestAnimationFrame(() => {
-    if (cv.needsCenter) centerCanvasView(base, { fit: false });
+    if (cv.needsCenter) centerCanvasView(card.base, { fit: false });
     else applyCanvasTransform();
   });
 }
 
-function buildCanvasNodes(base) {
-  const cv = state.canvas;
-  const pos = cv.positions;
-  const host = $('#canvas-nodes');
-  if (!host || !pos) return;
-  const tree = canvasTree(base);
-  const rootIds = new Set(tree.roots.map(r => r.id));
-  host.innerHTML = base.nodes.map(n => {
-    const p = pos.pos[n.id] || { x: 0, y: 0 };
-    const cls = ['canvas-node'];
-    if (rootIds.has(n.id)) cls.push('is-group');
-    if (n.archived) cls.push('is-archived');
-    if (base.readonly) cls.push('is-readonly');
-    if (n.id === cv.selected) cls.push('selected');
-    return `<button class="${cls.join(' ')}" type="button" data-node-id="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px" aria-pressed="${n.id === cv.selected}">
-      <span class="cn-title">${esc(n.title)}</span>
-    </button>`;
-  }).join('');
-  const world = $('#canvas-world');
-  if (world) {
-    world.style.width = pos.width + 'px';
-    world.style.height = pos.height + 'px';
-  }
-  const svg = $('#canvas-edges');
-  if (svg) {
-    svg.setAttribute('width', pos.width);
-    svg.setAttribute('height', pos.height);
-    svg.setAttribute('viewBox', '0 0 ' + pos.width + ' ' + pos.height);
-  }
-  drawCanvasEdges(base);
+function renderCanvas(base, node) {
+  const center = node || nodeOf(base, state.nodeId) || nodeOf(base, defaultNodeId(base));
+  state.canvas.centerNodeId = center ? center.id : null;
+  const card = centerCard(base, center);
+  return renderBoard(card);
 }
 
-function drawCanvasEdges(base) {
-  const svg = $('#canvas-edges');
-  if (!svg) return;
-  const cv = state.canvas;
-  const pos = cv.positions && cv.positions.pos;
-  if (!pos) return;
-  const sel = cv.selected;
-  const nodesById = new Map(base.nodes.map(n => [n.id, n]));
-  const parts = [];
-  const notes = [];
-  for (const n of base.nodes) {
-    if (!n.parent || !nodesById.has(n.parent)) continue;
-    const a = pos[n.parent];
-    const b = pos[n.id];
-    if (!a || !b) continue;
-    const active = sel === n.id || sel === n.parent;
-    parts.push(`<path class="edge edge-parent${active ? ' is-active' : ''}" d="${edgePath(a, b)}"/>`);
-  }
-  for (const l of (base.links || [])) {
-    const a = pos[l.from];
-    const b = pos[l.to];
-    if (!a || !b) continue;
-    const active = sel === l.from || sel === l.to;
-    parts.push(`<path class="edge edge-relation${active ? '' : ' is-dim'}" d="${relPath(a, b)}"/>`);
-    if (active) {
-      const other = nodesById.get(sel === l.from ? l.to : l.from);
-      if (other) notes.push({ other, note: l.note || '' });
-    }
-  }
-  svg.innerHTML = parts.join('');
-  const rel = $('#canvas-rel');
-  if (rel) {
-    if (notes.length) {
-      rel.hidden = false;
-      rel.innerHTML = `<span class="cr-label">${icon('link')}关联注释</span><span class="cr-body">${notes.map(r => `<span class="cr-item"><b>${esc(r.other.title)}</b>${r.note ? ' — ' + esc(r.note) : ''}</span>`).join('')}</span>`;
-    } else {
-      rel.hidden = true;
-      rel.innerHTML = '';
-    }
-  }
+function renderCardCanvas(base) {
+  return renderBoard(categoryCard(base));
 }
 
-function renderInspector(base) {
-  const host = $('#canvas-inspector');
+function renderInspector(card) {
+  const rootEl = canvasRootEl(card);
+  const host = (rootEl && rootEl.querySelector('#canvas-inspector')) || $('#canvas-inspector');
   if (!host) return;
-  const node = nodeOf(base, state.canvas.selected);
+  const cs = cardState(card);
+  const node = cs.byId.get(state.canvas.selected);
   if (!node) {
     host.innerHTML = `<div class="ci-empty"><span class="empty-icon">${icon('network')}</span><h3>选择一个节点</h3><p>点击画布中的节点，查看摘要、分类与关联注释。</p></div>`;
     return;
   }
+  if (card.view === 'state') {
+    renderStateInspector(host, card, node, cs);
+    return;
+  }
+  const base = baseById(card.baseId);
   const chain = pathOf(base, node);
-  const tree = canvasTree(base);
-  const isRoot = tree.roots.some(r => r.id === node.id);
+  const gt = cs.roots.some(r => r.id === node.id);
+  const isGroup = gt || (cs.byParent.get(node.id) || []).length > 0;
   const kw = (node.keywords || []).slice(0, 6);
   const parts = splitTrigger(node.body || '');
-  const rels = (base.links || [])
+  const rels = (card.edges || [])
     .filter(l => l.from === node.id || l.to === node.id)
     .map(l => {
-      const o = nodeOf(base, l.from === node.id ? l.to : l.from);
+      const o = cs.byId.get(l.from === node.id ? l.to : l.from);
       return o ? `<b>${esc(o.title)}</b>${l.note ? ' — ' + esc(l.note) : ''}` : '';
     })
     .filter(Boolean);
-  const canEdit = !base.readonly;
+  const canEdit = !card.readonly;
+  const desc = (cs.byParent.get(node.id) || []).length;
   host.innerHTML = `
     <div class="ci-kicker">
-      <span>${esc(base.name)}</span><span class="k-sep"></span><span>${isRoot ? '子分类' : '条目'}</span>
+      <span>${esc(card.name)}</span><span class="k-sep"></span><span>${isGroup ? '子分类' : '条目'}</span>
       <span class="ci-id">${esc(node.id)}</span>
       ${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}
     </div>
@@ -3412,7 +3839,7 @@ function renderInspector(base) {
     <div class="ci-meta">
       <div class="ci-row"><span>更新时间</span><span>${esc(fmtAt(node.at))}</span></div>
       <div class="ci-row"><span>分类</span><span>${esc(chain.map(n => n.title).join(' › '))}</span></div>
-      ${isRoot ? `<div class="ci-row"><span>下属条目</span><span>${(tree.byParent.get(node.id) || []).length} 个</span></div>` : ''}
+      ${desc ? `<div class="ci-row"><span>下属条目</span><span>${desc} 个</span></div>` : ''}
       ${kw.length ? `<div class="ci-row"><span>关键词</span><span class="ci-kw">${kw.map(k => '<span class="k-tag">' + esc(k) + '</span>').join('')}</span></div>` : ''}
       ${rels.length ? `<div class="ci-row ci-row-rel"><span>关联</span><span class="ci-rels">${rels.join('<br>')}</span></div>` : ''}
     </div>
@@ -3424,54 +3851,114 @@ function renderInspector(base) {
   `;
 }
 
+function renderStateInspector(host, card, node, cs) {
+  const base = card.base || baseById(card.baseId);
+  const center = cs.byId.get(card.centerId) || node;
+  const srcNode = node.sourceId ? nodeOf(base, node.sourceId) : null;
+  const role = node.role || (node.center ? '当前知识' : node.type === 'keyword' ? '关键词' : node.type === 'point' || node.type === 'trigger' ? '正文要点' : '节点');
+  const isNode = node.type === 'node' && srcNode;
+  const chain = isNode ? pathOf(base, srcNode) : [];
+  const rels = (card.edges || []).filter(e => e.kind === 'rel' && (e.from === node.id || e.to === node.id)).map(e => {
+    const o = cs.byId.get(e.from === node.id ? e.to : e.from);
+    return o ? `<b>${esc(o.title)}</b>${e.note ? ' — ' + esc(e.note) : ''}` : '';
+  }).filter(Boolean);
+  const kids = cs.nodes.filter(n => n.parent === node.id && n.type === 'node');
+  const canEdit = !card.readonly;
+  const actions = isNode
+    ? `<div class="ci-actions">
+        <button class="btn-outline btn-small" type="button" data-action="canvas-open" data-node-id="${esc(srcNode.id)}">${icon('book-open')}打开正文</button>
+        ${srcNode.id !== card.centerId ? `<button class="btn-ghost btn-small" type="button" data-action="canvas-recenter" data-node-id="${esc(srcNode.id)}">${icon('network')}设为当前知识</button>` : ''}
+        ${canEdit ? `<button class="btn-ghost btn-small" type="button" data-action="canvas-edit" data-node-id="${esc(srcNode.id)}">${icon('pencil')}编辑</button>` : ''}
+        <button class="btn-ghost btn-small" type="button" data-action="canvas-send" data-node-id="${esc(srcNode.id)}">${icon('send')}送进对话</button>
+      </div>`
+    : `<div class="ci-actions">
+        <button class="btn-outline btn-small" type="button" data-action="canvas-recenter" data-node-id="${esc(center.sourceId || center.id)}">${icon('network')}回到当前知识</button>
+      </div>`;
+  let meta = '';
+  if (isNode) {
+    const kw = (srcNode.keywords || []).slice(0, 6);
+    meta = `
+      <div class="ci-row"><span>更新时间</span><span>${esc(fmtAt(srcNode.at))}</span></div>
+      ${chain.length ? `<div class="ci-row"><span>分类</span><span>${esc(chain.map(n => n.title).join(' › '))}</span></div>` : ''}
+      ${kids.length ? `<div class="ci-row"><span>下属条目</span><span>${kids.length} 个</span></div>` : ''}
+      ${kw.length ? `<div class="ci-row"><span>关键词</span><span class="ci-kw">${kw.map(k => '<span class="k-tag">' + esc(k) + '</span>').join('')}</span></div>` : ''}
+      ${rels.length ? `<div class="ci-row ci-row-rel"><span>关联</span><span class="ci-rels">${rels.join('<br>')}</span></div>` : ''}`;
+  } else {
+    meta = `<div class="ci-row"><span>所属</span><span>${esc(center.title)}</span></div>`;
+  }
+  host.innerHTML = `
+    <div class="ci-kicker">
+      <span>${esc(card.name)}</span><span class="k-sep"></span><span>${esc(role)}</span>
+      <span class="ci-id">${esc(node.id)}</span>
+    </div>
+    <h3 class="ci-title">${esc(node.title)}</h3>
+    ${isNode ? `<p class="ci-excerpt">${esc(mdSnippet(splitTrigger(srcNode.body || '').body, 150))}</p>` : ''}
+    ${actions}
+    <div class="ci-meta">${meta}</div>
+    ${!canEdit ? `<div class="ci-readonly">${icon('lock')}<span>只读投影：来自灵枢的示例记忆，不能在此修改、废弃或注入。</span></div>` : ''}
+  `;
+}
+
 function selectCanvasNode(base, nodeId, opts) {
   const o = opts || {};
   const cv = state.canvas;
-  const node = nodeOf(base, nodeId);
+  const isState = cv.view === 'state';
+  const card = isState ? centerCard(base, nodeOf(base, cv.centerNodeId || state.nodeId)) : categoryCard(base);
+  const node = cardState(card).byId.get(nodeId);
   if (!node) return;
   cv.selected = nodeId;
-  state.nodeId = nodeId;
-  $$('#canvas-nodes .canvas-node').forEach(el => {
+  $$('.canvas-nodes .canvas-node').forEach(el => {
     const on = el.dataset.nodeId === nodeId;
     el.classList.toggle('selected', on);
     el.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
-  renderInspector(base);
-  drawCanvasEdges(base);
+  renderInspector(card);
+  drawCanvasEdges(card);
   const loc = $('#canvas-locate');
-  if (loc) loc.value = nodeId;
+  if (loc && loc.value !== nodeId) loc.value = nodeId;
   if (o.pan) panToNode(base, nodeId);
-  if (!o.silent) replaceHash(hashFor({ page: 'detail', baseId: base.id, nodeId: nodeId, mode: 'canvas' }));
+  // 点击画布节点只选中节点、刷新检查器，不改路由（阅读/画布/当前节点保持原样，不跳主页）。
 }
 
 function changeCanvasLayout(base, layout) {
   const cv = state.canvas;
   cv.layout = LAYOUTS[layout] ? layout : 'compact';
   cv.zoom = 1;
-  cv.positions = layoutFor(base, cv.layout);
+  const card = cv.view === 'state' ? centerCard(base, nodeOf(base, cv.centerNodeId || state.nodeId)) : categoryCard(base);
+  cv.positions = layoutForCard(card, cv.layout);
   cv.needsCenter = true;
-  buildCanvasNodes(base);
-  renderInspector(base);
+  buildLayers(card);
+  renderInspector(card);
   centerCanvasView(base, { fit: false });
 }
 
 function arrangeCanvas(base) {
   const cv = state.canvas;
   const keep = cv.selected;
-  cv.positions = layoutFor(base, cv.layout);
+  const card = cv.view === 'state' ? centerCard(base, nodeOf(base, cv.centerNodeId || state.nodeId)) : categoryCard(base);
+  cv.positions = layoutForCard(card, cv.layout);
   cv.zoom = 1;
   cv.needsCenter = true;
-  buildCanvasNodes(base);
-  if (keep && nodeOf(base, keep)) selectCanvasNode(base, keep, { silent: true });
-  renderInspector(base);
+  buildLayers(card);
+  if (keep && cardHasNode(keep)) selectCanvasNode(base, keep, { silent: true });
+  renderInspector(card);
   centerCanvasView(base, { fit: false });
   showToast('已重新整理节点位置');
 }
 
 function bindCanvasBoard(base) {
-  const board = $('#canvas-board');
+  const cv0 = state.canvas;
+  const scopeFor = () => (cv0.view === 'state' ? ($('#detail-canvas') || document) : ($('#cat-canvas') || document));
+  const board = (scopeFor().querySelector && scopeFor().querySelector('.canvas-board')) || $('#canvas-board');
   if (!board) return;
-  const cv = state.canvas;
+  const cv = cv0;
+  // 闭包里的 base 可能是已被 renderBoard/重渲染摘下来的旧对象（后续事件读到 null 会跳 #home）；
+  // 所有节点操作都取实时 state.baseId 对应的 base。
+  const liveBase = () => ((base && typeof base === 'object' && base.id && baseById(base.id) === base) ? base : currentBase());
+  const getCard = (b) => {
+    const lb = b || liveBase();
+    return cv.view === 'state' ? centerCard(lb, nodeOf(lb, cv.centerNodeId || state.nodeId)) : categoryCard(lb);
+  };
   let drag = null;
   let pan = null;
   board.onpointerdown = ev => {
@@ -3479,8 +3966,8 @@ function bindCanvasBoard(base) {
     const nodeEl = ev.target.closest('.canvas-node');
     if (nodeEl) {
       const id = nodeEl.dataset.nodeId;
-      selectCanvasNode(base, id, {});
-      const origin = cv.positions.pos[id];
+      selectCanvasNode(liveBase(), id, {});
+      const origin = cv.positions && cv.positions.pos ? cv.positions.pos[id] : null;
       if (!origin) return;
       drag = { id: id, startX: ev.clientX, startY: ev.clientY, ox: origin.x, oy: origin.y, moved: false, el: nodeEl };
       board.classList.add('is-dragging-node');
@@ -3504,7 +3991,7 @@ function bindCanvasBoard(base) {
       p.y = Math.max(0, Math.round(drag.oy + dy));
       drag.el.style.left = p.x + 'px';
       drag.el.style.top = p.y + 'px';
-      drawCanvasEdges(base);
+      drawCanvasEdges(getCard(liveBase()));
     } else if (pan) {
       const dx = ev.clientX - pan.startX;
       const dy = ev.clientY - pan.startY;
@@ -3538,22 +4025,70 @@ function bindCanvasBoard(base) {
     const nodeEl = ev.target.closest('.canvas-node');
     if (!nodeEl) return;
     ev.preventDefault();
-    const node = nodeOf(base, nodeEl.dataset.nodeId);
+    const base = liveBase();
+    const card = getCard();
+    if (!base || !card) return;
+    const node = cardState(card).byId.get(nodeEl.dataset.nodeId);
     if (!node) return;
+    const src = node.sourceId && nodeOf(base, node.sourceId);
     const items = [];
-    items.push({ label: '打开正文', icon: 'book-open', onSelect: () => openNodeInPlace(base.id, node.id, { mode: 'read' }) });
-    if (!base.readonly) items.push({ label: '编辑', icon: 'pencil', onSelect: () => openNodeInPlace(base.id, node.id, { mode: 'read', edit: true }) });
-    items.push({ label: '送进对话', icon: 'send', onSelect: () => openSendDialog(base, node) });
-    if (!base.readonly) {
-      items.push({ sep: true });
-      if (node.archived) items.push({ label: '恢复节点', icon: 'rotate', onSelect: () => restoreNode(node.id) });
-      else items.push({ label: '废弃节点', icon: 'archive', danger: true, onSelect: () => openArchiveDialog(base, node) });
+    if (card.view === 'state') {
+      if (src) {
+        items.push({ label: '打开正文', icon: 'book-open', onSelect: () => openNodeInPlace(base.id, src.id, { mode: 'read' }) });
+        if (src.id !== card.centerId) items.push({ label: '设为当前知识', icon: 'network', onSelect: () => openNodeInPlace(base.id, src.id, { mode: 'canvas' }) });
+        if (!base.readonly) items.push({ label: '编辑', icon: 'pencil', onSelect: () => openNodeInPlace(base.id, src.id, { mode: 'read', edit: true }) });
+        items.push({ label: '送进对话', icon: 'send', onSelect: () => openSendDialog(base, src) });
+      } else {
+        items.push({ label: '回到当前知识', icon: 'network', onSelect: () => openNodeInPlace(base.id, card.centerId, { mode: 'canvas' }) });
+      }
+    } else {
+      items.push({ label: '打开正文', icon: 'book-open', onSelect: () => openNodeInPlace(base.id, node.id, { mode: 'read' }) });
+      if (!base.readonly) items.push({ label: '编辑', icon: 'pencil', onSelect: () => openNodeInPlace(base.id, node.id, { mode: 'read', edit: true }) });
+      items.push({ label: '送进对话', icon: 'send', onSelect: () => openSendDialog(base, node) });
+      if (!base.readonly) {
+        items.push({ sep: true });
+        if (node.archived) items.push({ label: '恢复节点', icon: 'rotate', onSelect: () => restoreNode(node.id) });
+        else items.push({ label: '废弃节点', icon: 'archive', danger: true, onSelect: () => openArchiveDialog(base, node) });
+      }
     }
     openPopMenu(nodeEl, items);
   };
 }
 
-;
+
+function handleCanvasEvent(ev, rootEl) {
+  const base = currentBase();
+  if (!base) return;
+  const scope = rootEl || (ev.target && ev.target.closest ? ev.target.closest('#cat-canvas, #detail-canvas') : null) || ev.currentTarget;
+  if (ev.type === 'change') {
+    const t = ev.target;
+    if (!t) return;
+    if (t.id === 'canvas-layout') changeCanvasLayout(base, t.value);
+    else if (t.id === 'canvas-locate') selectCanvasNode(base, t.value, { pan: true });
+    return;
+  }
+  const tool = ev.target.closest('[data-canvas]');
+  if (tool) {
+    const act = tool.dataset.canvas;
+    if (act === 'zoom-in') setCanvasZoom(base, state.canvas.zoom * 1.15);
+    else if (act === 'zoom-out') setCanvasZoom(base, state.canvas.zoom / 1.15);
+    else if (act === 'zoom-reset') setCanvasZoom(base, 1);
+    else if (act === 'fit') centerCanvasView(base, { fit: true });
+    else if (act === 'arrange') arrangeCanvas(base);
+    return;
+  }
+  const btn = ev.target.closest('[data-action]');
+  if (!btn) return;
+  const node = nodeOf(base, btn.dataset.nodeId || state.canvas.selected);
+  if (!node) return;
+  const act = btn.dataset.action;
+  if (act === 'canvas-open') openNodeInPlace(base.id, node.id, { mode: 'read' });
+  else if (act === 'canvas-edit') openNodeInPlace(base.id, node.id, { mode: 'read', edit: true });
+  else if (act === 'canvas-send') openSendDialog(base, node);
+  else if (act === 'canvas-archive') openArchiveDialog(base, node);
+  else if (act === 'canvas-restore') restoreNode(node.id);
+  else if (act === 'canvas-recenter') openNodeInPlace(base.id, node.id, { mode: 'canvas' });
+}
 /* ============================================================
  * 设置页 + 事件绑定 + 启动
  * ============================================================ */
@@ -3741,15 +4276,18 @@ function bindStaticEvents() {
   catRoot.addEventListener('click', ev => {
     const t = ev.target;
     if (t.closest('[data-cat-back]')) { openHome(); return; }
+    const modeBtn = t.closest('[data-cat-mode]');
+    if (modeBtn) { setCategoryMode(modeBtn.dataset.catMode); return; }
     if (t.closest('[data-clear-search]') || t.closest('#cat-search-clear')) { clearCategorySearch(); return; }
-    const filterBtn = t.closest('[data-filter]');
-    if (filterBtn) {
-      state.catFilter = filterBtn.dataset.filter || 'all';
-      updateCategoryResults();
-      return;
-    }
-    const nodeBtn = t.closest('.entry-card[data-node-id], .cat-entry-link[data-node-id]');
+    if (t.closest('[data-sub-back]')) { openCategory(state.baseId); return; }
+    if (t.closest('#cat-canvas')) { handleCanvasEvent(ev, catRoot.querySelector('#cat-canvas')); return; }
+    const subBtn = t.closest('.sub-card[data-sub-id]');
+    if (subBtn && state.baseId) { openCategory(state.baseId, subBtn.dataset.subId); return; }
+    const nodeBtn = t.closest('.know-card[data-node-id]');
     if (nodeBtn && state.baseId) { openNode(state.baseId, nodeBtn.dataset.nodeId); }
+  });
+  catRoot.addEventListener('change', ev => {
+    if (ev.target && (ev.target.id === 'canvas-layout' || ev.target.id === 'canvas-locate')) handleCanvasEvent(ev);
   });
   catRoot.addEventListener('input', ev => {
     if (ev.target && ev.target.id === 'cat-search-input') {
@@ -3828,37 +4366,11 @@ function bindStaticEvents() {
     else if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); saveEdit(); }
   });
 
-  // 画布工具条 / 检查器
+  // 画布工具条 / 检查器：详情画布与类目页整库画布共用
   const canvasRoot = $('#detail-canvas');
-  canvasRoot.addEventListener('click', ev => {
-    const base = currentBase();
-    if (!base) return;
-    const tool = ev.target.closest('[data-canvas]');
-    if (tool) {
-      const act = tool.dataset.canvas;
-      if (act === 'zoom-in') setCanvasZoom(base, state.canvas.zoom * 1.15);
-      else if (act === 'zoom-out') setCanvasZoom(base, state.canvas.zoom / 1.15);
-      else if (act === 'zoom-reset') setCanvasZoom(base, 1);
-      else if (act === 'fit') centerCanvasView(base, { fit: true });
-      else if (act === 'arrange') arrangeCanvas(base);
-      return;
-    }
-    const btn = ev.target.closest('[data-action]');
-    if (!btn) return;
-    const node = nodeOf(base, btn.dataset.nodeId || state.canvas.selected);
-    if (!node) return;
-    const act = btn.dataset.action;
-    if (act === 'canvas-open') openNodeInPlace(base.id, node.id, { mode: 'read' });
-    else if (act === 'canvas-edit') openNodeInPlace(base.id, node.id, { mode: 'read', edit: true });
-    else if (act === 'canvas-send') openSendDialog(base, node);
-    else if (act === 'canvas-archive') openArchiveDialog(base, node);
-    else if (act === 'canvas-restore') restoreNode(node.id);
-  });
+  canvasRoot.addEventListener('click', ev => handleCanvasEvent(ev));
   canvasRoot.addEventListener('change', ev => {
-    const base = currentBase();
-    if (!base || !ev.target) return;
-    if (ev.target.id === 'canvas-layout') changeCanvasLayout(base, ev.target.value);
-    else if (ev.target.id === 'canvas-locate') selectCanvasNode(base, ev.target.value, { pan: true });
+    if (ev.target && (ev.target.id === 'canvas-layout' || ev.target.id === 'canvas-locate')) handleCanvasEvent(ev);
   });
 
   // 设置页

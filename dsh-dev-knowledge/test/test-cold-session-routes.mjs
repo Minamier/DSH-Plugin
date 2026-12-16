@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createHandler } from './lib/routes.js'
-import { newBase, pathFor, saveBase } from './lib/store.js'
-import { readLayout } from './lib/state.js'
+import { createHandler } from '../lib/routes.js'
+import { newBase, pathFor, saveBase } from '../lib/store.js'
+import { readLayout } from '../lib/state.js'
 
 const cwd = await mkdtemp(join(tmpdir(), 'kb-cold-routes-'))
 // 隔离灵枢投影：本机 ~/.dsh/.dsh-memory 里有数据时，readPanelState 会额外挂上只读虚拟库 ls-lingshu，
@@ -57,7 +57,7 @@ try {
     assert.deepEqual(events.slice(before), [['open','cold','read'],['close']], 'read handle is always closed')
     assert.deepEqual(await readLayout(cwd), layout, 'failed resolution cannot write a layout')
   }
-  const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
+  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
   const start = source.indexOf('const post = React.useCallback(') + 'const post = React.useCallback('.length
   const end = source.indexOf(', [sessionId]);', start)
   assert.ok(start > 0 && end > start)

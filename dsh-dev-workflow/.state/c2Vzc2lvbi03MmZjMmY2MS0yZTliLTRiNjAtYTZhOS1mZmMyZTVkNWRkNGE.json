@@ -1,0 +1,189 @@
+{
+  "version": 1,
+  "rootId": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+  "flow": {
+    "goal": "在 H:\\DSH\\github\\dsh-dev-workflow 插件中新增「子智能体列表隐藏」功能：会话面板的“子智能体”区块中，已结束（非 running）的子智能体行可被隐藏/显示（隐藏后从列表消失或折叠，纯前端视图过滤），带持久化（重启后保持），并有对应单测与文档。",
+    "description": "目标：在 dsh-dev-workflow 插件中增加「子智能体列表隐藏」功能——给会话面板「子智能体」区块里已结束的子智能体提供隐藏操作，用客户端插件挂到 conversation.session.panel.activity.item.actions（key='subagents'，当前已被内置占用，需确认注册方式与是否 shadow）或 conversation.session.panel.section.actions(key='subagents')；隐藏集合存持久化（非 C 盘），只影响前端展示、不改会话日志与 subagentCatalog。真实环境为仓库 H:\\DSH\\github\\dsh-dev-workflow（DSH Desktop 2.0.28-next，DSH 0.3.0-rc.2）。已有测试 test/*.test.mjs（106 用例）必须全绿；README/DESIGNER 同步更新。插件当前 host-only，需确认是否加 client 入口（package.json exports/dsh.client 等，参考 C:\\Users\\guorongwan\\AppData\\Local\\Programs\\DSH NEXT\\resources\\app.asar\\node_modules\\@deepseek-ai 下 client 插件样例）。UI 改动需真实截图证据。",
+    "ui": true,
+    "requiresScreenshots": true,
+    "items": [
+      {
+        "id": "host-persist",
+        "title": "隐藏集合的宿主侧持久化与配置",
+        "module": "host-persist",
+        "description": "在 host 插件中新增隐藏子智能体 id 集合的持久化存储（新 lib/subagent-hide-store.js，复用 lib/state.js 的原子写/加载模式但数据目录可配置且不写 C 盘，默认落在插件目录 .state 或配置指定目录），在 lib/workflow.js 与 index.js 暴露读写/查询 API（工具或 host service），并通过 cordis.patch.yml 增加相应配置项并保持现有 tokenGuard 配置不变。明确并记录设计决策与限制（如 host-only bundle 下与客户端读取通道的选择）。不修改 lib/tools.js、lib/guards.js、lib/evaluate.js、lib/metrics.js、lib/review.js、lib/shell.js、lib/util.js、lib/token-guard.js。",
+        "writeScopes": [
+          "dsh-dev-workflow/lib/subagent-hide-store.js",
+          "dsh-dev-workflow/lib/workflow.js",
+          "dsh-dev-workflow/index.js",
+          "dsh-dev-workflow/cordis.patch.yml"
+        ],
+        "dependsOn": [],
+        "status": "completed",
+        "tests": [
+          {
+            "command": "node --test test/*.test.mjs (副本运行)",
+            "result": "pass",
+            "summary": "106 tests, 106 pass, 0 fail"
+          },
+          {
+            "command": "最小自测脚本（H:\\_tmp，跑完删除）",
+            "result": "pass",
+            "summary": "存取/重启保持/坏 JSON 恢复/非法 id 拒绝/C 盘拒绝/配置解析/RPC 五端点全部通过 SELFTEST_OK"
+          }
+        ],
+        "notes": "lib/subagent-hide-store.js（原子写、C 盘拒绝、坏 JSON 恢复）、lib/subagent-hide-rpc.js（connection.rpc channel /dsh-dev-workflow）、workflow.js getSubagentHideStore、index.js 挂载、cordis.patch.yml subagentHide 配置。",
+        "teamTaskId": "task-1",
+        "estimatedMinutes": 45,
+        "complexity": 3,
+        "originalIds": [
+          "host-persist"
+        ],
+        "recommendation": "keep",
+        "reason": "原模块估算工时 45 <= splitMinutes=90 且复杂度 3 < complexitySplitAt=5，无需拆分；与 client-ui 合并会超出 mergeMinutes=60，且它被 client-ui/tests 依赖，单独成包能让依赖方各自对接已定义的存储接口读数稳定，故 keep。"
+      },
+      {
+        "id": "client-ui",
+        "title": "子智能体行隐藏的前端 UI 与客户端入口",
+        "module": "client-ui",
+        "description": "阅读 DSH client 插件规范与 slot API，确认 conversation.session.panel.activity.item.actions（key='subagents'，当前被内置占用，需确认注册/ shadow 方式）或 conversation.session.panel.section.actions(key='subagents') 的挂载点，并在 package.json 中配置 client 入口（exports / dsh.client / files 等），必要时同步 bundle 配置。实现隐藏/显示已结束子智能体的操作按钮（running 状态不允许隐藏）、隐藏集合的持久化读取与写回（不写 C 盘，数据位置由 host 侧决定）、纯前端视图过滤（不改会话日志、不改 subagentCatalog）。把过滤逻辑与状态恢复抽成 dsh-dev-workflow/lib/subagent-hide.js 中的可测试纯函数。须在浏览器真机上点一遍并截图留存。依托 host-persist 提供的存储/服务接口。",
+        "writeScopes": [
+          "dsh-dev-workflow/client.js",
+          "dsh-dev-workflow/lib/subagent-hide.js",
+          "dsh-dev-workflow/package.json"
+        ],
+        "dependsOn": [
+          "host-persist"
+        ],
+        "status": "pending",
+        "tests": [],
+        "notes": "",
+        "teamTaskId": "task-2",
+        "estimatedMinutes": 90,
+        "complexity": 4,
+        "originalIds": [
+          "client-ui"
+        ],
+        "recommendation": "keep",
+        "reason": "随原始计划作 task 保留（一个原模块一个 work package，拆包不会增加并行度）。估算 90 <= splitMinutes=90 且复杂度 4 < complexitySplitAt=5，不触发强制拆分；与 host-persist 合计 135 分钟 > mergeMinutes=60，不满足合并条件，故 keep。原依赖 host-persist 已重新映射为最终包 id host-persist。"
+      },
+      {
+        "id": "tests-and-docs",
+        "title": "测试与文档同步（tests + docs）",
+        "module": "tests, docs",
+        "description": "先为隐藏过滤纯函数、持久化读写、状态恢复、重启恢复写 node:test 用例，并补坏样本（隐藏运行中子智能体被拒绝/忽略、非法输入、坏 JSON 恢复、空/越权 id），更新 test/plugin.test.mjs 的注册断言与 test/helpers.mjs 的辅助函数，保持现有 106 个用例全绿；再同步更新 README.md（功能说明与配置表）、DESIGNER.md（代码结构、开发工具、测试命令与通过标准、已知限制）、docs/DETAIL.md（功能细节），写明「纯前端隐藏，不改会话日志与 subagentCatalog、不删除日志」。该包内先测后文；若测试与最终实现接口不符，应立即回报 lead，不得静默改实现侧文件。",
+        "writeScopes": [
+          "dsh-dev-workflow/test/subagent-hide.test.mjs",
+          "dsh-dev-workflow/test/plugin.test.mjs",
+          "dsh-dev-workflow/test/helpers.mjs",
+          "dsh-dev-workflow/README.md",
+          "dsh-dev-workflow/DESIGNER.md",
+          "dsh-dev-workflow/docs/DETAIL.md"
+        ],
+        "dependsOn": [
+          "client-ui",
+          "host-persist"
+        ],
+        "status": "pending",
+        "tests": [],
+        "notes": "",
+        "teamTaskId": "task-3",
+        "estimatedMinutes": 45,
+        "complexity": 2,
+        "originalIds": [
+          "tests",
+          "docs"
+        ],
+        "recommendation": "merge",
+        "reason": "tests（2 分/30 分钟）与 docs（1 分/15 分钟）均为低成本机械工作，复杂度都不超过 complexityMergeAt=3，工时合计 45 <= mergeMinutes=60，且 writeScopes 完全互不重叠（test/ 与 md 文件），合并为一个团队任务可减少一次派单与交接；合并后的 45 分钟 <= maxPackageMinutes=90。原依赖已重映射：tests 依赖 client-ui 与 host-persist，docs 依赖 tests（包内先后完成），故合并包 dependsOn 取并集 [client-ui, host-persist]，不保留对包内成员的依赖。"
+      }
+    ],
+    "screenshots": [],
+    "summary": "",
+    "status": "active",
+    "revision": 2,
+    "round": 0,
+    "review": null,
+    "reviewForRevision": null,
+    "nudgedRevision": null,
+    "evidenceNudged": false,
+    "createdAt": "2026-12-16T08:43:43.205Z",
+    "updatedAt": "2026-12-16T08:48:38.603Z",
+    "evaluation": {
+      "projectComplexity": 3,
+      "thresholdReason": "项目整体复杂度评为 3：这是一个单一插件仓库（dsh-dev-workflow，约 10 个 lib 文件 + 6 个测试文件 + 3 个文档），改动面小但依赖未文档化的 DSH 客户端 slot API，需要宿主/客户端两侧配合并产出浏览器截图证据，属于中等难度而非大规模工程。阈值按该体量设定：单个模块 90 分钟以上就要拆（splitMinutes=90），因为在本项目里一个子agent 在一轮内能够稳定完成并自测的代码量大致就是 1-2 个文件、百来行加验证；合并只在互不冲突且总工时不超过 60 分钟（mergeMinutes=60）时进行（等于一个纯测试+纯文档或两个小模块的量），避免把需要等依赖的包硬合；单包工时上限 90 分钟（maxPackageMinutes=90），因为评估粒度本身无法在交付上保证精确到 20 分钟，超过 90 分钟的工作量在没有更细写入面切分的情况下继续拆分只会制造重叠写范围；复杂度 >=5 强制拆（complexitySplitAt=5），<=3 才允许合并（complexityMergeAt=3），因为本项目典型模块的复杂度在 1-4 之间，把 4 分模块合并会让一个 owner 同时承担两个高不确定项。maxItems=50 对 4 个原模块远未构成约束。",
+      "thresholds": {
+        "splitMinutes": 90,
+        "mergeMinutes": 60,
+        "maxPackageMinutes": 90,
+        "complexitySplitAt": 5,
+        "complexityMergeAt": 3
+      },
+      "modules": [
+        {
+          "id": "client-ui",
+          "complexity": 4,
+          "estimatedMinutes": 90,
+          "recommendation": "keep",
+          "reason": "该模块体量与本项目插件规模相称：需要先确认 host-only 插件加 client 入口的可行性（package.json exports / dsh.client / bundle 形制）并阅读 conversation.session.panel activity/section slot 的 API 与是否 shadow 内置 subagents 入口，再实现隐藏/显示按钮与 running 态禁隐、纯函数过滤与状态订阅、以及浏览器真实截图证据，是四个模块中验证路径最长的一个（45+ 偏短，90 分钟合理）。四个原模块 writeScopes 两两不重叠（client.js/lib/subagent-hide.js/package.json、lib/subagent-hide-store.js/lib/workflow.js/index.js/cordis.patch.yml、test/、文档），因此再把它与其他模块合并并不会减少并行冲突面，反而把最长的一条压给同一个 owner，所以保持独立不并入 merge 包；复杂度 4 < complexitySplitAt=5 且 90 <= splitMinutes=90，不触发强制拆分。"
+        },
+        {
+          "id": "host-persist",
+          "complexity": 3,
+          "estimatedMinutes": 45,
+          "recommendation": "keep",
+          "reason": "写 lib/subagent-hide-store.js 并接入 lib/workflow.js 与 index.js 的一个 host 服务/工具入口，操作面集中在 3 个非客户端文件 + 一段 bundle patch（cordis.patch.yml），逻辑比现有 lib/state.js 更简单（建议复用其队列/原子写模式并避开 C 盘），45 分钟合理。若与 client-ui 合并会达到 135 分钟 > mergeMinutes=60，且原模块本身超合并阈值，因此单独保留一个包；复杂度 3 < 5、45 <= 90，不触发拆分。host-persist 无原依赖，client-ui 依赖它，所以最终包依赖保留为 client-ui -> host-persist。"
+        },
+        {
+          "id": "tests",
+          "complexity": 2,
+          "estimatedMinutes": 30,
+          "recommendation": "merge",
+          "reason": "该工程 test/*.test.mjs 已有 106 个 node:test 用例作为范例，本模块新增 subagent-hide.test.mjs 并更新 plugin.test.mjs 与 helpers.mjs 的注册断言，含坏样本（非法输入、坏 JSON 恢复、运行中拒绝隐藏、重启恢复），属于体量小、模式高度重复的机械工作：复杂度 2 适中，30 分钟偏保守。它与 docs 的 writeScopes 完全不相交（文档在 README.md/DESIGNER.md/docs/DETAIL.md），且两者都很小，合并后合计 30+15=45 分钟 <= mergeMinutes=60，由同一 owner 一次完成能省一个团队任务和一次上下文切换，因此合并为一个双原模块包；tests 原依赖 client-ui 与 host-persist，docs 原依赖 tests，合并包 dependsOn 取并集 {client-ui, host-persist}。tests 与 docs 复杂度均未超过 complexityMergeAt=3，满足合并条件。"
+        },
+        {
+          "id": "docs",
+          "complexity": 1,
+          "estimatedMinutes": 15,
+          "recommendation": "merge",
+          "reason": "只更新 README.md、DESIGNER.md、docs/DETAIL.md 的功能说明、配置表、代码结构、测试数量与通过标准以及「纯前端隐藏不改日志」的已知限制，是纯文本小节增改，无运行代码、无构建/测试依赖，复杂度 1、15 分钟。与 tests 的 writeScopes 无任何交集、合计工时 45 <= mergeMinutes=60，因此与 tests 合并为一个包，而不是各自开一个只做文档的小任务。docs 原依赖 tests，合并后该原依赖变为包内先后步骤，不再需要外部依赖。"
+        }
+      ]
+    },
+    "metrics": {
+      "predicted": {
+        "kind": "predicted",
+        "idleRatio": 0.6666666666666666,
+        "agentCount": 3,
+        "packageCount": 3,
+        "makespanMinutes": 180,
+        "busyMinutes": 180,
+        "totalWindowMinutes": 540,
+        "complete": true
+      },
+      "actual": null,
+      "actualFrozen": false,
+      "updatedAt": 1797410640282
+    },
+    "subagentRuns": [
+      {
+        "runId": "ccf46767-4ad5-48be-bcf2-a01b23840946",
+        "agentId": "7ac32eb1-99d6-4cc4-8652-b84c002096f0",
+        "parentSessionId": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+        "startedAt": 1797410650159,
+        "endedAt": 1797410915516,
+        "complete": true,
+        "stopReason": "completed"
+      },
+      {
+        "runId": "f967e5f5-29d3-47cc-b859-907bbc77abc6",
+        "agentId": "e1eafa46-eb7f-4b0d-b183-c0b5c8bc7bcf",
+        "parentSessionId": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+        "startedAt": 1797410650168,
+        "endedAt": null,
+        "complete": false,
+        "stopReason": null
+      }
+    ]
+  }
+}

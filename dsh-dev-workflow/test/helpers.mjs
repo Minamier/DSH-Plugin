@@ -188,17 +188,26 @@ export function makeWorld(t) {
   const cwd = makeTmp(t, 'dsh-dev-workflow-cwd-')
   const stateDir = makeTmp(t, 'dsh-dev-workflow-state-')
   const events = []
-  const session = {
+  const rootSession = {
+    id: 'root1',
     header: { cwd },
     events,
     append(type, data) {
       events.push({ type, data: structuredClone(data) })
     },
   }
+  const session = {
+    ...rootSession,
+    id: 'sub1',
+  }
   const root = {
     id: 'root1',
     isRoot: true,
-    session,
+    session: rootSession,
+    options: {},
+    async runMaintenance(task) {
+      return await task(new AbortController().signal)
+    },
     steered: [],
     steer(message) {
       this.steered.push(message)
@@ -208,6 +217,10 @@ export function makeWorld(t) {
     id: 'sub1',
     isRoot: false,
     session,
+    options: {},
+    async runMaintenance(task) {
+      return await task(new AbortController().signal)
+    },
     steered: [],
     steer(message) {
       this.steered.push(message)
@@ -239,6 +252,53 @@ export function makeWorld(t) {
   }
   const provider = { capabilities: { outputSchema: true } }
   const isEvaluationSpec = (spec) => spec?.label === '任务评估' || spec?.outputSchema?.properties?.projectComplexity !== undefined
+  // token 守护相关的服务 stub：compaction 校验真实参数形状并记录调用，subagents.interrupt 记录中断与 authority
+  const compactionState = {
+    result: null, // null 时按 shadowedTokenCount 返回默认 CompactionResult
+    fail: null, // Error：压缩失败（服务抛错）
+  }
+  const validateCompactIfNeededArgs = (agent, trigger, signal) => {
+    if (!agent || typeof agent !== 'object') throw new Error('compactIfNeeded: agent 必须是对象')
+    if (!agent.session || typeof agent.session !== 'object') throw new Error('compactIfNeeded: agent.session 缺失')
+    if (!agent.options || typeof agent.options !== 'object') throw new Error('compactIfNeeded: agent.options 缺失')
+    if (typeof agent.runMaintenance !== 'function') throw new Error('compactIfNeeded: agent.runMaintenance 缺失（真实 Agent 必有）')
+    if (trigger !== 'pressure' && trigger !== 'context-overflow') throw new Error(`compactIfNeeded: 非法 trigger=${trigger}`)
+    if (!signal || typeof signal.aborted !== 'boolean') throw new Error('compactIfNeeded: signal 必须是 AbortSignal')
+  }
+  const validateCompactNowArgs = (agent, signal) => {
+    if (!agent || typeof agent !== 'object') throw new Error('compactNow: agent 必须是对象')
+    if (!agent.session || typeof agent.session !== 'object') throw new Error('compactNow: agent.session 缺失')
+    if (!agent.options || typeof agent.options !== 'object') throw new Error('compactNow: agent.options 缺失')
+    if (typeof agent.runMaintenance !== 'function') throw new Error('compactNow: agent.runMaintenance 缺失（真实 Agent 必有）')
+    if (!signal || typeof signal.aborted !== 'boolean') throw new Error('compactNow: signal 必须是 AbortSignal')
+  }
+  const compaction = {
+    calls: [],
+    state: compactionState,
+    reset() {
+      compaction.calls.length = 0
+      compactionState.result = null
+      compactionState.fail = null
+    },
+    async compactNow(agent, signal, sourceCommandId) {
+      validateCompactNowArgs(agent, signal)
+      compaction.calls.push({ method: 'compactNow', args: [agent, signal, sourceCommandId] })
+      if (compactionState.fail) throw compactionState.fail
+      return compactionState.result ?? { compactionId: 'cmp-1', summary: 'ok', shadowedTokenCount: 0 }
+    },
+    async compactIfNeeded(agent, trigger, signal) {
+      validateCompactIfNeededArgs(agent, trigger, signal)
+      compaction.calls.push({ method: 'compactIfNeeded', args: [agent, trigger, signal] })
+      if (compactionState.fail) throw compactionState.fail
+      return compactionState.result ?? { compactionId: 'cmp-1', summary: 'ok', shadowedTokenCount: 0 }
+    },
+  }
+  const interrupts = []
+  const agentsById = new Map()
+  // ctx.agents 能按 session id 取到 lead 根 agent 与子agent
+  const subAgent = sub
+  agentsById.set('root1', root)
+  agentsById.set('sub1', subAgent)
   const ctx = {
     tools: {
       register(tool) {
@@ -260,11 +320,22 @@ export function makeWorld(t) {
       listeners.push({ event, fn })
       return () => {}
     },
+    get(serviceName) {
+      if (serviceName === 'compaction') return compaction
+      if (serviceName === 'subagents') return ctx.subagents
+      if (serviceName === 'agents') return ctx.agents
+      return undefined
+    },
     logger() {
       return {
         warn: (message) => logs.push(message),
         info: (message) => logs.push(message),
       }
+    },
+    agents: {
+      get(id) {
+        return agentsById.get(id)
+      },
     },
     subagents: {
       rootOf(agent) {
@@ -272,6 +343,9 @@ export function makeWorld(t) {
       },
       getProvider(providerName) {
         return providerName === 'spawn' ? provider : undefined
+      },
+      interrupt(targetSessionId, authority) {
+        interrupts.push({ targetSessionId, authority })
       },
       async startActivation(spec) {
         activations.push(spec)
@@ -334,6 +408,9 @@ export function makeWorld(t) {
     activations,
     disposed,
     logs,
+    compaction,
+    interrupts,
+    agentsById,
     reviewState,
     evaluationState,
     setEvaluation(value) {
@@ -341,9 +418,9 @@ export function makeWorld(t) {
     },
     provider,
     ctx,
-    emit(event, payload) {
+    emit(event, ...args) {
       for (const listener of listeners) {
-        if (listener.event === event) listener.fn(payload)
+        if (listener.event === event) listener.fn(...args)
       }
     },
   }

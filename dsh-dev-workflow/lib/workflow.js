@@ -11,6 +11,10 @@ import {
   isCDriveLocation,
 } from './util.js'
 import { WorkflowStore } from './state.js'
+import {
+  createSubagentHideStore,
+  resolveSubagentHideConfig,
+} from './subagent-hide-store.js'
 import { normalizeReviewResult, runReview } from './review.js'
 import {
   EVALUATION_SCHEMA,
@@ -374,6 +378,16 @@ export class DevWorkflowManager {
       team: config.team !== false,
     }
     this.store = new WorkflowStore(config.stateDir)
+    // 子智能体隐藏集合的持久化存储（独立文件，默认 <插件目录>/.state/subagent-hide.json）。
+    // 构造失败（如路径落在 C 盘）不应阻断流程：记录为 null，按需懒创建。
+    this.subagentHideConfig = resolveSubagentHideConfig(config)
+    this.subagentHideStore = null
+    this.subagentHideError = null
+    try {
+      this.subagentHideStore = createSubagentHideStore(this.subagentHideConfig)
+    } catch (error) {
+      this.subagentHideError = error
+    }
     this.reviews = new Set()
     this.evalSequence = 0
     // 观察到的子agent父子链：child session id -> parentSessionId（含评估/审核子agent，用于向上回溯树根）
@@ -389,6 +403,24 @@ export class DevWorkflowManager {
     } catch {
       // logging must never break the workflow
     }
+  }
+
+  /** 获取子智能体隐藏集合存储；若构造阶段失败则尝试懒创建一次，仍失败返回 null。 */
+  getSubagentHideStore() {
+    if (this.subagentHideStore) return this.subagentHideStore
+    if (this.subagentHideError) return null
+    try {
+      this.subagentHideStore = createSubagentHideStore(this.subagentHideConfig)
+    } catch (error) {
+      this.subagentHideError = error
+      this.log('warn', `subagent-hide 存储初始化失败：${formatError(error)}`)
+    }
+    return this.subagentHideStore
+  }
+
+  /** 子智能体隐藏集合存储的存储目录（未初始化/失败时返回配置中的值）。 */
+  getSubagentHideStateDir() {
+    return this.subagentHideConfig?.stateDir
   }
 
   rootOf(agent) {

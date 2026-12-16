@@ -4,9 +4,11 @@
 // base — each of them means something to me and nothing to a reader. Two of these shipped (a local directory name used as the
 // package name, and `o14` as an example id), so the rule now runs as a check instead of living in a commit message.
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = process.cwd()
+// The tree being checked is the package this script belongs to, not whatever directory it was run from.
+const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const SKIP_DIRS = new Set(['node_modules', '.git'])
 
 // Each rule says what it is for, because a check nobody understands gets deleted.

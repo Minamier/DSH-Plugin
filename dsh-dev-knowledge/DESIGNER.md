@@ -156,8 +156,16 @@
 - 纯 Node 内置模块，**无第三方依赖、无构建步骤**，Node v24.x。
 - 入口：`index.js`（宿主插件，注册工具/路由/注入点）与 `client.js`（面板，只依赖 `react` 与宿主全局）。
 - 核心模块：`lib/brain/{taxonomy,bm25,events,write,search,ingest,service}.js`；数据层 `lib/store.js`、`lib/state.js`；路由 `lib/routes.js`；工具 `lib/tools.js`；注入/大纲 `lib/outline.js`、`lib/inject.js`；日记 `lib/diary-replies.js`、`lib/session.js`；Office 提取 `lib/office.js`；灵枢只读投影 `lib/lingshu.js`。
-- 自写静态检查（不依赖 acorn）：`check-client-loads.mjs`（client 可装载）、`check-scope.mjs`（作用域）、`check-actions.mjs`（client `post('x')` 与 routes `action === 'x'` 双向核对）、`check-identifiers.mjs`、`check-tdz.mjs`、`check-props.mjs`、`check-promise.mjs`、`check-duplicate-keys.mjs`、`check-placement.mjs`、`check-public.mjs`。
-- 测试脚本（`package.json` scripts.test）：`test-store.mjs`、`test-brain.mjs`、`test-tools.mjs`、`test-notebook.mjs`、`test-diary-replies.mjs`、`test-canvas-performance.mjs`、`test-cold-session-routes.mjs`、`test-mixed-injection.mjs`、`test-state-locks.mjs`、`test-subtrees.mjs`、`test-bundle-install.mjs`、`test-panel-listing.mjs`。
+- 自写静态检查（不依赖 acorn，位于 `check/`）：`check/check-client-loads.mjs`（client 可装载）、`check/check-scope.mjs`（作用域）、`check/check-actions.mjs`（client `post('x')` 与 routes `action === 'x'` 双向核对）、`check/check-identifiers.mjs`、`check/check-tdz.mjs`、`check/check-props.mjs`、`check/check-promise.mjs`、`check/check-duplicate-keys.mjs`、`check/check-placement.mjs`、`check/check-public.mjs`。
+- 测试脚本（`package.json` scripts.test，位于 `test/`）：`test/test-store.mjs`、`test/test-brain.mjs`、`test/test-tools.mjs`、`test/test-notebook.mjs`、`test/test-diary-replies.mjs`、`test/test-canvas-performance.mjs`、`test/test-cold-session-routes.mjs`、`test/test-mixed-injection.mjs`、`test/test-state-locks.mjs`、`test/test-subtrees.mjs`、`test/test-left-entry.mjs`、`test/test-bundle-install.mjs`、`test/test-panel-listing.mjs`。
+
+### 文件大小（>5000 token 不许提交）
+
+- 规则：单文件超过 **5000 token**（按 `字节/4` 保守估算，即 **20000 字节**）不进提交。agent 读不完整的大文件只让上下文变脏。
+- 检查脚本：`scripts/check-file-size.mjs`，只看暂存区（`git diff --cached --name-only --diff-filter=ACMR --relative`）。改名的脚本按 R 记录识别，不会因为刚从根目录移到 `check/`、`test/` 被当成新文件。
+- 白名单（`GRANDFATHERED`）：`client.js`、`test/test-store.mjs`、`lib/tools.js`、`lib/routes.js`、`check/check-client-loads.mjs`、`lib/seed.js`、`lib/state.js`、`lib/store.js`、`lib/outline.js`、`index.js`、`DESIGNER.md`、`README.zh.md`、`MANUAL.md`、`README.md`、`test/test-brain.mjs`。它们允许保留，但只许变小：代码文件容差 **30000 字节**（约 7500 token，够一次正常功能改动），文档容差 **6000 字节**（约 1500 token），超出就被拦。
+- 安装：仓库本地钩子 `.git/hooks/pre-commit` 调 `node dsh-dev-knowledge/scripts/check-file-size.mjs`（cwd 是仓库根）；钩子里找不到 node 就放行，避免在没装 Node 的机器上卡死提交。钩子不进版本库，新克隆需要重装：把 `scripts/check-file-size.mjs` 的命令写进 `.git/hooks/pre-commit` 即可。
+- 坏样本（已验证）：新增一个 50000 字节的 `test/__probe-big.mjs`，脚本以 1 退出并打印路径；给白名单里的 `client.js` 追加 600 字节后同样被拦；两者恢复后重新通过。`npm run check:all` 不跑这个脚本（它只看暂存区，CI 里没有暂存态）。
 
 ## 测试方法
 
@@ -182,31 +190,31 @@ node scripts/prepublish-check.mjs   # 发布前置检查（需 CHANGELOG / npm p
    - `test-bundle-install.mjs`：`npm pack` 离线安装到隔离 profile 后可被按包名 import，client 单 factory 注册，运行时文件（index.js/client.js/lib/routes.js/lib/store.js/lib/office.js/lib/seed.js 等）都在 tarball；客户端断言左侧 `LEFT_ID` / `LEFT_LABEL`、`sidebar.panellist` 与 `main` 使用同一 key，且不再出现 `TAB_KIND` / `sidebarRightTabs`。
    - `test-left-entry.mjs`：apply() 注册 `sidebar.panellist`（id `zhongshu-suda`、label「中枢苏达」、order 30）与 `main`（同 key）；`LeftIcon` 按 size 渲染 svg 且用 `currentColor`；`pickMainSession` 按 `ids` 顺序只认 `retainedBy.mainView > 0`，空列表/null 返回 null；`MainPanel` 无会话渲染 `NoSession`、有会话渲染 `GuardedBody` 并把 sessionId/fullscreen 传下去。
    - 其余（notebook / diary-replies / canvas-performance / mixed-injection / state-locks / subtrees / panel-listing）均须打印 passed 且退出 0。
-3. `node check-public.mjs`：`ok nothing machine-specific or personal in the published files`。
+3. `node check/check-public.mjs`：`ok nothing machine-specific or personal in the published files`。
 4. 安装冒烟：`test-bundle-install.mjs` 通过即认为隔离 profile 安装与包名解析冒烟通过；真实 DSH 内加载在本机 profile 由用户按「使用方法」重启后验证（宿主侧改动需重启）。
 
 ### 已知坏样本（验证检查真的会失败）
 
 - **事件链篡改**：`test-brain.mjs` 内已有用例——复制工作区并改写 `events.jsonl` 中某条事件后，`verifyKnowledge` 必须返回 `ok:false` 且 `chain.error` 非空；若检查失效该用例会失败。
-- **动作不同步**：临时在 `client.js` 加一个 `post('noSuchAction', {})` 或在 `routes.js` 删掉某个 action 分支，`node check-actions.mjs` 应以非零退出指出未分发/未发送的 action；恢复后重新通过。
-- **TDZ/作用域**：在 `client.js` 的 `NodeBox` 中先用后声明一个 `const` 变量（例如把 `picture` 引用放在声明前），`node check-tdz.mjs` 应报 `uses "picture"` 并非零退出；恢复后通过。
+- **动作不同步**：临时在 `client.js` 加一个 `post('noSuchAction', {})` 或在 `routes.js` 删掉某个 action 分支，`node check/check-actions.mjs` 应以非零退出指出未分发/未发送的 action；恢复后重新通过。
+- **TDZ/作用域**：在 `client.js` 的 `NodeBox` 中先用后声明一个 `const` 变量（例如把 `picture` 引用放在声明前），`node check/check-tdz.mjs` 应报 `uses "picture"` 并非零退出；恢复后通过。
 - **未记录 `session_name` 的写入**：新会话第一次 `devkb_write` 不传 `session_name` 应被拒绝并提示先传；属于运行态行为，`test-store.mjs` 的既有断言已覆盖同类错误路径。
 - **子代理写库**：构造 `exec` 带 `delegationDepth>0` 调用 `saveNode` 应抛错；`test-brain.mjs` 已覆盖。
 - **灵枢空壳**：删除/指向不存在的 `MDCG_STATE_ROOT` 后 `readPanelState` 不应把 `ls-lingshu` 加入 `bases`；`test-cold-session-routes.mjs` 使用该设置断言 `bases.length === 1`。
-- **入口 id 与 main key 不一致**：临时把 `client.js` 的 `main` 注册 `key: LEFT_ID` 改成 `key: 'zhongshu-soda'`，`node check-client-loads.mjs` 必须非零退出并打印 `main key "zhongshu-soda" does not match the sidebar entry id "zhongshu-suda"`；恢复后通过（2026-12-15 已实测）。
-- **会话选择忽略 mainView**：临时把 `pickMainSession` 的 `retainedBy.mainView` 判定改成只看 `row` 是否存在，`node test-left-entry.mjs` 必须失败并打印 `first main-retained row in ids order wins` 与 `'subagent' !== 'main'`；恢复后通过（2026-12-15 已实测）。
-- **右侧 tab 残留**：在 `client.js` 的 `inject` 中保留 `sidebarRightTabs` 或重新注册 `sidebar.right.pane.tab`，`node check-client-loads.mjs` 必须指出；`test-bundle-install.mjs` 的源码断言会同时失败。
+- **入口 id 与 main key 不一致**：临时把 `client.js` 的 `main` 注册 `key: LEFT_ID` 改成 `key: 'zhongshu-soda'`，`node check/check-client-loads.mjs` 必须非零退出并打印 `main key "zhongshu-soda" does not match the sidebar entry id "zhongshu-suda"`；恢复后通过（2026-12-15 已实测）。
+- **会话选择忽略 mainView**：临时把 `pickMainSession` 的 `retainedBy.mainView` 判定改成只看 `row` 是否存在，`node test/test-left-entry.mjs` 必须失败并打印 `first main-retained row in ids order wins` 与 `'subagent' !== 'main'`；恢复后通过（2026-12-15 已实测）。
+- **右侧 tab 残留**：在 `client.js` 的 `inject` 中保留 `sidebarRightTabs` 或重新注册 `sidebar.right.pane.tab`，`node check/check-client-loads.mjs` 必须指出；`test-bundle-install.mjs` 的源码断言会同时失败。
 
 失败输出要求：任何验证失败必须报告具体文件/用例/字段与期望值、实际值（脚本已打印断言前缀与 `actual/expected`），不能只给 0/1 或「通过」。
 
 ### 本次改造已验证记录（2026-12-15）
 
 - `npm run check` 全通过（client 装载、作用域、动作双向、identifiers、tdz、props、promise、duplicate-keys、placement）。
-- `node test-brain.mjs` → `65 passed, 0 failed`。
-- `node test-tools.mjs` → `tools: create/write/dedup/search/list/ingest/verify and keyword-state metadata passed (29 assertions)`。
-- `node test-cold-session-routes.mjs` → passed。
-- `node test-store.mjs` → 537 passed / 0 failed（含 `TOOLS.length === 13`）。
-- `node check-public.mjs` → ok。
+- `node test/test-brain.mjs` → `65 passed, 0 failed`。
+- `node test/test-tools.mjs` → `tools: create/write/dedup/search/list/ingest/verify and keyword-state metadata passed (29 assertions)`。
+- `node test/test-cold-session-routes.mjs` → passed。
+- `node test/test-store.mjs` → 537 passed / 0 failed（含 `TOOLS.length === 13`）。
+- `node check/check-public.mjs` → ok。
 - 左侧入口改造（2026-12-15 晚）：`npm run check` 9 项通过；`test-left-entry.mjs`、`test-bundle-install.mjs` 通过；上述两个坏样本（main key 不一致、忽略 mainView）均按预期失败并已恢复；`npm run check:all` 退出 0。真实 DSH 窗口刷新后的点击验收入待用户确认。
 - 前端重新设计（2026-12-15 晚）：`npm run check` 9 项 + 13 项测试全通过；`check-public.mjs`、`scripts/prepublish-check.mjs` 通过；坏样本与移植过程失误记录见下。
   - 本地预览（`_preview/live` + Chrome headless，1440×1100、820×1100、明/暗）：列表面板、阅读详情、画布三态截图核对；缺 `base` 属性导致详情崩溃、`--dsw-alias-state-*` 被 scope 检查误判为 Body 的 `state`、暗色 token 在 `<head>` 里写 `document.body` 抛错等均为本轮实际遇到并修复的问题。

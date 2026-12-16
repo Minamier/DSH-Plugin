@@ -25,7 +25,7 @@ const SOURCES = [
   'lib/seed.js',
 ]
 
-const ROOT = new URL('./', import.meta.url)
+const ROOT = new URL('../', import.meta.url)
 
 /** Calls that raise rather than return a value when the thing they were handed is an error. */
 const THROWS = /\b(unwrap|JSON\.parse)\s*\(/

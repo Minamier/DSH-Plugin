@@ -3,10 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { newBase, pathFor, saveBase, loadBase } from './lib/store.js'
-import { diaryBaseFor, writeDiary } from './lib/state.js'
-import { readDiaryReplies, submitDiaryReply, replyPrompt } from './lib/diary-replies.js'
-import { createHandler } from './lib/routes.js'
+import { newBase, pathFor, saveBase, loadBase } from '../lib/store.js'
+import { diaryBaseFor, writeDiary } from '../lib/state.js'
+import { readDiaryReplies, submitDiaryReply, replyPrompt } from '../lib/diary-replies.js'
+import { createHandler } from '../lib/routes.js'
 
 const cwd = await mkdtemp(join(tmpdir(), 'diary-replies-'))
 try {

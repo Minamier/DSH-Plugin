@@ -16,11 +16,11 @@
 //      shape of the bug this is meant to catch, so one shared table of names would defeat it.
 import { readdirSync, readFileSync } from 'node:fs'
 
-const ROOT = new URL('./', import.meta.url)
+const ROOT = new URL('../', import.meta.url)
 const FILES = [
   'client.js',
   'index.js',
-  ...readdirSync(new URL('./lib/', import.meta.url)).filter((name) => name.endsWith('.js')).map((name) => 'lib/' + name),
+  ...readdirSync(new URL('../lib/', import.meta.url)).filter((name) => name.endsWith('.js')).map((name) => 'lib/' + name),
 ]
 
 const KEYWORDS = new Set([

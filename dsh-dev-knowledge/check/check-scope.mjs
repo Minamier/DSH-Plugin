@@ -13,11 +13,11 @@
 // `const open`, means its own thing — flagging that would be a false positive, and a check
 // that cries wolf gets deleted or, worse, gets "fixed" by renaming working code.
 //
-// Run: node check-scope.mjs
+// Run: node check/check-scope.mjs
 
 import { readFileSync } from 'node:fs'
 
-const PATH = new URL('./client.js', import.meta.url)
+const PATH = new URL('../client.js', import.meta.url)
 const lines = readFileSync(PATH, 'utf8').split('\n')
 
 /** Names that exist only inside Body, the component that owns the remote, the state and post(). */

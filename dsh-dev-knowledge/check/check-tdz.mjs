@@ -20,8 +20,8 @@
 import { readFileSync } from 'node:fs'
 
 const SOURCES = [
-  './client.js',
-  './index.js',
+  '../client.js',
+  '../index.js',
 ]
 
 /** True where a value may begin, which is what decides whether a slash opens a regex. */

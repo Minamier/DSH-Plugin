@@ -1,3 +1,11 @@
 - insert:
     - id: dsh-dev-workflow
       name: dsh-dev-workflow
+      config:
+        tokenGuard:
+          enabled: true
+          compressAt: 2000000
+          killAt: 2500000
+        subagentHide:
+          enabled: true
+          file: subagent-hide.json

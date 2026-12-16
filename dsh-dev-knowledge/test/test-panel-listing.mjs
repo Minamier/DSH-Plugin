@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listBases, newBase, pathFor, saveBase } from './lib/store.js'
-import { writeAttachmentMode } from './lib/state.js'
+import { listBases, newBase, pathFor, saveBase } from '../lib/store.js'
+import { writeAttachmentMode } from '../lib/state.js'
 
 // Exercise the panel's real asynchronous loading effect, not a rewritten copy of its filter.
-const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
+const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 const listingAt = source.indexOf('const listing = unwrap(await REMOTE.workspaceFiles.list(')
 assert.ok(listingAt > 0)
 const start = source.lastIndexOf('React.useEffect(', listingAt) + 'React.useEffect('.length

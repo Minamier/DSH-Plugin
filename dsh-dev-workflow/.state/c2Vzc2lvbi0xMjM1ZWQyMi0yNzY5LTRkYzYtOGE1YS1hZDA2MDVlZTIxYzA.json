@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "rootId": "session-1235ed22-2769-4dc6-8a5a-ad0605ee21c0",
+  "flow": {
+    "goal": "子agent token 达到 2M 时自动压缩上下文，达到 2.5M 时立即终止（以 lead 根 agent 的 token 计量或子agent 视角），并在 dsh-dev-workflow 插件中落地与测试",
+    "description": "",
+    "ui": false,
+    "requiresScreenshots": false,
+    "items": [
+      {
+        "id": "guard-core",
+        "title": "实现子agent token 守护（2M 压缩/2.5M 终止与配置项）",
+        "module": "guard",
+        "description": "在 dsh-dev-workflow 中实现子agent token 守护：\n- 新增 lib/token-guard.js（或等价模块），监听 session 事件累计 token（覆盖 lead 根 agent 计量与子agent 视角），达到 2000000 token 时触发上下文 compaction，达到 2500000 token 时立即 interrupt 终止子agent；\n- 在 index.js 的 apply 中挂载该守护，订阅 subagent/start 与 subagent/end 管理生命周期（初始化/清理每个子agent 的计数）；\n- 支持 package.json / cordis.patch.yml 中暴露配置项（如是否启用、压缩阈值、终止阈值，带默认值 2M/2.5M）；\n- 保证与现有 dev_plan/dev_update/dev_status/guards 不冲突，不破坏现有导出与 inject 声明。\n验收：插件可正常加载；阈值边界（<2M 不动作、=2M 压缩、=2.5M 终止）逻辑正确；subagent 结束后清理计数。",
+        "writeScopes": [
+          "dsh-dev-workflow/index.js",
+          "dsh-dev-workflow/lib/**",
+          "dsh-dev-workflow/package.json",
+          "dsh-dev-workflow/cordis.patch.yml"
+        ],
+        "dependsOn": [],
+        "status": "completed",
+        "tests": [
+          {
+            "command": "npm test --prefix \"H:\\DSH\\github\\dsh-dev-workflow\"",
+            "result": "pass",
+            "summary": "106 tests / 106 pass / 0 fail（package.json 新增 scripts.test = node --test test/*.test.mjs；guard-builder 与 guard-tester 均实测）"
+          }
+        ],
+        "notes": "第2轮修复：compactIfNeeded(agentCtx, trigger, new AbortController().signal) / compactNow(agentCtx, signal) 真实签名 + live agent 合并 {session, options, runMaintenance}；失败不置 compressed，maxCompressRetries(默认1,0=不重试) + compactMinIntervalEvents(默认1) 去抖重试；CompactionResult.shadowedTokenCount 回写 tokens=max(0,tokens-shadowedTokenCount)，2M 压缩按当前累计窗口、2.5M 终止按当前窗口；interrupt authority 依次取 parentAgent/rootAgent/ancestors[0] → 父级 agent → subagents.rootOf，绝不传子agent自身，回退 {kind:'user'}；compaction/subagents/agents/tokenMeter 用 ctx.get 获取、缺失 warn 一次；listeners 6 项、inject 4 项不变；package.json 加 scripts.test。",
+        "teamTaskId": "task-1",
+        "estimatedMinutes": 90,
+        "complexity": 3,
+        "originalIds": [
+          "guard"
+        ],
+        "recommendation": "keep",
+        "reason": "单个原模块，工时 90<=maxPackageMinutes=120 且复杂度 3<complexitySplitAt=4，不满足拆分条件；writeScopes 集中在 index.js/lib 等运行时代码，不可按文件切分，故 keep 单独保留。"
+      },
+      {
+        "id": "guard-tests",
+        "title": "补 token 守护测试",
+        "module": "focus-tests",
+        "description": "在 dsh-dev-workflow 的 test/ 中新增 token 守护相关断言：\n- 在 test/plugin.test.mjs 中补充插件事件监听与配置项断言（如需）；\n- 新增 test 文件覆盖：2M 触发 compaction、2.5M 立即 interrupt 终止、未达阈值不动作、配置项覆盖默认值、subagent start/end 生命周期计数重置与边界；\n- 测试需适配 test/helpers.mjs 的 makeWorld 假世界（必要时扩展 helpers 用于模拟 session/token 事件）。\n验收：node --test 跑通 dsh-dev-workflow/test/ 下全部测试。",
+        "writeScopes": [
+          "dsh-dev-workflow/test/plugin.test.mjs",
+          "dsh-dev-workflow/test/**",
+          "dsh-dev-workflow/tests/**"
+        ],
+        "dependsOn": [],
+        "status": "completed",
+        "tests": [
+          {
+            "command": "npm test --prefix \"H:\\DSH\\github\\dsh-dev-workflow\"",
+            "result": "pass",
+            "summary": "106 tests / 106 pass / 0 fail（token-guard.test.mjs 21 用例、plugin.test.mjs 监听断言 6 项、helpers.mjs 真实签名 stub：agent.session/options/runMaintenance、signal.aborted、CompactionResult.shadowedTokenCount、fail 注入；interrupt 记录 authority）"
+          },
+          {
+            "command": "node --test test/token-guard.test.mjs test/plugin.test.mjs",
+            "result": "pass",
+            "summary": "22 pass（逐文件复验）"
+          }
+        ],
+        "notes": "补齐第1轮审核参数形状断言、口径测试（2M 压缩 shadowed=600000 → 窗口 1.4M，+0.5M 不 kill，再 +0.6M 才 kill）、压缩失败不置 compressed/重试去抖、normalize 新键 maxCompressRetries/compactMinIntervalEvents。",
+        "teamTaskId": "task-2",
+        "estimatedMinutes": 45,
+        "complexity": 2,
+        "originalIds": [
+          "focus-tests"
+        ],
+        "recommendation": "keep",
+        "reason": "单个原模块，工时 45 分钟超过 mergeMinutes=40，不参与合并；复杂度 2 不触发拆分；writeScopes 仅限 test/ 相关，与 guard 的运行时代码范围完全不重叠，可单独成包并与 guard 并行。"
+      },
+      {
+        "id": "guard-docs",
+        "title": "更新 dsh-dev-workflow 文档：DESIGNER.md 补 token 守护（配置表、测试文件与用例统计、正确测试命令）与 README token 守护说明",
+        "module": "",
+        "description": "审核阻断第5条：dsh-dev-workflow/DESIGNER.md:77-101 仍写 6 个测试文件/合计 85 用例、写“不要用 node --test”，配置表无 tokenGuard 键；README 无 token/压缩/2.5M 终止说明。按仓库 AGENTS.md 更新：DESIGNER.md 增 token 守护功能说明、配置键 tokenGuard.enabled/compressAt/killAt 与口径说明（2M 压缩、2.5M 终止=当前累计窗口）、测试命令（node --test \"dsh-dev-workflow/test/*.test.mjs\" / npm test --prefix 或 node --test test/*.test.mjs，以 Node v24 实测为准）与 7 个测试文件的新用例统计（等 guard-builder/guard-tester 完成后的实际数字，务必以最终实测为准，不能写死 99/85）；README 增加 token 守护与配置入口说明。只改这两个文件。",
+        "writeScopes": [
+          "dsh-dev-workflow/DESIGNER.md",
+          "dsh-dev-workflow/README.md"
+        ],
+        "dependsOn": [
+          "guard-core",
+          "guard-tests"
+        ],
+        "status": "completed",
+        "tests": [
+          {
+            "command": "npm test --prefix \"H:\\DSH\\github\\dsh-dev-workflow\"",
+            "result": "pass",
+            "summary": "106 tests / 106 pass / 0 fail（文档定稿前实测）；仓库根 node --test --test-reporter=spec \"dsh-dev-workflow/test/*.test.mjs\" 同 106/106；分文件 token-guard+plugin 22/22"
+          },
+          {
+            "command": "node --test --test-reporter=spec \"dsh-dev-workflow/test/token-guard.test.mjs\" \"dsh-dev-workflow/test/plugin.test.mjs\"",
+            "result": "pass",
+            "summary": "tests 22 / pass 22 / fail 0"
+          }
+        ],
+        "notes": "DESIGNER.md 与 README.md 已补 token 守护：功能/配置表 7 键 + 扁平键、口径（2M 当前累计窗口触发压缩、shadowedTokenCount 回写、失败重试与去抖、2.5M 终止、authority 解析与回退）、代码结构、测试命令（node --test test/*.test.mjs / npm test --prefix）与 7 文件 106 用例统计，删除旧「6 文件 85 用例/不要用 node --test」措辞。",
+        "teamTaskId": "task-3",
+        "estimatedMinutes": 20
+      }
+    ],
+    "screenshots": [],
+    "summary": "实现并验证子agent token 守护：2M 自动压缩上下文、2.5M 立即 interrupt 终止。",
+    "status": "passed",
+    "revision": 7,
+    "round": 2,
+    "review": {
+      "verdict": "pass",
+      "summary": "第 2 轮审核通过。独立重跑声明的测试命令 `npm test --prefix \"H:\\DSH\\github\\dsh-dev-workflow\"` 两次均为 tests 106 / pass 106 / fail 0（Node v24.22.3，内部分文件执行）。代码与 diff 核对：index.js 仅新增 registerTokenGuard 挂载（监听器 6 项、inject 4 项不变）；cordis.patch.yml 写入 tokenGuard 默认阈值；package.json 新增 scripts.test；lib/token-guard.js 实现 2M 压缩 / 2.5M interrupt（compactIfNeeded(agentCtx, trigger, signal) 真实签名与 compactNow 回退、shadowedTokenCount 窗口回写、失败不置 compressed 与 maxCompressRetries/compactMinIntervalEvents 去抖重试、authority 真实祖先解析与 {kind:'user'} 回退、ctx.get 服务获取与缺失告警一次）；test/helpers.mjs 与 test/plugin.test.mjs 仅做 token 守护所需 stub 与监听断言；test/token-guard.test.mjs 21 用例覆盖全部验收点。DESIGNER.md 与 README.md 已补 token 守护章节、7 键配置表、口径说明、测试命令与 106 用例统计，旧「6 文件 85 用例」措辞已删除。现有 workflow.test.mjs 全通过，无回归。非本轮模块归属范围改动：dsh-dev-knowledge/DESIGN.md、dsh-dev-knowledge/demo.html（未跟踪 .dsh-dev-knowledge/）与 dsh-dev-workflow/temp.txt、.state 会话状态文件，均属此前流程状态/知识库写入，未触碰 token 守护逻辑且不影响测试，不构成阻断。无遗漏：用户目标「2M 自动压缩、2.5M 立即终止」已落地并经单测验证。",
+      "tests": "npm test --prefix \"H:\\DSH\\github\\dsh-dev-workflow\" → tests 106 / pass 106 / fail 0（独立运行两次，结果一致）；node v24.22.3 / npm 11.19.1。分文件复核命令（node --test --test-reporter=spec ...）在审核子agent会话中被本机 guard 拦截无法逐条重放，但 npm test 即执行同一 scripts.test（node --test test/*.test.mjs），其输出逐条列出 106 个用例（含 token-guard.test.mjs 21 条、plugin.test.mjs 1 条）全部通过。git status/diff 已只读核查。",
+      "screenshots": "本次无 UI 截图要求，未核查截图。",
+      "blockingIssues": [],
+      "round": 2,
+      "revision": 7,
+      "at": "2026-12-16T08:13:12.121Z"
+    },
+    "reviewForRevision": 7,
+    "nudgedRevision": null,
+    "evidenceNudged": false,
+    "createdAt": "2026-12-16T07:56:50.048Z",
+    "updatedAt": "2026-12-16T08:13:12.121Z",
+    "evaluation": {
+      "projectComplexity": 3,
+      "thresholdReason": "评估基于原始模块清单与 dsh-dev-workflow 现有结构（index.js 29 行挂载点、lib/ 约 9 个模块、test/ 7 个测试文件、无外部运行时依赖、纯 ESM 插件），整体为中等复杂度项目。阈值按本项目典型模块体量自适应选取：guard 约 90 分钟、focus-tests 约 45 分钟，均未超过 splitMinutes=120 且复杂度低于 complexitySplitAt=4，因此不触发拆分；两模块合计 135 分钟且 focus-tests 超过 mergeMinutes=40，故均单独保留，得到 2 个最终包（不超过 maxItems=50）。同时保证两包 writeScopes 两两不重叠、每个原模块的 scope 均被覆盖。",
+      "thresholds": {
+        "splitMinutes": 120,
+        "mergeMinutes": 40,
+        "maxPackageMinutes": 120,
+        "complexitySplitAt": 4,
+        "complexityMergeAt": 2
+      },
+      "modules": [
+        {
+          "id": "guard",
+          "complexity": 3,
+          "estimatedMinutes": 90,
+          "recommendation": "keep",
+          "reason": "单一运行时模块：在 dsh-dev-workflow/lib 下新增 token 守护（监听 session/subagent 事件累计 token，2M 触发 compaction、2.5M interrupt 终止，并读取配置项与处理 subagent 生命周期）。涉及不同事件/API 语义与配置项，复杂度中等但工时 90 分钟未超过 splitMinutes=120，且核心文件不可按互不重叠的 writeScopes 拆给多个包，故单独保留。"
+        },
+        {
+          "id": "focus-tests",
+          "complexity": 2,
+          "estimatedMinutes": 45,
+          "recommendation": "keep",
+          "reason": "在 test/ 中新增 token 守护测试（2M 压缩、2.5M 终止、配置项、生命周期边界）。工时 45 分钟超过 mergeMinutes=40，且 writeScopes 与 guard 不冲突、能独立完成并验证外部行为，故单独保留为一个包（无需合并，无需拆分）。"
+        }
+      ]
+    },
+    "metrics": {
+      "predicted": {
+        "kind": "predicted",
+        "idleRatio": 0.5303030303030303,
+        "agentCount": 3,
+        "packageCount": 3,
+        "makespanMinutes": 110,
+        "busyMinutes": 155,
+        "totalWindowMinutes": 330,
+        "complete": true
+      },
+      "actual": {
+        "kind": "actual",
+        "idleRatio": 0.2791837722372418,
+        "agentCount": 2,
+        "runCount": 3,
+        "makespanMs": 239688,
+        "busyMs": 345542,
+        "totalWindowMs": 479376,
+        "complete": true,
+        "missingCount": 0,
+        "invalidCount": 0,
+        "reason": null
+      },
+      "actualFrozen": true,
+      "updatedAt": 1797408455590
+    },
+    "subagentRuns": [
+      {
+        "runId": "ffe614e5-c21d-41fe-a222-f26fd842afd7",
+        "agentId": "2cd22a3c-2a85-4c79-aa90-d3712e4ccb8d",
+        "parentSessionId": "session-1235ed22-2769-4dc6-8a5a-ad0605ee21c0",
+        "startedAt": 1797407841428,
+        "endedAt": 1797407934557,
+        "complete": true,
+        "stopReason": "completed"
+      },
+      {
+        "runId": "b5ac23f3-784b-4300-b376-4679e92e3557",
+        "agentId": "0257edc4-4f5b-412a-a04e-ab92aa8d251e",
+        "parentSessionId": "session-1235ed22-2769-4dc6-8a5a-ad0605ee21c0",
+        "startedAt": 1797407841438,
+        "endedAt": 1797408081116,
+        "complete": true,
+        "stopReason": "completed"
+      },
+      {
+        "runId": "d9078b4e-56f8-4213-93b9-2c1f9b4435e6",
+        "agentId": "2cd22a3c-2a85-4c79-aa90-d3712e4ccb8d",
+        "parentSessionId": "session-1235ed22-2769-4dc6-8a5a-ad0605ee21c0",
+        "startedAt": 1797407937861,
+        "endedAt": 1797407950596,
+        "complete": true,
+        "stopReason": "completed"
+      }
+    ]
+  }
+}

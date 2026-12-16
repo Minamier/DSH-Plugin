@@ -10,6 +10,14 @@ DSH 开发任务固定流程插件，为“修改代码/项目配置”的开发
 4. **空转指标（预估 + 实测）**：用于后续算法迭代。预估空转在规划时按最终包与依赖 DAG 计算；实测空转通过 `subagent/start`/`subagent/end` 事件按子agent树根归属到流程，在最后一个模块完成时冻结；评估与审核子agent不计入，缺失数据不伪造比例。`dev_status` 同时展示双口径。
 5. **独立测试与审核**：全部模块完成后，本轮结束触发独立审核子agent（`spawn` 结构化输出），重新运行测试、检查改动与截图，返回 `pass`/`fail` 与阻断问题；失败通过 `steer` 打回修复，最多 3 轮，仍不通过则终止并如实汇报。
 6. **硬拦截守卫**：`tools.guard` 在工具执行前拦截未走流程的代码写入、Team 开启时 lead 的直接写入/验证命令，以及一切 C 盘写入（root 与 subagent 均生效）。
+7. **子agent token 守护**：`lib/token-guard.js` 订阅 `subagent/start`、`subagent/end`、`session/event`，按会话累计 token，防止子agent上下文无上限增长：
+   - 跟踪对象是 `subagent/start` 注册的子agent会话（`trackRoot=true` 时跟踪所有会话含 lead 根会话）；`subagent/end` 清理该会话计数。
+   - 当前累计窗口（`entry.tokens`）达到 `compressAt`（默认 2000000）触发一次上下文压缩：`agentCtx` 由 live agent 展开为 `{session, options, runMaintenance}` 并补 `runMaintenance` 兜底（拿不到 live agent 时构造最小兼容对象）；调用 `compaction.compactIfNeeded(agentCtx, trigger, signal)`（没有 `compactIfNeeded` 时回退 `compactNow(agentCtx, signal)`）。成功后按 `CompactionResult.shadowedTokenCount` 回写窗口 `tokens = max(0, tokens - shadowedTokenCount)`，兼容 `tokens`/`totalTokens`/`afterTokens` 旧字段；置 `compressed=true`、重试计数归零；窗口回涨到 `compressAt` 会再次压缩。
+   - 压缩失败不置 `compressed`，后续事件按 `maxCompressRetries`（默认 1，0 表示不重试；失败即 `compressRetries++`，超过上限后不再自动重试）与 `compactMinIntervalEvents`（默认 1，最小 1）去抖后重试。
+   - 当前累计窗口达到 `killAt`（默认 2500000）立即 `subagents.interrupt(sessionId, authority)` 终止该子agent，标记 `killed` 不重复 interrupt。
+   - `authority` 优先 `{kind:'ancestor', agent}`（`agent` 必须是目标会话的 exact live ancestor，即真实祖先 agent）：依次从 `subagent/start` 的 `parentAgent`/`rootAgent`/`ancestors[0]` → 缓存父级 → session 的 `parentAgent`/`rootAgent` → `agents.get(parentSessionId)` → `subagents.rootOf(selfAgent)` 解析，绝不传子agent自身；拿不到安全祖先时回退 `{kind:'user'}`。事件推进中如果窗口先达到 `killAt`，也会立即终止（已 `killed` 的会话不再重复 interrupt）。
+   - 计数口径是**当前累计窗口**，不是未压缩累计：例：2M 压缩 `shadowedTokenCount=600000` → 窗口 1.4M，再消耗 0.5M 到 1.9M 不会被 2.5M 终止，再消耗 0.6M 到 2.5M 才终止；`entry.uncompressedTokens` 仅作只增审计字段。
+   - 依赖服务（`compaction`/`subagents`/`agents`/`tokenMeter`）通过 `ctx.get` 可选获取，缺失时相应缺失项告警一次（`warnOnce`）并降级运行，不影响主流程；`tokenMeter` 可用时其上下文 token 读数大于窗口时取更大值参与累计。
 
 完成标准：**测试通过 + UI 有真实截图证据 + 审核无阻断意见**。
 
@@ -53,10 +61,20 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 | `reviewTimeoutMs` | `600000` | 单次审核超时（>=30000） |
 | `evalTimeoutMs` | `600000` | 单次评估子agent超时（>0） |
 | `stateDir` | 环境变量 `DSH_DEV_WORKFLOW_STATE_DIR` 或 `<插件目录>/.state` | 流程状态持久化目录 |
+| `tokenGuard.enabled` | `true` | 是否启用子agent token 守护 |
+| `tokenGuard.compressAt` | `2000000` | 当前累计窗口达到该值触发一次上下文压缩（`cordis.patch.yml` 已写入默认值） |
+| `tokenGuard.killAt` | `2500000` | 当前累计窗口达到该值立即 interrupt 终止子agent（必须大于 `compressAt`，否则被抬到 `max(compressAt+1, 2500000)`） |
+| `tokenGuard.trackRoot` | `false` | 为 `true` 时同时跟踪所有会话（含 lead 根会话），默认只跟踪 subagent 会话 |
+| `tokenGuard.compactionTrigger` | `"pressure"` | 传给 `compactIfNeeded` 的 trigger；仅 `"context-overflow"` 生效，其余值回退 `"pressure"` |
+| `tokenGuard.maxCompressRetries` | `1` | 压缩失败后最多自动重试次数，`0` 表示不重试 |
+| `tokenGuard.compactMinIntervalEvents` | `1` | 压缩失败后至少间隔多少个 `session/event` 再重试（最小 1，防抖） |
+
+`tokenGuard` 下的键也兼容根上的扁平键：`tokenGuardEnabled` / `tokenCompressAt` / `tokenKillAt` / `tokenGuardTrackRoot` / `tokenGuardMaxCompressRetries` / `tokenGuardCompactMinIntervalEvents`（嵌套 `config.tokenGuard.*` 优先）；`compactionTrigger` 仅支持嵌套写法。
 
 ### 代码结构
 
-- `index.js`：注册工具/守卫/系统提示段落，监听 `agent/turn-stopping`、`subagent/start`、`subagent/end`。
+- `index.js`：注册工具/守卫/系统提示段落，`apply` 中调用 `registerTokenGuard` 挂载 token 守护；监听 `agent/turn-stopping`、`subagent/start`、`subagent/end`（turn-stopping/start/end 在前，token 守护追加 start/end/session/event，共 6 个，`test/plugin.test.mjs` 校验顺序）。
+- `lib/token-guard.js`：子agent token 守护（`createTokenGuard`、`normalizeTokenGuardConfig`、`registerTokenGuard`、`tokenDeltaOfEvent`）。
 - `lib/workflow.js`：`DevWorkflowManager` 状态机与工具实现。
 - `lib/evaluate.js`：评估 schema/提示词/强校验/转换。
 - `lib/metrics.js`：预估/实测空转公式、完整性判定、格式化。
@@ -71,43 +89,50 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 - 运行环境：DSH（DeepSeek Harness）插件运行时（ESM，`type: "module"`），无第三方依赖。
 - 源码与开发目录：`F:\DeepseekHarness\dsh-dev-workflow`（严禁在 C 盘开发/写入）。
 - 插件安装/升级：只能通过 `plugin_manager` 管理接口。
-- 测试：Node.js 直接执行测试文件（`node test/<file>.mjs`），不使用 `node --test`。
+- 测试：Node.js v24 下用内置 test runner 执行（`node --test test/*.test.mjs`，或 `npm test`），不再逐个 `node test/<file>.mjs`；`package.json` 已提供 `scripts.test`。
 - 验证文档改动：PowerShell `Select-String` 等只读命令检查关键章节/字段。
 
 ## 测试方法
 
-在插件目录逐个直接执行（本机沙箱禁止 Node test runner 启动子进程，**不要用 `node --test`**）：
+在插件目录运行（Node v24.22.3 实测可用）：
 
 ```powershell
 cd F:\DeepseekHarness\dsh-dev-workflow
-node test/shell.test.mjs
-node test/guards.test.mjs
-node test/evaluate.test.mjs
-node test/metrics.test.mjs
-node test/workflow.test.mjs
-node test/plugin.test.mjs
+node --test test/*.test.mjs
 ```
+
+也可以从仓库根运行 `node --test "dsh-dev-workflow/test/*.test.mjs"`，或 `npm test --prefix "F:\DeepseekHarness\dsh-dev-workflow"`（等价于 `package.json` 的 `scripts.test`）。单独跑部分文件：`node --test test/token-guard.test.mjs test/plugin.test.mjs`。
 
 ### 通过标准
 
-1. 6 个测试文件全部退出码 0，无失败用例；当前合计 85 个用例（shell 4、guards 9、evaluate 38、metrics 16、workflow 17、plugin 1）。
+1. 7 个测试文件全部通过，无失败用例；当前实测合计 106 个用例（`node --test test/*.test.mjs` 输出 `tests 106 / pass 106 / fail 0`）：
+   - `test/shell.test.mjs` 4 个：shell 命令分类（只读/验证/写入/空）；
+   - `test/guards.test.mjs` 9 个：apply_patch 路径提取、写工具分类、C 盘写入检测、无流程/Team lead/流程结束拦截、C 盘 root 与 subagent 拦截；
+   - `test/evaluate.test.mjs` 38 个：评估 schema 子集、基线/拆分/合并/保持、自适应阈值、JSON 字符串、覆盖/重叠/越界/阈值/依赖环/非法 ID 与 scope 等拒绝用例、提示词、转换、归一化；
+   - `test/metrics.test.mjs` 16 个：预估公式（并行/链式/单任务/多路径/空/非法/依赖错误）、实测公式（多 agent/同 agent 多 run/单 agent/缺失/非法/零 makespan）、空输入、百分比与摘要；
+   - `test/workflow.test.mjs` 17 个：Team 任务/任务栏、非法计划、C 盘拒绝、更新与证据、截图与一次提醒、审核通过/失败/3 轮/不改进终止/审核子agent失败、评估工作包接入、`dev_status` 双指标、评估失败 fail-closed、事件归属与冻结、缺失不伪造、旧流程兼容、预估按需重算；
+   - `test/plugin.test.mjs` 1 个：注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法；
+   - `test/token-guard.test.mjs` 21 个：trackRoot 默认不跟踪、<2M 不动作、2M 触发 `compactIfNeeded(agent, trigger, signal)` 的真实参数形状、压缩后按 `shadowedTokenCount` 回写不重复压缩、2.5M interrupt 与真实祖先 authority / 无祖先回退 `{kind:'user'}`、单次超 2.5M 直接中断、跨事件累计、`subagent/end` 清理、`enabled=false`、嵌套/扁平配置覆盖、非 usage 事件不累计、`compactMinIntervalEvents` 去抖重试与 `maxCompressRetries` 上限、`compactNow` 回退、tokenMeter 读数参与累计。
+   - 分文件复核：`node --test test/token-guard.test.mjs test/plugin.test.mjs` → `tests 22 / pass 22`；其余 5 个文件合计 84 个。
 2. 每个关键检查都配有**故意违规的坏样本**（负向用例），确认校验会失败：
    - 评估：漏覆盖原模块、包作用域重叠/越界、合并 package 作用域冲突、依赖环/自依赖、阈值倒置、超 `maxPackageMinutes`/`complexitySplitAt`、非法 ID/`writeScopes`（含 C 盘路径）；
    - 指标：未知依赖/自依赖/环、缺失事件或 `complete:false` 不给数值、非法时间、零 makespan；
    - 守卫：无流程写入、Team 下 lead 直接写入/验证、C 盘写入（含 subagent 与无流程）；
-   - 工作流：非法计划、C 盘工作区、评估失败无副作用、未改 revision 停止空转、旧流程兼容。
-3. 插件注册测试通过：工具参数是合法 JSON Schema（递归校验），注册 1 个守卫、1 个系统提示段落、3 个事件监听器。
+   - 工作流：非法计划、C 盘工作区、评估失败无副作用、未改 revision 停止空转、旧流程兼容；
+   - token 守护：`enabled=false` 不动作、压缩失败不置已压缩且按去抖重试、拿不到安全祖先回退 `{kind:'user'}`。
+3. 插件注册测试通过：工具参数是合法 JSON Schema（递归校验），注册 1 个守卫、1 个系统提示段落、3 个原有监听器 + token 守护的 `subagent/start`/`subagent/end`/`session/event` 监听（共 6 个监听器）。
 4. 安装冒烟：通过 `plugin_manager` 安装/重载后，新会话中 `dev_plan`/`dev_update`/`dev_status` 已注册且 schema 合法（无 `Invalid schema ...` 报错），`dev_status` 可正常返回状态。
 5. 失败时必须给出具体差异（哪个文件/用例/字段），不能只给 0/1 或“通过”。
 
 ### 当前验证状态
 
-- 单元测试：6 个文件、85 个用例，已按上述方式运行通过。
-- **尚未完成真实 DSH 会话端到端验证**：评估子agent真实调用、Team 任务流、`subagent/start`/`subagent/end` 归属与审核联动仍需在真实会话中实测；在完成前不得宣称端到端已通过。
+- 单元测试：7 个文件、106 个用例，Node v24.22.3 下 `node --test test/*.test.mjs`（及 `npm test`）实测 `tests 106 / pass 106 / fail 0`。
+- **尚未完成真实 DSH 会话端到端验证**：评估子agent真实调用、Team 任务流、`subagent/start`/`subagent/end` 归属与审核联动、token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路仍需在真实会话中实测；在完成前不得宣称端到端已通过。
 
 ## 已知限制
 
 - 尚未完成真实 DSH 会话端到端验证（见上）。
+- token 守护按事件 `usage` 累加估算窗口，依赖 `subagent/start` 注册与 `session/event` 携带 usage；`compaction`/`subagents.interrupt` 服务缺失时降级（告警一次，压缩或终止不生效），真实服务的调用签名已按 `compactIfNeeded(agent, trigger, signal)` / `compactNow(agent, signal, sourceCommandId?)` / `interrupt(sessionId, authority)` 对齐但尚待真实会话验证。
 - 开发任务识别基于工具调用模式匹配；纯文档写操作放行；未知自定义工具/写命令按保守规则处理。
 - `apply_patch` 无法提取路径时按代码写处理。
 - 需要 `agentTeams`、`subagents` 服务与支持 `outputSchema` 的 `spawn` provider；缺失时评估/审核路径会报错或拒绝。

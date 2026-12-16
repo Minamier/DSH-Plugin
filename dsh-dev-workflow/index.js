@@ -1,6 +1,8 @@
 import { DevWorkflowManager } from './lib/workflow.js'
 import { registerTools } from './lib/tools.js'
 import { registerGuards } from './lib/guards.js'
+import { registerTokenGuard } from './lib/token-guard.js'
+import { registerSubagentHideRpc } from './lib/subagent-hide-rpc.js'
 
 export const name = 'dsh-dev-workflow'
 export const inject = ['tools', 'systemPrompt', 'subagents', 'agentTeams']
@@ -26,4 +28,15 @@ export function apply(ctx, config) {
   ctx.on('agent/turn-stopping', (payload) => manager.onTurnStopping(payload))
   ctx.on('subagent/start', (info) => manager.onSubagentStart(info))
   ctx.on('subagent/end', (info) => manager.onSubagentEnd(info))
+  // 子agent token 守护：2M(2000000) 触发上下文压缩，2.5M(2500000) 立即 interrupt 终止
+  registerTokenGuard(ctx, config || {})
+  // 子智能体隐藏集合：只在有 connection 服务的宿主上注册 RPC（无监听器、不破坏 listeners 断言）
+  try {
+    const store = manager.getSubagentHideStore()
+    if (store) {
+      manager.subagentHideRpc = registerSubagentHideRpc(ctx, store, manager.subagentHideConfig)
+    }
+  } catch (error) {
+    manager.log('warn', `subagent-hide RPC 挂载失败：${error instanceof Error ? error.message : String(error)}`)
+  }
 }

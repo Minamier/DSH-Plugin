@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { newBase, pathFor, saveBase, upsertNode } from './lib/store.js'
+import { newBase, pathFor, saveBase, upsertNode } from '../lib/store.js'
 import { readInject, writeInject, readNodeInject, writeNodeInject, pruneNodeInject, writeSelection, writeOrder, writeLive,
-  writeSessionSelection, writeDiary, diaryBaseFor } from './lib/state.js'
-import { renderOutline, refresh, outlineFor } from './lib/outline.js'
-import { createNodeFromPanel, purgeNodeFromPanel, removeNodeFromPanel, removeBaseFromPanel, createHandler } from './lib/routes.js'
-import { apply } from './index.js'
-import { TOOLS } from './lib/tools.js'
+  writeSessionSelection, writeDiary, diaryBaseFor } from '../lib/state.js'
+import { renderOutline, refresh, outlineFor } from '../lib/outline.js'
+import { createNodeFromPanel, purgeNodeFromPanel, removeNodeFromPanel, removeBaseFromPanel, createHandler } from '../lib/routes.js'
+import { apply } from '../index.js'
+import { TOOLS } from '../lib/tools.js'
 
 const cwd = await mkdtemp(join(tmpdir(), 'kb-mixed-'))
 const n = (id, parent = null, change) => ({ id, parent, title: '标题' + id,
@@ -77,7 +77,7 @@ try {
   assert.equal(JSON.stringify(await readNodeInject(cwd)),before,'refused requests do not alter settings')
   assert.equal((await call('nodeInject',{session:'cold',base:base.id,node:'d',mode:'index'})).ok,true,'cold session can save')
   assert.equal(await readFile(pathFor(cwd,base.id),'utf8'),original,'policies never rewrite knowledge')
-  const reopened = await import('./lib/state.js?reopen='+Date.now())
+  const reopened = await import('../lib/state.js?reopen='+Date.now())
   assert.equal((await reopened.readNodeInject(cwd)).mixed.d,'index','fresh module reads persisted settings')
 
   const ownDiary = diaryBaseFor('s')

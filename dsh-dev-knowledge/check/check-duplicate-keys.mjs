@@ -13,7 +13,7 @@
 // that literal is where keys live — a nested object's keys belong to the nested object.
 import { readFileSync } from 'node:fs'
 
-const ROOT = new URL('./', import.meta.url)
+const ROOT = new URL('../', import.meta.url)
 const FILES = ['client.js', 'index.js', 'lib/routes.js', 'lib/state.js', 'lib/store.js', 'lib/tools.js']
 
 /** Blank comments, strings and regexes, keeping offsets, so punctuation inside them is not counted. */

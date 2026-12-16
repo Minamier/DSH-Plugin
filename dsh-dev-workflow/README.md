@@ -1,6 +1,6 @@
 # dsh-dev-workflow
 
-DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分发前独立评估、预估/实测空转指标、独立测试与审核（最多 3 轮）、代码改动硬拦截。
+DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分发前独立评估、预估/实测空转指标、独立测试与审核（最多 3 轮）、代码改动硬拦截、子agent token 守护。
 
 纯问答、只读查询不触发流程；任何修改代码或项目配置的开发任务都会被流程守卫拦截，直到主 agent 调用 `dev_plan` 建立流程。
 
@@ -25,7 +25,7 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 安装冒烟检查：安装或重载后新开一个会话，确认 `dev_plan` / `dev_update` / `dev_status` 三个工具已注册且工具 schema 合法（无 `Invalid schema for function 'dev_plan'` 类报错），并调用一次 `dev_status` 确认可返回「当前没有开发流程」类状态。
 
-> 注意：本插件目前通过单元测试（6 个测试文件共 85 个用例），但**尚未在真实 DSH 会话中完成端到端验证**（评估子agent、Team 任务、独立审核的真实联动链路仍需实测）。详见「已知限制」。
+> 注意：本插件目前通过单元测试（7 个测试文件共 106 个用例），但**尚未在真实 DSH 会话中完成端到端验证**（评估子agent、Team 任务、独立审核、token 守护的真实联动链路仍需实测）。详见「已知限制」。
 
 ## 流程总览
 
@@ -35,8 +35,20 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 4. **更新**：主 agent 在子agent完成后调用 `dev_update`：模块标为 `completed` 必须附带全部通过的测试记录；UI 任务必须提供至少一张真实截图（PNG/JPG/GIF/WebP/BMP，校验文件头）；每个模块必须在 Team 任务板上由非 lead 的所有者标记完成。**最后一个模块完成时冻结实测空转比例**。
 5. **独立审核**：全部模块完成后结束本轮，`agent/turn-stopping` 触发独立审核子agent（`spawn`，结构化输出）。审核员重新运行测试、检查改动与截图，返回 `pass`/`fail` 和阻断问题。
 6. **修复与上限**：`fail` 时把阻断问题通过 `steer` 交回主 agent 修复，下一轮审核前必须通过 `dev_update` 改变 revision；同一 revision 未改动直接停轮会终止流程，防止空转。连续 3 轮未通过则终止并如实汇报。`pass` 后流程结束。
+7. **token 守护**：流程运行期间按会话累计 token，子agent 达到 `compressAt` 自动压缩上下文、达到 `killAt` 立即 interrupt 终止（见下节）。
 
 完成标准：**测试通过 + UI 有真实截图证据 + 审核无阻断意见**。
+
+## 子agent token 守护
+
+`lib/token-guard.js` 在插件 `apply` 中注册 `subagent/start`、`subagent/end`、`session/event` 监听，默认只跟踪 `subagent/start` 注册的子agent 会话（`trackRoot: true` 时跟踪所有会话含 lead 根会话），按事件 usage 累加**当前累计窗口**（不是未压缩累计）：
+
+- 窗口达到 `compressAt`（默认 `2000000`）触发一次上下文压缩：调用 `compaction.compactIfNeeded(agent, trigger, signal)`（无该接口时回退 `compactNow(agent, signal)`），成功后按 `CompactionResult.shadowedTokenCount` 扣减窗口并标记已压缩，窗口再涨回 `compressAt` 会再次压缩。
+- 压缩失败不标记已压缩，按 `maxCompressRetries`（默认 1）与 `compactMinIntervalEvents`（默认 1）去抖后重试。
+- 窗口达到 `killAt`（默认 `2500000`）立即 `subagents.interrupt(sessionId, authority)` 终止该子agent，不重复中断。`authority` 优先 `{kind:'ancestor', agent}`（必须是目标会话的 exact live ancestor），拿不到安全祖先时回退 `{kind:'user'}`。
+- `subagent/end` 清理该会话计数；`compaction`/`subagents`/`agents` 服务缺失时告警一次并降级运行，不影响主流程。
+
+配置入口：`cordis.patch.yml` 的 `config.tokenGuard` 段（`cordis.patch.yml` 已写入 `enabled`/`compressAt`/`killAt` 默认值），完整键见 DESIGNER.md 配置表；测试脚本入口为 `package.json` 的 `scripts.test`。
 
 ## 评估子agent
 
@@ -98,6 +110,15 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 | `reviewTimeoutMs` | `600000` | 单次审核超时（>=30000） |
 | `evalTimeoutMs` | `600000` | 单次评估子agent超时（>0，分钟级默认 10 分钟） |
 | `stateDir` | 环境变量 `DSH_DEV_WORKFLOW_STATE_DIR` 或 `<插件目录>/.state` | 流程状态持久化目录（默认也在 F 盘插件目录内，不写 C 盘） |
+| `tokenGuard.enabled` | `true` | 是否启用子agent token 守护 |
+| `tokenGuard.compressAt` | `2000000` | 当前累计窗口达到该值触发一次上下文压缩 |
+| `tokenGuard.killAt` | `2500000` | 当前累计窗口达到该值立即 interrupt 终止子agent（须大于 `compressAt`） |
+| `tokenGuard.trackRoot` | `false` | 为 `true` 时同时跟踪所有会话（含 lead 根会话） |
+| `tokenGuard.compactionTrigger` | `"pressure"` | 传给 `compactIfNeeded` 的 trigger；仅 `"context-overflow"` 生效，其余值回退 `"pressure"` |
+| `tokenGuard.maxCompressRetries` | `1` | 压缩失败后最多自动重试次数，`0` 表示不重试 |
+| `tokenGuard.compactMinIntervalEvents` | `1` | 压缩失败后至少间隔多少个 `session/event` 再重试（最小 1） |
+
+`tokenGuard` 下的键也兼容根上的扁平键：`tokenGuardEnabled` / `tokenCompressAt` / `tokenKillAt` / `tokenGuardTrackRoot` / `tokenGuardMaxCompressRetries` / `tokenGuardCompactMinIntervalEvents`（嵌套写法优先）；`compactionTrigger` 仅支持嵌套写法。
 
 状态按根会话 id 持久化为 `<stateDir>/<rootId>.json`（文件名 base64url 编码），插件重启/会话恢复后可继续。
 
@@ -111,27 +132,24 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 ## 已知限制
 
-- **尚未完成真实 DSH 会话端到端验证**：目前只有单元测试（85 个用例）通过；真实评估子agent 调用、Team 任务、`subagent/start`/`subagent/end` 事件归属与独立审核的完整链路尚未在真实 DSH 会话中实测。
+- **尚未完成真实 DSH 会话端到端验证**：目前只有单元测试（7 个文件、106 个用例）通过；真实评估子agent 调用、Team 任务、`subagent/start`/`subagent/end` 事件归属、独立审核以及 token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路尚未在真实 DSH 会话中实测。
 - 开发任务识别基于“工具调用是否修改代码/项目配置/执行写命令”的模式匹配；纯 Markdown 等非代码文档写操作放行。
 - 拦截依赖工具名与参数形状（`write`/`edit`/`apply_patch`、`pwsh`/`bash` 等）；未列入的自定义工具或未知写命令按保守规则处理（`apply_patch` 无路径解析时视为代码写）。
 - 自动审核只在主会话本轮结束时触发；未全部完成或有未补齐证据时不会发起审核（首次证据不足提醒一次，再次停轮即终止并如实汇报）。
 - 需要 `agentTeams` 与 `subagents` 服务，以及支持 `outputSchema` 的 `spawn` provider；缺少任一能力时评估/审核相关路径会报错或被拒绝。
 - 评估与审核子agent目前只读检查，不会自动修改代码；无 UI 面板（使用 DSH 内置任务栏与 Team 任务面板）。
 - 实测空转依赖插件在进程内观察到的 `subagent/start`/`subagent/end` 事件；插件在运行中重载、漏事件或子agent非正常结束时，实测会标记为不完整而不给出误导比例。
+- token 守护同样依赖进程内观察到的事件 usage 与会话注册；插件在子agent运行中重载或 `compaction`/`subagents` 服务缺失时对应压缩/终止不生效（告警一次后降级）。
 - 旧流程状态（早期创建、无 `evaluation`/`metrics` 字段）不会补算评估；`dev_status` 显示旧流程标记，实测指标保持「暂无」。
 
 ## 测试
 
-在插件目录逐个直接运行（本机沙箱禁止 Node test runner 启动子进程，**不能用 `node --test`**）：
+Node.js v24 下用内置 test runner 执行：
 
 ```powershell
-cd F:\DeepseekHarness\dsh-dev-workflow
-node test/shell.test.mjs
-node test/guards.test.mjs
-node test/evaluate.test.mjs
-node test/metrics.test.mjs
-node test/workflow.test.mjs
-node test/plugin.test.mjs
+node --test "dsh-dev-workflow/test/*.test.mjs"
 ```
 
-当前用例数合计 85 个：shell 4、guards 9、evaluate 38、metrics 16、workflow 17、plugin 1。
+或在插件目录 `cd F:\DeepseekHarness\dsh-dev-workflow; node --test test/*.test.mjs`，也可 `npm test --prefix "F:\DeepseekHarness\dsh-dev-workflow"`（等价于 `package.json` 的 `scripts.test`）。单独跑部分文件：`node --test test/token-guard.test.mjs test/plugin.test.mjs`。
+
+当前用例数合计 106 个：shell 4、guards 9、evaluate 38、metrics 16、workflow 17、plugin 1、token-guard 21（Node v24.22.3 实测 `tests 106 / pass 106 / fail 0`）。
