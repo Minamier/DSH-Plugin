@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { isolateProcess } from './test-support.mjs'
+
+isolateProcess('notebook')
 
 let spec
 globalThis.window = { __ModuleLoader__: { load: (value) => { spec = value } } }

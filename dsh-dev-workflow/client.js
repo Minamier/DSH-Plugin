@@ -10,11 +10,15 @@
  *      内置 ui-subagent 以同一 key 注册了「在侧栏打开」箭头（priority 默认 0）。本插件以
  *      priority=-10 注册，按「同 key 取 priority 最小者」规则遮蔽内置项（内置项被
  *      shadow，不渲染、也不因重复注册报错）。owner props 只有 `{itemId,status,dismissOverlay}`；
- *      标准 props 提供 `sessionId`、`useSessions` 等。已结束行（status 非 running/pending）
- *      渲染眼睛按钮：点击隐藏；running 行渲染调用 uiWorkspace.openSession(address) 的箭头
- *      （打开子会话，替代被遮蔽的内置箭头）。
+ *      标准 props 提供 `sessionId`、`useSessions` 等。0.3 状态集合为
+ *      attention/running/waiting/done/failed/canceled/inactive（旧 starting/pending 兼容保留）；
+ *      已结束行渲染眼睛按钮：点击隐藏；运行中行渲染调用 uiWorkspace.openSession(address) 的箭头
+ *      （打开子会话，替代被遮蔽的内置箭头）。0.3 中 SubagentAddress.mode 取
+ *      'one-shot' | 'continuable' | 'unknown'，通过标准 props.useSessions 从
+ *      state.projectionsBySession[*].values.subagentCatalog 按 itemId 解析，取不到时回退 'one-shot'。
  *   2. 隐藏后的呈现（不依赖内置渲染源码）：
- *      - 行本体：给 `li[data-activity-item="<id>"]` / `[data-activity-row="<id>"]` 打
+ *      - 行本体：0.3 中 `<li data-activity-item="<id>">` 内是 `<div data-activity-row="<id>"
+ *        data-activity-status="...">`（li 自身无 status）；给两者打
  *        隐藏属性由本插件负责——在 `conversation.session.header.utilities` 里登记一个常驻
  *        组件，按 props.sessionId 拉取隐藏集合，MutationObserver 给「已结束且隐藏」的行打
  *        `data-dsh-dw-hidden` 属性，并注入只匹配该属性的 CSS（display:none）。
@@ -26,7 +30,9 @@
  *      显示一个隐藏占位 span（保持挂载、不占位，也不干扰标题行 hover 时的手柄）。
  *
  * 持久化：
- *   - 优先宿主 RPC：`ctx.get('connection').rpc.call('/dsh-dev-workflow', 'subagent-hide/list' |
+ *   - 优先宿主 RPC：0.3 客户端 connection 服务仍由 @deepseek-ai/dsh-client-connection 提供，
+ *     `ctx.remote`（Typert ClientRemote）没有自定义插件通用通道，因此继续用
+ *     `ctx.get('connection').rpc.call('/dsh-dev-workflow', 'subagent-hide/list' |
  *     'hide' | 'unhide' | 'set', payload)`（宿主实现见 lib/subagent-hide-rpc.js），
  *     返回 `{ ok:true, value }` / `{ ok:false, error }`。
  *   - connection 不可用 / 未注册 RPC（调用 throw 或返回 non-ok/reject）时降级到 localStorage，
@@ -52,11 +58,17 @@
 var RPC_CHANNEL = '/dsh-dev-workflow'
 var ENDPOINT_PREFIX = 'subagent-hide'
 var STORAGE_PREFIX = 'dsh-dev-workflow:subagent-hide:'
-var RUNNING_STATUSES = ['running', 'starting', 'pending']
+// 0.3.0-rc.2 SessionPanelActivityItemStatus: 'attention' | 'running' | 'waiting' | 'done' | 'failed' | 'canceled' | 'inactive'
+// 保留旧版 starting/pending 以兼容旧宿主与既有测试。
+var RUNNING_STATUSES = ['attention', 'running', 'waiting', 'starting', 'pending']
+var SUBAGENT_MODES = ['one-shot', 'continuable', 'unknown']
 var ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/
 var MAX_ID_LENGTH = 128
 var HIDDEN_ATTR = 'data-dsh-dw-hidden'
 var STYLE_ID = 'dsh-dev-workflow-subagent-hide-style'
+var METRICS_SECTION_ID = 'dsh-dev-workflow-metrics'
+var METRICS_RPC_ENDPOINT = 'workflow/summary'
+var METRICS_REFRESH_MS = 1500
 
 /* ------------------------- 纯逻辑（可单测） ------------------------- */
 
@@ -128,15 +140,264 @@ function countHiddenInSet(hiddenIds) {
   return toHiddenSet(hiddenIds).size
 }
 
-function subagentChildAddress(parentSessionId, childSessionId) {
+function subagentChildAddress(parentSessionId, childSessionId, mode) {
   if (!isValidId(parentSessionId) || !isValidId(childSessionId)) return null
   // UiWorkspace.openSession 接受 SubagentAddress：{ parentSessionId, childSessionId, mode }。
-  // 一次性子智能体（terminal one-shot）mode = 'one-shot'（ui-subagent 的 goto 行即传 entry.mode）。
-  return { parentSessionId: parentSessionId, childSessionId: childSessionId, mode: 'one-shot' }
+  // 0.3 的 mode 为 'one-shot' | 'continuable' | 'unknown'；由调用方解析，缺省回退 'one-shot'。
+  var resolved = SUBAGENT_MODES.indexOf(mode) === -1 ? 'one-shot' : mode
+  return { parentSessionId: parentSessionId, childSessionId: childSessionId, mode: resolved }
+}
+
+/**
+ * 从 0.3 的 SessionListState 中按 itemId 解析子智能体 mode（approve 内置 SubagentRowActions 同源逻辑）。
+ * 遍历 state.projectionsBySession[*].values.subagentCatalog；external 任务无本地会话，返回 undefined。
+ * @returns {'one-shot'|'continuable'|'unknown'|undefined}
+ */
+function subagentModeFromSessions(itemId, sessionsState) {
+  if (!itemId || !sessionsState || !sessionsState.projectionsBySession) return undefined
+  var projections = sessionsState.projectionsBySession
+  var parents = Object.keys(projections)
+  for (var i = 0; i < parents.length; i++) {
+    var snapshot = projections[parents[i]]
+    var catalog = snapshot && snapshot.values && snapshot.values.subagentCatalog
+    if (!Array.isArray(catalog)) continue
+    for (var j = 0; j < catalog.length; j++) {
+      var entry = catalog[j]
+      if (!entry || entry.id !== itemId) continue
+      if (entry.mode === 'external') return undefined
+      return SUBAGENT_MODES.indexOf(entry.mode) === -1 ? undefined : entry.mode
+    }
+  }
+  return undefined
 }
 
 function hiddenStorageKey(parentId) {
   return STORAGE_PREFIX + (parentId || 'unknown')
+}
+
+/* --------------------------- 任务合理率（metrics） --------------------------- */
+
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function metricsText(value) {
+  if (typeof value === 'string' && value !== '') return value
+  if (isFiniteNumber(value)) return String(value)
+  return '—'
+}
+
+/**
+ * 把 workflow/summary 返回值转成会话面板「任务合理率」区块的两行文案。
+ * 无流程（hasFlow !== true）或无数据时返回 null（slot 会自动隐藏空区块）。
+ * @returns {null | Array<{ key: string, content: string, detail: string }>}
+ */
+function formatMetricsRows(summary) {
+  if (!summary || typeof summary !== 'object' || summary.hasFlow !== true) return null
+  var itemStats = summary.itemStats && typeof summary.itemStats === 'object' ? summary.itemStats : null
+  var predicted = summary.predicted && typeof summary.predicted === 'object' ? summary.predicted : null
+  var actual = summary.actual && typeof summary.actual === 'object' ? summary.actual : null
+
+  var predictedRow
+  if (!predicted) {
+    predictedRow = { key: 'predicted', content: '预估任务合理率 —', detail: '暂无可用预估数据' }
+  } else {
+    var packageCount = itemStats && isFiniteNumber(itemStats.total)
+      ? itemStats.total
+      : isFiniteNumber(predicted.packageCount)
+        ? predicted.packageCount
+        : 0
+    predictedRow = {
+      key: 'predicted',
+      content: '预估任务合理率 ' + metricsText(predicted.reasonablePercent),
+      detail: '空转比例 ' + metricsText(predicted.idlePercent) + ' · ' + packageCount + ' 个工作包',
+    }
+  }
+
+  var actualRow
+  if (!actual) {
+    actualRow = { key: 'actual', content: '实测任务合理率 待计算', detail: '待全部模块完成后计算' }
+  } else if (actual.available !== true) {
+    actualRow = {
+      key: 'actual',
+      content: '实测任务合理率 ' + metricsText(actual.reasonablePercent),
+      detail: '暂无可用数据' + (actual.reason ? '（' + actual.reason + '）' : ''),
+    }
+  } else {
+    actualRow = {
+      key: 'actual',
+      content: '实测任务合理率 ' + metricsText(actual.reasonablePercent),
+      detail:
+        '空转比例 ' +
+        metricsText(actual.idlePercent) +
+        ' · ' +
+        (isFiniteNumber(actual.agentCount) ? actual.agentCount : 0) +
+        ' 个执行 agent',
+    }
+  }
+
+  return [predictedRow, actualRow]
+}
+
+/** 区块标题右侧紧凑值（section.actions）：有预估显示「预估 85.7%」，否则实测可用值或「预估 —」；无流程返回 null。 */
+function formatMetricsCompact(summary) {
+  var rows = formatMetricsRows(summary)
+  if (!rows) return null
+  var predicted = summary.predicted && typeof summary.predicted === 'object' ? summary.predicted : null
+  if (predicted) return '预估 ' + metricsText(predicted.reasonablePercent)
+  var actual = summary.actual && typeof summary.actual === 'object' ? summary.actual : null
+  if (actual && actual.available === true) return '实测 ' + metricsText(actual.reasonablePercent)
+  return '预估 —'
+}
+
+function sameSummary(a, b) {
+  if (a === b) return true
+  if (!a || !b) return false
+  try {
+    return JSON.stringify(a) === JSON.stringify(b)
+  } catch (err) {
+    return false
+  }
+}
+
+/**
+ * 任务合理率摘要 store：按 sessionId 缓存最近一次成功结果，并在有订阅者时定时轮询。
+ * - connection 每次调用时经惰性 getter 读取（可能晚就绪 / 抛错 / 为空；
+ *   失败或非 ok 时保留上次数据，不抛错、不打印日志）。
+ * - 最后一个订阅者取消订阅后清理 interval；dispose() 清理全部。
+ */
+function createMetricsStore(getConnection, options) {
+  var opts = options && typeof options === 'object' ? options : {}
+  var intervalMs = isFiniteNumber(opts.intervalMs) && opts.intervalMs > 0 ? opts.intervalMs : METRICS_REFRESH_MS
+  var schedule = typeof opts.setInterval === 'function'
+    ? opts.setInterval
+    : typeof setInterval === 'function'
+      ? setInterval
+      : null
+  var cancel = typeof opts.clearInterval === 'function'
+    ? opts.clearInterval
+    : typeof clearInterval === 'function'
+      ? clearInterval
+      : null
+  var entries = new Map()
+
+  function readConnection() {
+    try {
+      return typeof getConnection === 'function' ? getConnection() : getConnection
+    } catch (err) {
+      return undefined
+    }
+  }
+
+  function rpcSummary(sessionId) {
+    var conn = readConnection()
+    if (!conn || !conn.rpc || typeof conn.rpc.call !== 'function') return Promise.resolve(null)
+    var call
+    try {
+      call = conn.rpc.call(RPC_CHANNEL, METRICS_RPC_ENDPOINT, { sessionId: sessionId })
+    } catch (err) {
+      return Promise.resolve(null)
+    }
+    return Promise.resolve(call).then(
+      function (result) {
+        if (result && result.ok === true && result.value && typeof result.value === 'object') return result.value
+        return null
+      },
+      function () {
+        return null
+      },
+    )
+  }
+
+  function entryFor(sessionId) {
+    var entry = entries.get(sessionId)
+    if (!entry) {
+      entry = { sessionId: sessionId, summary: null, listeners: new Set(), timer: null, inflight: null, disposed: false }
+      entries.set(sessionId, entry)
+    }
+    return entry
+  }
+
+  function stopTimer(entry) {
+    if (entry.timer !== null && cancel) {
+      try {
+        cancel(entry.timer)
+      } catch (err) {
+        /* 清理失败不影响卸载 */
+      }
+    }
+    entry.timer = null
+  }
+
+  function notify(entry) {
+    var listeners = []
+    entry.listeners.forEach(function (fn) {
+      listeners.push(fn)
+    })
+    for (var i = 0; i < listeners.length; i++) {
+      try {
+        listeners[i](entry.summary)
+      } catch (err) {
+        /* 单个订阅者异常不影响其它 */
+      }
+    }
+  }
+
+  function fetchEntry(entry) {
+    if (entry.disposed) return Promise.resolve(entry.summary)
+    if (entry.inflight) return entry.inflight
+    var pending = rpcSummary(entry.sessionId).then(
+      function (summary) {
+        entry.inflight = null
+        if (entry.disposed || !summary) return entry.summary
+        if (!sameSummary(entry.summary, summary)) {
+          entry.summary = summary
+          notify(entry)
+        }
+        return entry.summary
+      },
+      function () {
+        entry.inflight = null
+        return entry.summary
+      },
+    )
+    entry.inflight = pending
+    return pending
+  }
+
+  return {
+    get: function (sessionId) {
+      if (!sessionId) return null
+      var entry = entries.get(sessionId)
+      return entry ? entry.summary : null
+    },
+    refresh: function (sessionId) {
+      if (!sessionId) return Promise.resolve(null)
+      return fetchEntry(entryFor(sessionId))
+    },
+    subscribe: function (sessionId, listener) {
+      if (!sessionId || typeof listener !== 'function') return function () {}
+      var entry = entryFor(sessionId)
+      entry.listeners.add(listener)
+      if (entry.timer === null && schedule) {
+        entry.timer = schedule(function () {
+          if (!entry.disposed) fetchEntry(entry)
+        }, intervalMs)
+      }
+      fetchEntry(entry)
+      return function () {
+        entry.listeners.delete(listener)
+        if (entry.listeners.size === 0) stopTimer(entry)
+      }
+    },
+    dispose: function () {
+      entries.forEach(function (entry) {
+        entry.disposed = true
+        entry.listeners.clear()
+        stopTimer(entry)
+      })
+    },
+  }
 }
 
 /* ------------------------------- localStorage ------------------------------ */
@@ -208,10 +469,17 @@ function createHideStore(connection, fallback) {
   }
 
   function rpcCall(endpoint, payload) {
-    if (!connection || !connection.rpc || typeof connection.rpc.call !== 'function') return Promise.resolve(null)
+    // connection 可以是连接对象，也可以是惰性 getter：0.3 启动时序里 connection 可能晚于本插件 apply 就绪。
+    var conn
+    try {
+      conn = typeof connection === 'function' ? connection() : connection
+    } catch (err) {
+      conn = undefined
+    }
+    if (!conn || !conn.rpc || typeof conn.rpc.call !== 'function') return Promise.resolve(null)
     var call
     try {
-      call = connection.rpc.call(RPC_CHANNEL, ENDPOINT_PREFIX + '/' + endpoint, payload)
+      call = conn.rpc.call(RPC_CHANNEL, ENDPOINT_PREFIX + '/' + endpoint, payload)
     } catch (err) {
       return Promise.resolve(null)
     }
@@ -342,19 +610,36 @@ function createDomHider() {
       styleEl = doc.createElement('style')
       styleEl.id = STYLE_ID
       styleEl.textContent =
-        'li[data-activity-item][' + HIDDEN_ATTR + ']{display:none!important}' +
-        'div[data-activity-row][' + HIDDEN_ATTR + ']{display:none!important}'
+        '[data-activity-item][' + HIDDEN_ATTR + ']{display:none!important}' +
+        '[data-activity-row][' + HIDDEN_ATTR + ']{display:none!important}'
       doc.head.appendChild(styleEl)
     }
   }
 
+  function statusOfNode(node) {
+    var status = node.getAttribute('data-activity-status')
+    if (status) return status
+    // 0.3: li[data-activity-item] 自身无 status，status 在内部 div[data-activity-row] 上。
+    if (node.hasAttribute('data-activity-item') && typeof node.querySelector === 'function') {
+      var row = node.querySelector('[data-activity-row]')
+      if (row) return row.getAttribute('data-activity-status') || undefined
+      // 行尚未挂载出 status 时，不提前隐藏 li，等待 row 出现或属性变化触发重扫，避免把运行中的行闪隐。
+      return '__pending__'
+    }
+    return undefined
+  }
+
   function apply() {
     if (!doc || !doc.querySelectorAll) return
-    var nodes = doc.querySelectorAll('li[data-activity-item], div[data-activity-row]')
+    var nodes = doc.querySelectorAll('[data-activity-item], [data-activity-row]')
     for (var i = 0; i < nodes.length; i++) {
       var node = nodes[i]
       var id = node.getAttribute('data-activity-item') || node.getAttribute('data-activity-row')
-      var status = node.getAttribute('data-activity-status') || undefined
+      var status = statusOfNode(node)
+      if (status === '__pending__') {
+        if (node.hasAttribute(HIDDEN_ATTR)) node.removeAttribute(HIDDEN_ATTR)
+        continue
+      }
       var shouldHide = !!(
         id &&
         currentHidden.has(id) &&
@@ -374,7 +659,14 @@ function createDomHider() {
       apply()
     })
     var root = doc.body || doc.documentElement
-    if (root) observer.observe(root, { childList: true, subtree: true })
+    if (root) {
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-activity-status', 'data-activity-item', 'data-activity-row'],
+      })
+    }
   }
 
   return {
@@ -482,6 +774,14 @@ function createRowActions(React, hideStore, icons, ctx) {
     var sessionId = props.sessionId
     useStoreVersion(React, hideStore)
 
+    // 标准 props.useSessions 在所有 slot 组件可用（0.3 ui-session GlobalStandardProps）；hook 必须无条件调用。
+    var resolvedMode = ''
+    if (typeof props.useSessions === 'function') {
+      resolvedMode = props.useSessions(function (state) {
+        return subagentModeFromSessions(itemId, state) || ''
+      })
+    }
+
     React.useEffect(
       function () {
         if (sessionId) hideStore.refresh(sessionId)
@@ -491,7 +791,7 @@ function createRowActions(React, hideStore, icons, ctx) {
 
     if (isRunningStatus(status)) {
       // 运行中：不可隐藏。渲染一个打开子会话的箭头（替代被遮蔽的内置箭头）。
-      var address = subagentChildAddress(sessionId, itemId)
+      var address = subagentChildAddress(sessionId, itemId, resolvedMode || 'one-shot')
       return React.createElement(
         'button',
         {
@@ -603,13 +903,92 @@ function createHideDriver(React, hideStore, domHider) {
   }
 }
 
+/** 订阅指定会话的任务合理率摘要；sessionId 变化时重新订阅（触发立即拉取并重建定时器），卸载/切换时清理。 */
+function useMetricsSummary(React, store, sessionId) {
+  var pair = React.useState(function () {
+    return { sessionId: sessionId || null, summary: sessionId ? store.get(sessionId) : null }
+  })
+  var state = pair[0]
+  var setState = pair[1]
+  React.useEffect(
+    function () {
+      var sid = sessionId || null
+      if (!sid) {
+        setState({ sessionId: null, summary: null })
+        return undefined
+      }
+      setState({ sessionId: sid, summary: store.get(sid) })
+      return store.subscribe(sid, function (summary) {
+        setState({ sessionId: sid, summary: summary })
+      })
+    },
+    [sessionId, store],
+  )
+  if (!sessionId || !state || state.sessionId !== sessionId) return null
+  return state.summary
+}
+
+/**
+ * 会话面板区块「任务合理率」（conversation.session.panel.section，id=dsh-dev-workflow-metrics）。
+ * 无流程或无数据时返回 null，slot 随之隐藏标题。
+ */
+function createMetricsSection(React, store) {
+  return function WorkflowMetricsSection(props) {
+    var sessionId = props && props.sessionId
+    var summary = useMetricsSummary(React, store, sessionId)
+    var rows = formatMetricsRows(summary)
+    if (!rows) return null
+    var nodes = []
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i]
+      nodes.push(
+        React.createElement(
+          'div',
+          { key: row.key, 'data-session-panel-row': '', 'data-dsh-dw-metrics-row': row.key },
+          React.createElement(
+            'div',
+            { 'data-row-part': 'body' },
+            React.createElement(
+              'div',
+              { 'data-row-part': 'lines' },
+              React.createElement('div', { 'data-row-part': 'content' }, row.content),
+              React.createElement('div', { 'data-row-part': 'detail' }, row.detail),
+            ),
+          ),
+        ),
+      )
+    }
+    if (React.Fragment) return React.createElement(React.Fragment, null, nodes)
+    return nodes
+  }
+}
+
+/** 区块标题右侧紧凑值（conversation.session.panel.section.actions，key=dsh-dev-workflow-metrics），复用同一 store 不重复轮询。 */
+function createMetricsSectionActions(React, store) {
+  return function WorkflowMetricsActions(props) {
+    var sessionId = props && props.sessionId
+    var summary = useMetricsSummary(React, store, sessionId)
+    var compact = formatMetricsCompact(summary)
+    if (!compact) return null
+    return React.createElement('span', { 'data-dsh-dw-metrics-compact': '', title: compact }, compact)
+  }
+}
+
 /* ---------------------------------- 插件入口 -------------------------------- */
 
 function apply(ctx, req, moduleLogic) {
   var React = req('react')
-  var connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
+  // 惰性读取：0.3 客户端 connection 服务的就绪时序可能晚于本插件 apply；未就绪时 hideStore 走 localStorage 降级。
+  var getConnection = function () {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get('connection') : undefined
+    } catch (err) {
+      return undefined
+    }
+  }
   var fallback = createLocalHiddenStorage(typeof window !== 'undefined' ? window : undefined)
-  var hideStore = moduleLogic.createHideStore(connection, fallback)
+  var hideStore = moduleLogic.createHideStore(getConnection, fallback)
+  var metricsStore = moduleLogic.createMetricsStore(getConnection)
   var icons = moduleLogic.createIcons(React)
   var domHider = moduleLogic.createDomHider()
 
@@ -670,8 +1049,39 @@ function apply(ctx, req, moduleLogic) {
   ctx.effect(function () {
     return function () {
       domHider.dispose()
+      metricsStore.dispose()
     }
   }, 'dsh-dev-workflow: subagent hide cleanup')
+
+  // 5) 会话面板区块：任务合理率（预估/实测），经 workflow/summary RPC 拉取。
+  var MetricsSection = moduleLogic.createMetricsSection(React, metricsStore)
+  ctx.effect(function () {
+    return ctx.slots.inject('conversation.session.panel.section', function () {
+      return ctx.slots.register(
+        {
+          name: 'conversation.session.panel.section',
+          id: METRICS_SECTION_ID,
+          order: 150,
+          label: '任务合理率',
+        },
+        MetricsSection,
+      )
+    })
+  }, 'dsh-dev-workflow: workflow metrics section')
+
+  // 6) 区块标题右侧紧凑值：与区块共用 store（同一次轮询结果），不额外发请求。
+  var MetricsActions = moduleLogic.createMetricsSectionActions(React, metricsStore)
+  ctx.effect(function () {
+    return ctx.slots.inject('conversation.session.panel.section.actions', function () {
+      return ctx.slots.register(
+        {
+          name: 'conversation.session.panel.section.actions',
+          key: METRICS_SECTION_ID,
+        },
+        MetricsActions,
+      )
+    })
+  }, 'dsh-dev-workflow: workflow metrics section actions')
 }
 
 /* ---------------------------------- 导出 ----------------------------------- */
@@ -686,6 +1096,7 @@ function apply(ctx, req, moduleLogic) {
     countHiddenSubagents: countHiddenSubagents,
     countHiddenInSet: countHiddenInSet,
     subagentChildAddress: subagentChildAddress,
+    subagentModeFromSessions: subagentModeFromSessions,
     hiddenStorageKey: hiddenStorageKey,
     createLocalHiddenStorage: createLocalHiddenStorage,
     createHideStore: createHideStore,
@@ -695,6 +1106,12 @@ function apply(ctx, req, moduleLogic) {
     createSectionActions: createSectionActions,
     createHideDriver: createHideDriver,
     useStoreVersion: useStoreVersion,
+    formatMetricsRows: formatMetricsRows,
+    formatMetricsCompact: formatMetricsCompact,
+    createMetricsStore: createMetricsStore,
+    useMetricsSummary: useMetricsSummary,
+    createMetricsSection: createMetricsSection,
+    createMetricsSectionActions: createMetricsSectionActions,
   }
   window.__ModuleLoader__.load({
     id: 'dsh-dev-workflow',

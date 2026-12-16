@@ -21,6 +21,7 @@
  *    - totalWindowMinutes = n * makespanMinutes。
  *    - idleRatio = (n * makespan - sum(est)) / (n * makespan) = 1 - sum(est) / (n * makespan)，
  *      取值夹在 0..1（无依赖并行 10/5/5 → 1/3；链式 10→10 → 1/2）。
+ *    - reasonableRatio（任务合理率）= 1 - idleRatio，取值夹在 0..1。
  *    - 空数组（没有任何任务包）返回 null；非数组抛 MetricsError。
  *
  * 2) 实测空转 createActualMetrics(runs)
@@ -34,20 +35,26 @@
  *    - busyMs = 所有 run 的 (endedAt - startedAt) 之和（即每个 agentId 的 busy 总和）。
  *    - totalWindowMs = n * makespanMs。
  *    - idleRatio = 1 - busyMs / (n * makespanMs)，取值夹在 0..1。
+ *    - reasonableRatio（任务合理率）= 1 - idleRatio，取值夹在 0..1；idleRatio 为 null 时也为 null。
  *      （注意：同一 agent 若传入重叠的 run，busy 会重复相加；调用方需保证同一 agent 的
  *       run 在时间上不重叠。）
  *    - 空数组返回 null；非数组抛 MetricsError。
  *    - 任意 run 缺失 agentId/开始/结束时间、标记 complete === false，或时间非法
  *      （非数字/NaN/Infinity/负数/end < start）时：
  *      返回 complete:false、idleRatio:null、makespanMs:null、busyMs:null、totalWindowMs:null，
+ *      reasonableRatio:null，
  *      并带 agentCount（能识别出的 distinct agentId 数）、runCount、missingCount（缺失/未完成
  *      条数）、invalidCount（时间非法条数）与中文 reason，绝不给出误导性的空转数值。
  *    - 所有 run 合法但 makespanMs === 0（所有 run 起止时间相同）时：返回 complete:true、
- *      idleRatio:null、makespanMs:0、busyMs:0、totalWindowMs:0 与中文 reason（空转比例无定义）。
+ *      idleRatio:null、reasonableRatio:null、makespanMs:0、busyMs:0、totalWindowMs:0 与中文 reason（空转比例无定义）。
  *
  * 3) 展示辅助
  *    - formatIdlePercent(value)：value 可为 0..1 的比例数字或指标对象（读取其 idleRatio）；
  *      固定保留一位小数，如 0.1234 → "12.3%"；null/非数字/超出 0..1 返回 "—"。
+ *    - formatReasonablePercent(value)：value 可为 0..1 的任务合理率数字或指标对象；对象优先
+ *      读取合法的 reasonableRatio，缺失/非法时若 idleRatio 是 0..1 的有限数字则按 1 - idleRatio
+ *      推导（兼容升级前持久化的旧指标对象）。固定保留一位小数，如 0.8766 → "87.7%"；
+ *      null/非数字/超出 0..1 返回 "—"。
  *    - describeMetrics(metrics)：返回中文摘要（含 agent 数、makespan、busy、是否完整），
  *      预估/实测与 null 均可格式化，供 dev_status 展示。
  */
@@ -71,6 +78,12 @@ function clampRatio(value) {
 /** 判断是否为非空字符串（仅用于 id / agentId 合法性校验）。 */
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== ''
+}
+
+/** 任务合理率 = 1 - 空转比例（夹在 0..1）；空转比例缺失/非数字时返回 null。 */
+function reasonableRatioFromIdle(idleRatio) {
+  if (typeof idleRatio !== 'number' || !Number.isFinite(idleRatio)) return null
+  return clampRatio(1 - idleRatio)
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +205,7 @@ function computeCriticalPath(nodes) {
  * @returns {null | {
  *   kind: 'predicted',
  *   idleRatio: number,
+ *   reasonableRatio: number,
  *   agentCount: number,
  *   packageCount: number,
  *   makespanMinutes: number,
@@ -215,6 +229,7 @@ export function createPredictedMetrics(items) {
   return {
     kind: 'predicted',
     idleRatio,
+    reasonableRatio: reasonableRatioFromIdle(idleRatio),
     agentCount,
     packageCount: agentCount,
     makespanMinutes,
@@ -236,6 +251,7 @@ export function createPredictedMetrics(items) {
  * @returns {null | {
  *   kind: 'actual',
  *   idleRatio: number | null,
+ *   reasonableRatio: number | null,
  *   agentCount: number,
  *   runCount: number,
  *   makespanMs: number | null,
@@ -326,6 +342,7 @@ export function createActualMetrics(runs) {
     return {
       kind: 'actual',
       idleRatio: null,
+      reasonableRatio: null,
       agentCount: agentIds.size,
       runCount: runs.length,
       makespanMs: null,
@@ -355,6 +372,7 @@ export function createActualMetrics(runs) {
     return {
       kind: 'actual',
       idleRatio: null,
+      reasonableRatio: null,
       agentCount,
       runCount: runs.length,
       makespanMs: 0,
@@ -373,6 +391,7 @@ export function createActualMetrics(runs) {
   return {
     kind: 'actual',
     idleRatio,
+    reasonableRatio: reasonableRatioFromIdle(idleRatio),
     agentCount,
     runCount: runs.length,
     makespanMs,
@@ -400,6 +419,29 @@ export function formatIdlePercent(value) {
   if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
     return '—'
   }
+  return `${(ratio * 100).toFixed(1)}%`
+}
+
+/**
+ * 格式化任务合理率：固定一位小数，如 0.8766 → "87.7%"。
+ * 数字入参即合理率本身（0..1）。对象入参优先取合法的 reasonableRatio；若 reasonableRatio
+ * 缺失或非法，但 idleRatio 是 0..1 的有限数字，则按 1 - idleRatio 推导（与 reasonableRatioFromIdle
+ * 一致，兼容升级前持久化的旧指标对象，如 { idleRatio: 0.1234 } → "87.7%"）。
+ * null/非数字/超出 0..1（且无法推导）返回 "—"。
+ * @param {number | { reasonableRatio?: number | null, idleRatio?: number | null } | null | undefined} value
+ * @returns {string}
+ */
+export function formatReasonablePercent(value) {
+  let ratio = value !== null && typeof value === 'object' ? value.reasonableRatio : value
+  const isValidRatio = (candidate) =>
+    typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0 && candidate <= 1
+  if (!isValidRatio(ratio) && value !== null && typeof value === 'object') {
+    // 兼容升级前持久化的旧指标对象：没有 reasonableRatio，但保留了 idleRatio。
+    if (isValidRatio(value.idleRatio)) {
+      ratio = reasonableRatioFromIdle(value.idleRatio)
+    }
+  }
+  if (!isValidRatio(ratio)) return '—'
   return `${(ratio * 100).toFixed(1)}%`
 }
 

@@ -7,8 +7,11 @@ import { newBase, pathFor, saveBase, loadBase } from '../lib/store.js'
 import { diaryBaseFor, writeDiary } from '../lib/state.js'
 import { readDiaryReplies, submitDiaryReply, replyPrompt } from '../lib/diary-replies.js'
 import { createHandler } from '../lib/routes.js'
+import { isolateProcess } from './test-support.mjs'
 
-const cwd = await mkdtemp(join(tmpdir(), 'diary-replies-'))
+const isolation = isolateProcess('diary-replies')
+const cwd = isolation.globalRoot
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
 try {
   const session = 'reply-owner'
   const baseId = diaryBaseFor(session)

@@ -6,6 +6,9 @@
 //
 // Run: node test/test-left-entry.mjs
 import assert from 'node:assert/strict'
+import { isolateProcess } from './test-support.mjs'
+
+isolateProcess('left-entry')
 
 let spec
 globalThis.window = { __ModuleLoader__: { load: (value) => { spec = value } } }
@@ -96,20 +99,28 @@ assert.equal(pick({ ids: [], byId: { a: { id: 'a', retainedBy: { mainView: 1 } }
 assert.equal(pick({ ids: ['a'], byId: { a: { id: 'a', retainedBy: { mainView: -1 } } } }), null,
   'negative retention counts are not a main view')
 
-// --- MainPanel：有会话才挂 Body，否则空态 -----------------------------------------
+// --- MainPanel：知识库是全局的，无会话/缺 useSessions 也渲染全局 iframe -----------------
 
 const { MainPanel, NoSession } = client.__logic
+assert.equal(typeof NoSession, 'function', 'NoSession stays exported for compatibility')
+const findIframe = (tree) => tree && (tree.type === 'iframe'
+  ? tree
+  : (tree.children || []).find((child) => child && child.type === 'iframe')
+    || (Array.isArray(tree.props && tree.props.children) ? tree.props.children.find((child) => child && child.type === 'iframe') : null)
+    || findIframe((tree.children || []).find((child) => child && typeof child === 'object')))
 const empty = MainPanel({ useSessions: (selector) => selector({ ids: [], byId: {} }) })
-assert.equal(empty.type, NoSession, 'no current Session renders the empty state')
+assert.notEqual(empty.type, NoSession, 'no current Session must not render the old empty state')
+const emptyIframe = findIframe(empty)
+assert.ok(emptyIframe, 'no current Session still renders the global panel iframe')
+assert.equal(emptyIframe.props.src, '/dsh-dev-knowledge/panel', 'without a Session the iframe points at the global panel route, no workspace/session parameter')
 const live = MainPanel({
   useSessions: (selector) => selector({ ids: ['main'], byId: { main: { id: 'main', retainedBy: { mainView: 1 } } } }),
 })
-assert.notEqual(live.type, NoSession, 'with a current Session the panel renders the iframe, not the empty state')
-const wrap = live.type === 'iframe' ? live : (live.children || []).find((child) => child && child.type === 'iframe') || (Array.isArray(live.props && live.props.children) ? live.props.children.find((child) => child && child.type === 'iframe') : null)
+const wrap = findIframe(live)
 assert.ok(wrap, 'with a current Session the panel renders the demo iframe')
-assert.equal(wrap.props.src, '/dsh-dev-knowledge/panel?session=main', 'the iframe points at the host panel route for the resolved Session')
+assert.equal(wrap.props.src, '/dsh-dev-knowledge/panel?session=main', 'with a Session the iframe carries only the optional session parameter for diary routing')
+const missing = MainPanel({})
+assert.notEqual(missing.type, NoSession, 'missing useSessions must not throw or render the empty state')
+assert.equal(findIframe(missing).props.src, '/dsh-dev-knowledge/panel', 'missing useSessions still points at the global panel')
 
-// 没有 useSessions（宿主尚未注入）时也不抛错，走空态。
-assert.equal(MainPanel({}).type, NoSession, 'missing useSessions degrades to the empty state')
-
-console.log('left entry: registration id/key/label/order, icon size, Session selection, empty vs live panel passed')
+console.log('left entry: registration id/key/label/order, icon size, Session selection, global iframe without Session passed')

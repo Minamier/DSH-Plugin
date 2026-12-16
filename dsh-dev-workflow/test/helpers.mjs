@@ -1,13 +1,41 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const TEST_TMP_ROOT = path.join(PLUGIN_ROOT, '.tmp')
+
+/**
+ * 解析测试临时目录根（非 C 盘，插件红线禁止写 C 盘）：
+ *   1) 环境变量 DSH_DEV_WORKFLOW_TEST_TMP（显式指定时优先，仍校验非 C 盘）；
+ *   2) 插件目录下的 `test-artifacts/.tmp`（默认，位于仓库已忽略的 test-artifacts/ 下，不污染工作树）；
+ *   3) 插件目录下的 `.tmp`；
+ *   4) 系统临时目录 os.tmpdir()，仅当它不在 C 盘时使用（Windows 上通常是 C 盘，会被跳过）。
+ * 若所有候选都在 C 盘则抛错，提示设置 DSH_DEV_WORKFLOW_TEST_TMP 到非 C 盘目录。
+ */
+export function resolveTestTmpRoot() {
+  const candidates = []
+  const envDir = process.env.DSH_DEV_WORKFLOW_TEST_TMP
+  if (typeof envDir === 'string' && envDir.trim()) candidates.push(path.resolve(envDir.trim()))
+  candidates.push(path.join(PLUGIN_ROOT, 'test-artifacts', '.tmp'))
+  candidates.push(path.join(PLUGIN_ROOT, '.tmp'))
+  const systemTmp = os.tmpdir()
+  if (systemTmp) candidates.push(path.resolve(systemTmp))
+  const isCDrive = (dir) => /^c:/i.test(dir)
+  const usable = candidates.find((dir) => !isCDrive(dir))
+  if (!usable) {
+    throw new Error(
+      `找不到非 C 盘的测试临时目录（候选全部位于 C 盘：${candidates.join(', ')}）；`
+      + '请设置 DSH_DEV_WORKFLOW_TEST_TMP 指向 F 盘等非 C 盘目录',
+    )
+  }
+  return usable
+}
 
 export function makeTmp(t, prefix = 'dsh-dev-workflow-') {
-  fs.mkdirSync(TEST_TMP_ROOT, { recursive: true })
-  const dir = fs.mkdtempSync(path.join(TEST_TMP_ROOT, prefix))
+  const root = resolveTestTmpRoot()
+  fs.mkdirSync(root, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(root, prefix))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return dir
 }

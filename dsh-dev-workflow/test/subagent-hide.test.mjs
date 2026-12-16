@@ -33,17 +33,18 @@ import {
   handleSubagentHideRpc,
   registerSubagentHideRpc,
 } from '../lib/subagent-hide-rpc.js'
+import { resolveTestTmpRoot } from './helpers.mjs'
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CLIENT_JS = path.join(PLUGIN_ROOT, 'client.js')
 
 /**
  * 在非 C 盘临时目录下创建存储目录并注册清理。
- * 注意：Windows 的 os.tmpdir() 在 C 盘，本插件红线禁止写 C 盘，所以不使用 os.tmpdir()。
+ * 默认落在插件内 `.tmp/`（由 helpers.resolveTestTmpRoot 解析，可用环境变量
+ * DSH_DEV_WORKFLOW_TEST_TMP 覆盖），不依赖 H:\_tmp 这类外部目录；仍是红线禁止的 C 盘时抛错。
  */
 function makeStoreDir(t, prefix = 'subagent-hide-') {
-  const base = process.env.DSH_DEV_WORKFLOW_TEST_TMP
-    || 'H:\\_tmp\\td\\store'
+  const base = resolveTestTmpRoot()
   fs.mkdirSync(base, { recursive: true })
   const dir = fs.mkdtempSync(path.join(base, prefix))
   assert.ok(!/^C:/i.test(dir), `临时目录不得位于 C 盘：${dir}`)

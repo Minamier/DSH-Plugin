@@ -15,6 +15,8 @@
  * whole workspaceFiles namespace — `list`, `read`, `readBytes`, `stat`, `changes` — even
  * though the owning package's own published view picks only two of them. Paths are resolved
  * against the Session's workspace, so everything lives under `<workspace>/.dsh-dev-knowledge/`.
+ * DSH 0.3 returns unary results as RemoteResult envelopes (`{ok:true,value}` / `{ok:false,error}`)
+ * and streams `changes` frames as `{kind:'ready'}` followed by `{kind:'change', change}`.
  *
  * Load failures render in the panel instead of vanishing into the console: a blank pane is
  * the hardest thing to diagnose from a screenshot.
@@ -2079,9 +2081,13 @@ function estimateBox(node) {
       return { x: mid.x + nx * wanted * 2, y: mid.y + ny * wanted * 2 };
     }
 
-    /** A RemoteResult may arrive as {value} or bare; either way a failure must be thrown. */
+    /**
+     * Unwrap a RemoteResult. DSH 0.3 answers `{ok:true, value}` or `{ok:false, error}`; older
+     * hosts sent `{value}` / `{error}` or a bare value. Either way a failure must be thrown.
+     */
     function unwrap(result) {
       if (result && typeof result === 'object') {
+        if (result.ok === false) throw result.error || new Error('remote call failed');
         if (result.error) throw result.error;
         if ('value' in result) return result.value;
       }
@@ -5955,16 +5961,49 @@ function estimateBox(node) {
         if (!REMOTE || !sessionId || !REMOTE.workspaceFiles.changes) return undefined;
         const controller = new AbortController();
         let timer = null;
-        let lastVersion = null;
+        let stream = null;
+        const schedule = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => setTick((value) => value + 1), 250);
+        };
+        const onFrame = (frame) => {
+          if (!frame || typeof frame !== 'object') return;
+          // DSH 0.3 sends `ready` once, then `change` frames carrying `change.version` (or
+          // `change.absent`); older hosts sent a flat `changed` frame. Both mean "relist".
+          if (frame.kind !== 'change' && frame.kind !== 'changed') return;
+          // A directory watch only says "something under it may have moved"; relisting is the
+          // only way to see which file changed, so coalesce and refresh rather than dedupe.
+          schedule();
+        };
         (async () => {
           try {
+            // DSH 0.3's supervised `$stream` restores the logical watch after carrier loss.
+            // It refuses connections that cannot answer (`interactions === 'none'`), so keep
+            // the plain generated stream as the fallback.
+            if (typeof REMOTE.$stream === 'function') {
+              try {
+                stream = REMOTE.$stream({
+                  name: 'dev-knowledge file changes',
+                  open: (signal) => REMOTE.workspaceFiles.changes(sessionId, DIR, signal),
+                  ended: () => new Error('dev-knowledge file changes stream ended'),
+                });
+              } catch {
+                stream = null;
+              }
+            }
+            if (stream) {
+              for await (const item of stream) {
+                const frame = item && item.value;
+                if (!frame || typeof frame !== 'object') continue;
+                if (typeof item.accept === 'function') item.accept();
+                onFrame(frame);
+              }
+              return;
+            }
             const frames = REMOTE.workspaceFiles.changes(sessionId, DIR, controller.signal);
             for await (const frame of frames) {
-              if (!frame || frame.kind !== 'changed') continue;
-              if (frame.version !== undefined && frame.version === lastVersion) continue;
-              lastVersion = frame.version === undefined ? null : frame.version;
-              clearTimeout(timer);
-              timer = setTimeout(() => setTick((value) => value + 1), 250);
+              if (controller.signal.aborted) break;
+              onFrame(frame);
             }
           } catch {
             // The feed ends when the panel unmounts, and a broken feed must not break the
@@ -5974,6 +6013,9 @@ function estimateBox(node) {
         return () => {
           clearTimeout(timer);
           controller.abort();
+          if (stream && typeof stream.dispose === 'function') {
+            void Promise.resolve(stream.dispose()).catch(() => {});
+          }
         };
       }, [sessionId]);
 
@@ -7181,20 +7223,21 @@ function estimateBox(node) {
     /**
      * 左侧「中枢苏达」主面板的适配壳。
      *
-     * `main` 是无 Session 绑定的 root keyed slot，因此当前会话只能从标准 prop `useSessions`
-     * 里取；`Body` 需要 sessionId 发请求，所以取到才挂载。没有当前会话就显示空态，不去猜
-     * 别的工作区。
+     * 知识库是插件自身的全局数据，不随工作区或会话变化：面板固定指向全局 `/dsh-dev-knowledge/panel`，
+     * 没有当前会话也照常渲染，只把会话 id 作为可选参数带上（日记 / 会话开关用）。
+     * `main` 是无 Session 绑定的 root keyed slot，当前会话仍从标准 prop `useSessions` 里取。
      */
     function MainPanel({ useSessions }) {
       const sessionId = typeof useSessions === 'function'
         ? useSessions(pickMainSession)
         : null;
-      if (!sessionId) return h(NoSession);
-      // The panel is demo.html served by the host with this workspace's data injected into
+      // 没有会话也要渲染：不依赖工作区。session 仅用于日记/会话开关，可缺省。
+      const src = PREFIX + '/panel' + (sessionId ? '?session=' + encodeURIComponent(sessionId) : '');
+      // The panel is demo.html served by the host with the global knowledge data injected into
       // #demo-data. A same-origin iframe keeps demo.html untouched and reuses its UI as-is.
       return h('div', { style: { width: '100%', height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } },
         h('iframe', {
-          src: PREFIX + '/panel?session=' + encodeURIComponent(sessionId),
+          src,
           title: '中枢苏达',
           style: { border: 0, width: '100%', height: '100%', display: 'block', flex: 1, minHeight: 0 },
         }),
@@ -7241,20 +7284,18 @@ function estimateBox(node) {
       }
     }
 
-    /**
+/**
      * The Knowledge base section of the app's Settings.
      *
-     * One row per workspace, each with a pill per base. A pill writes the workspace default — what every
-     * session in that workspace inherits — rather than one session's own list, because a settings page is
-     * the wrong place to decide something about a session that is not open.
-     *
-     * The section reads the host's workspace list rather than any path: the browser picks from that list
-     * and the host resolves the pick, which is how this plugin has named workspaces since its first route.
+     * 知识库属于「中枢苏达」插件：数据随插件打包、全局共享，不随工作区变化。设置页只有一份全局配置，
+     * 不再按工作区列出多个知识库。这里仍读取宿主的 `/workspaces` 接口（保持旧形状兼容），取其中的
+     * 全局条目；新宿主会返回单一全局条目（或带 global 标记），缺字段时逐项容错。
      */
     function KnowledgeSettings() {
       const [status, setStatus] = React.useState('loading');
       const [problem, setProblem] = React.useState(null);
-      const [workspaces, setWorkspaces] = React.useState([]);
+      const [globalEntry, setGlobalEntry] = React.useState(null);
+      const [globalPath, setGlobalPath] = React.useState('');
       const [busy, setBusy] = React.useState(null);
 
       const load = React.useCallback(async () => {
@@ -7262,7 +7303,42 @@ function estimateBox(node) {
           const response = await fetch(PREFIX + '/workspaces');
           const payload = await response.json().catch(() => ({}));
           if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
-          setWorkspaces(Array.isArray(payload.workspaces) ? payload.workspaces : []);
+          const list = Array.isArray(payload.workspaces)
+            ? payload.workspaces.filter((entry) => entry && typeof entry === 'object')
+            : [];
+          // 新宿主：单一全局条目，或带 global/scope 标记。旧宿主：可能仍是多工作区，退而取与插件目录
+          // 同名的那一份，其次取第一份 —— 无论哪种形状，界面都只呈现一份「全局知识库」。
+          const picked = list.find((entry) => entry.global === true || entry.scope === 'global')
+            || (list.length === 1 ? list[0] : null)
+            || list.find((entry) => typeof entry.name === 'string' && entry.name.includes('dsh-dev-knowledge'))
+            || list.find((entry) => typeof entry.cwd === 'string' && entry.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() === 'dsh-dev-knowledge')
+            || list[0]
+            || null;
+          // 全局数据路径：优先读服务端显式给出的全局路径字段，缺失时退回条目的目录；都没有就留空，不读 undefined。
+          const path = [
+            payload.dataDir, payload.knowledgeRoot, payload.root, payload.path, payload.workspace,
+            picked && picked.dataDir, picked && picked.knowledgeRoot, picked && picked.root, picked && picked.path, picked && picked.cwd,
+          ].find((value) => typeof value === 'string' && value.length > 0) || '';
+          const bases = picked && Array.isArray(picked.bases)
+            ? picked.bases.filter((base) => base && typeof base.id === 'string' && base.id.length > 0)
+            : [];
+          const enabled = picked && Array.isArray(picked.enabled) ? picked.enabled.slice() : null;
+          const pickedSessionId = picked && typeof picked.sessionId === 'string' ? picked.sessionId : '';
+          const pickedCwd = picked && typeof picked.cwd === 'string' ? picked.cwd : '';
+          const sessionId = pickedSessionId || null;
+          setGlobalEntry({
+            sessionId,
+            cwd: pickedCwd,
+            bases: bases.map((base) => ({
+              id: base.id,
+              name: typeof base.name === 'string' && base.name ? base.name : base.id,
+              mode: base.mode === 'full' ? 'full' : 'index',
+            })),
+            enabled,
+            live: Boolean(picked && picked.live === true),
+            attachmentMode: picked && picked.attachmentMode === 'required' ? 'required' : 'on-demand',
+          });
+          setGlobalPath(path);
           setStatus('ready');
         } catch (error) {
           setProblem(String((error && error.message) || error));
@@ -7272,87 +7348,95 @@ function estimateBox(node) {
 
       React.useEffect(() => { void load(); }, [load]);
 
-      const setAttachmentMode = React.useCallback(async (workspace, mode) => {
-        setBusy(workspace.cwd + '/attachments');
-        setProblem(null);
-        try {
-          const response = await fetch(PREFIX + '/attachmentMode', {
-            method: 'PUT', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ workspace: workspace.cwd, session: workspace.sessionId, mode }),
-          });
-          const payload = await response.json().catch(() => ({}));
-          if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
-          setWorkspaces((current) => current.map((entry) => entry.cwd === workspace.cwd
-            ? { ...entry, attachmentMode: payload.attachmentMode } : entry));
-        } catch (error) {
-          setProblem(String((error && error.message) || error));
-        } finally {
-          setBusy(null);
-        }
+      /** 写请求同时带上条目自带的 cwd / session（旧宿主据此解析目标），新宿主忽略它们、直接落全局根。 */
+      const write = React.useCallback(async (action, body) => {
+        const response = await fetch(PREFIX + '/' + action, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
+        return payload;
       }, []);
 
-      /** Flip one base in one workspace, then take the host's answer as the truth. */
-      const toggle = React.useCallback(async (workspace, baseId) => {
-        // null means the workspace has no selection file, which every reader treats as "all of them".
-        const on = workspace.enabled === null
-          ? workspace.bases.map((base) => base.id)
-          : workspace.enabled.slice();
-        const next = on.includes(baseId) ? on.filter((id) => id !== baseId) : on.concat([baseId]);
-        setBusy(workspace.cwd + '/' + baseId);
+      const setAttachmentMode = React.useCallback(async (mode) => {
+        setBusy('attachments');
         setProblem(null);
         try {
-          const response = await fetch(PREFIX + '/selection', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ session: workspace.sessionId, scope: 'workspace', enabled: next }),
+          const payload = await write('attachmentMode', {
+            workspace: globalEntry.cwd || undefined,
+            session: globalEntry.sessionId || undefined,
+            mode,
           });
-          const payload = await response.json().catch(() => ({}));
-          if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
-          setWorkspaces((current) => current.map((entry) =>
-            (entry.cwd === workspace.cwd ? { ...entry, enabled: payload.enabled } : entry)));
+          const next = payload.attachmentMode === 'required' ? 'required' : 'on-demand';
+          setGlobalEntry((current) => (current ? { ...current, attachmentMode: next } : current));
         } catch (error) {
           setProblem(String((error && error.message) || error));
         } finally {
           setBusy(null);
         }
-      }, []);
+      }, [globalEntry, write]);
+
+      /** Flip one base in the global default list, then take the host's answer as the truth. */
+      const toggle = React.useCallback(async (baseId) => {
+        // null means there is no selection file yet, which every reader treats as "all of them".
+        const on = globalEntry.enabled === null
+          ? globalEntry.bases.map((base) => base.id)
+          : globalEntry.enabled.slice();
+        const next = on.includes(baseId) ? on.filter((id) => id !== baseId) : on.concat([baseId]);
+        setBusy('base/' + baseId);
+        setProblem(null);
+        try {
+          const payload = await write('selection', {
+            workspace: globalEntry.cwd || undefined,
+            session: globalEntry.sessionId || undefined,
+            scope: 'workspace',
+            enabled: next,
+          });
+          setGlobalEntry((current) => (current
+            ? { ...current, enabled: Array.isArray(payload.enabled) ? payload.enabled : next }
+            : current));
+        } catch (error) {
+          setProblem(String((error && error.message) || error));
+        } finally {
+          setBusy(null);
+        }
+      }, [globalEntry, write]);
 
       /** Set one base's injection mode, then take the host's answer as the truth. */
-      const setInjection = React.useCallback(async (workspace, baseId, mode) => {
-        const key = workspace.cwd + '/' + baseId;
-        setBusy(key);
+      const setInjection = React.useCallback(async (baseId, mode) => {
+        setBusy('base/' + baseId);
         setProblem(null);
         try {
-          const response = await fetch(PREFIX + '/inject', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            // The Session is what resolves the workspace, so it is always sent.
-            body: JSON.stringify({ session: workspace.sessionId, base: baseId, mode: mode }),
+          const payload = await write('inject', {
+            workspace: globalEntry.cwd || undefined,
+            session: globalEntry.sessionId || undefined,
+            base: baseId,
+            mode,
           });
-          const payload = await response.json().catch(() => ({}));
-          if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
           const inject = payload.inject || {};
-          setWorkspaces((list) => list.map((entry) => (entry.cwd !== workspace.cwd ? entry : Object.assign({}, entry, {
-            bases: entry.bases.map((item) => (item.id === baseId
-              ? Object.assign({}, item, { mode: inject[baseId] || 'index' })
-              : item)),
-          }))));
+          setGlobalEntry((current) => (current
+            ? { ...current, bases: current.bases.map((item) => (item.id === baseId
+              ? { ...item, mode: inject[baseId] === 'full' ? 'full' : 'index' }
+              : item)) }
+            : current));
         } catch (error) {
           setProblem(String((error && error.message) || error));
         } finally {
           setBusy(null);
         }
-      }, []);
+      }, [globalEntry, write]);
 
       /** The switch the panel already uses, rather than a second control that means the same thing. */
-      const pill = (workspace, base) => {
-        const on = workspace.enabled === null || workspace.enabled.includes(base.id);
-        const key = workspace.cwd + '/' + base.id;
+      const pill = (base) => {
+        const on = globalEntry.enabled === null || globalEntry.enabled.includes(base.id);
+        const key = 'base/' + base.id;
         return h('span', { key: base.id, style: { display: 'inline-flex', opacity: busy === key ? 0.5 : 1 } },
           h(Switch, {
             checked: on,
             label: (base.name || base.id) + (on ? '：模型会读它' : '：模型不读它'),
-            onChange: () => toggle(workspace, base.id),
+            onChange: () => toggle(base.id),
           }));
       };
 
@@ -7366,11 +7450,11 @@ function estimateBox(node) {
        * Offered only while the switch is on, which is what makes "a base that is off has no mode" true by
        * construction: there is no guard to forget, because the control is not built.
        */
-      const injectionButton = (workspace, base) => {
-        const on = workspace.enabled === null || workspace.enabled.includes(base.id);
+      const injectionButton = (base) => {
+        const on = globalEntry.enabled === null || globalEntry.enabled.includes(base.id);
         if (!on) return null;
         const full = base.mode === 'full';
-        const key = workspace.cwd + '/' + base.id;
+        const key = 'base/' + base.id;
         const segment = (label, value, chosen, edge) => h('button', {
           type: 'button',
           disabled: busy === key,
@@ -7379,7 +7463,7 @@ function estimateBox(node) {
             ? '正文直接写进提示词，模型不用去取。适合不大、但你希望它每次都知道的库。'
             : '只给标题和触发条件，正文由模型按需取。适合大库。',
           // Clicking the chosen side does nothing rather than making a round trip to be told so.
-          onClick: chosen ? undefined : () => setInjection(workspace, base.id, value),
+          onClick: chosen ? undefined : () => setInjection(base.id, value),
           style: {
             padding: '2px 8px', font: 'inherit', fontSize: 11.5,
             cursor: chosen ? 'default' : 'pointer',
@@ -7396,17 +7480,19 @@ function estimateBox(node) {
           segment('默认全文', 'full', full, 'last'));
       };
 
+      const entry = globalEntry;
       return h('div', { style: { font: 'inherit', color: 'inherit' } },
         h('div', { style: { fontSize: 13, opacity: 0.7, marginBottom: 10, lineHeight: 1.5 } },
-          '每个工作区读哪些知识库。这里改的是默认值 —— 那个工作区的新会话都用它；'
-          + '某一次会话可以单独例外，在侧栏的知识库面板里设。注入方式是库的默认值；在画布中编辑或右键节点，可单独选全文或按需，同工作区共享。'),
+          '「中枢苏达」的知识库属于插件自身：数据随插件打包、全局共享，所有会话和项目读的都是同一份知识，不随工作区变化。'
+          + '这里改的是全局默认值 —— 新建会话都用它；某一次会话可以单独例外（日记 / 会话开关），在侧栏的知识库面板里设。'
+          + '注入方式是库的默认值；在画布中编辑或右键节点，可单独选全文或按需。'),
         problem ? h('div', {
           style: {
             marginBottom: 10, padding: '6px 9px', borderRadius: 7, fontSize: 12,
             border: '1px solid rgba(192,57,43,0.5)', background: 'rgba(192,57,43,0.08)', color: '#c0392b',
           },
         }, problem) : null,
-        status === 'loading' ? h('div', { style: { fontSize: 12.5, opacity: 0.6 } }, '读取工作区…') : null,
+        status === 'loading' ? h('div', { style: { fontSize: 12.5, opacity: 0.6 } }, '读取全局知识库…') : null,
         status === 'failed'
           ? h('button', {
             type: 'button',
@@ -7417,40 +7503,41 @@ function estimateBox(node) {
             },
           }, '重试')
           : null,
-        status === 'ready' && workspaces.length === 0
-          ? h('div', { style: { fontSize: 12.5, opacity: 0.6 } }, '这个宿主没有列出任何工作区。')
-          : null,
-        workspaces.map((workspace) => h('div', {
-          key: workspace.cwd,
+        status === 'ready' && entry ? h('div', {
           style: {
             marginBottom: 12, padding: '9px 11px', border: '1px solid ' + HAIRLINE,
             borderRadius: 9, background: SURFACE,
           },
         },
-          h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 2 } }, workspace.name),
+          h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 2 } }, '全局知识库'),
           h('div', {
-            title: workspace.cwd,
+            style: { fontSize: 11.5, opacity: 0.6, marginBottom: 4, lineHeight: 1.5 },
+          }, '规则 · 方案 · 应用 —— 插件自带的统一知识库，随「中枢苏达」打包，全局共享。'),
+          h('div', {
+            title: globalPath || undefined,
             style: {
               fontSize: 11, opacity: 0.45, marginBottom: 7,
               overflowWrap: 'anywhere', wordBreak: 'break-word',
             },
-          }, workspace.cwd),
+          }, globalPath
+            ? '数据目录：' + globalPath + '/.dsh-dev-knowledge'
+            : '数据目录：由宿主管理（当前宿主尚未返回全局路径）'),
           h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5, fontSize: 12 } },
             '附件读取方式',
             h('select', {
-              value: workspace.attachmentMode || 'on-demand',
+              value: entry.attachmentMode || 'on-demand',
               disabled: busy !== null,
-              onChange: (event) => setAttachmentMode(workspace, event.target.value),
+              onChange: (event) => setAttachmentMode(event.target.value),
               style: { font: 'inherit', color: 'inherit', background: SURFACE, border: '1px solid ' + HAIRLINE, borderRadius: 5, padding: '3px 6px' },
             },
               h('option', { value: 'on-demand' }, '按需读取（默认）'),
               h('option', { value: 'required' }, '必须读取'),
             )),
           h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.5, marginBottom: 9 } },
-            workspace.attachmentMode === 'required'
+            entry.attachmentMode === 'required'
               ? '读取节点时自动附上可解析文本和图片，会增加 token 消耗。每个文本附件最多 8,000 字符、每次最多 6 张图片，其余按需续读；不支持解析的格式仅列路径。'
               : '读取节点时只列附件清单，模型需要时再读取指定文件或图片。文本支持分段读取，减少无关内容占用上下文。',
-            ' 此设置作用于本工作区的知识库读取工具；手动拖入对话的附件仍作为会话附件发送。'),
+            ' 此设置作用于全局知识库读取工具；手动拖入对话的附件仍作为会话附件发送。'),
           // The recorder. A setting, not a control on the panel it decorates: it decides what the host writes.
           // A pill, like the diary switch in the panel: one function, one control shape. The checkbox also had a bug
           // worth remembering — its state came from the PUT's answer, and the answer did not include the flag, so it
@@ -7460,27 +7547,22 @@ function estimateBox(node) {
             h('button', {
               type: 'button',
               role: 'switch',
-              'aria-checked': workspace.live === true,
-              'data-kb-live': workspace.live === true ? 'on' : 'off',
+              'aria-checked': entry.live === true,
+              'data-kb-live': entry.live === true ? 'on' : 'off',
               title: '打开后，宿主会在每次工具调用开始时也写一行 activity.log，面板才能显示"正在做什么"。代价是日志大约翻倍。',
-              disabled: busy === workspace.cwd + '/live',
+              disabled: busy === 'live',
               onClick: () => {
-                const next = !(workspace.live === true);
-                setBusy(workspace.cwd + '/live');
+                const next = !(entry.live === true);
+                setBusy('live');
                 setProblem(null);
-                fetch(PREFIX + '/selection', {
-                  method: 'PUT',
+                // 专用 /live 动作：只改录制开关，不再顺带提交库名单（缺字段时不会误关所有库）。
+                fetch(PREFIX + '/live', {
+                  method: 'POST',
                   headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({
-                    // The cwd as well as the session: this page edits workspaces the user is not sitting in, and those have no
-                    // session in this process. Without it the host answered "a Session id is required" for every other workspace.
-                    workspace: workspace.cwd,
-                    session: workspace.sessionId,
-                    scope: 'workspace',
-                    enabled: workspace.enabled === null
-                      ? workspace.bases.map((base) => base.id)
-                      : workspace.enabled,
-                    live: next,
+                    workspace: entry.cwd || undefined,
+                    session: entry.sessionId || undefined,
+                    on: next,
                   }),
                 })
                   .then((response) => response.json().catch(() => ({})).then((payload) => {
@@ -7488,8 +7570,9 @@ function estimateBox(node) {
                     return payload;
                   }))
                   .then((payload) => {
-                    setWorkspaces((current) => current.map((entry) =>
-                      (entry.cwd === workspace.cwd ? { ...entry, live: Boolean(payload.live) } : entry)));
+                    setGlobalEntry((current) => (current
+                      ? { ...current, live: payload.live === undefined ? next : Boolean(payload.live) }
+                      : current));
                   })
                   .catch((error) => setProblem(String((error && error.message) || error)))
                   .then(() => setBusy(null));
@@ -7497,26 +7580,26 @@ function estimateBox(node) {
               style: {
                 position: 'relative', width: 34, height: 18, padding: 0, borderRadius: 999,
                 border: '1px solid ' + HAIRLINE, cursor: 'pointer',
-                background: workspace.live === true ? 'rgba(201,118,27,0.85)' : 'rgba(128,128,128,0.28)',
-                opacity: busy === workspace.cwd + '/live' ? 0.5 : 1,
+                background: entry.live === true ? 'rgba(201,118,27,0.85)' : 'rgba(128,128,128,0.28)',
+                opacity: busy === 'live' ? 0.5 : 1,
                 transition: 'background 120ms ease',
               },
             }, h('span', {
               style: {
-                position: 'absolute', top: 2, left: workspace.live === true ? 18 : 2,
+                position: 'absolute', top: 2, left: entry.live === true ? 18 : 2,
                 width: 12, height: 12, borderRadius: 999, background: 'Canvas',
                 transition: 'left 120ms ease',
               },
             })),
           ),
-          workspace.bases.length === 0
-            ? h('div', { style: { fontSize: 12, opacity: 0.55 } }, '这个工作区还没有知识库。')
+          entry.bases.length === 0
+            ? h('div', { style: { fontSize: 12, opacity: 0.55 } }, '全局知识库还没有可用的知识库。')
             // One row per base: the name is the subject and reads as text, the two controls are the options
             // and sit together on the right. Before this they were three identical pills wrapped in one
             // flow, so a base's name, its on/off state and its injection mode were indistinguishable —
             // and a switched-off base looked exactly like a mode button.
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-              workspace.bases.map((base) => h('div', {
+              entry.bases.map((base) => h('div', {
                 key: base.id,
                 style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 },
               },
@@ -7527,19 +7610,19 @@ function estimateBox(node) {
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                     // A base that is off is dimmed rather than restyled: the name keeps its shape so the
                     // column still reads as a list of names, and only the controls say what is on.
-                    opacity: (workspace.enabled === null || workspace.enabled.includes(base.id)) ? 1 : 0.45,
+                    opacity: (entry.enabled === null || entry.enabled.includes(base.id)) ? 1 : 0.45,
                   },
                 }, base.name || base.id),
                 // The switch is the last column, so it lines up down the list whether or not a base has a
                 // mode to show. With the switch in the middle, every base with a mode pushed it left and the
                 // column wandered.
-                injectionButton(workspace, base),
-                pill(workspace, base)))),
-          workspace.enabled === null && workspace.bases.length > 0
+                injectionButton(base),
+                pill(base)))),
+          entry.enabled === null && entry.bases.length > 0
             ? h('div', { style: { fontSize: 11, opacity: 0.5, marginTop: 6 } },
               '还没有单独的设置，所以默认全部打开。点一下就会为它建立一份名单。')
             : null,
-        )),
+        ) : null,
       );
     }
 

@@ -2,7 +2,7 @@ import { readDiaryReplies, submitDiaryReply } from './diary-replies.js'
 /**
  * The panel's write path.
  *
- * Until this existed the panel was a viewer: the client reads the workspace through the
+ * Until this existed the panel was a viewer: the client read the knowledge files through the
  * workspace-files remote, and that remote has no write method — neither the client stub nor
  * the host service behind it. So everything the user did in the panel (edit a node, draw a
  * link, drag a box, flip a switch) lived in browser memory and died on reload.
@@ -10,10 +10,10 @@ import { readDiaryReplies, submitDiaryReply } from './diary-replies.js'
  * `ctx.webServer.register` is the hand-written route API, so this needs no generated client.
  * Three decisions shape the surface:
  *
- * - **The client never sends a path.** A route handler has no `exec`, so it cannot read the
- *   Session's workspace the way a tool does. The client sends a Session id and the handler
- *   resolves the workspace through `ctx.sessions`. Accepting a path from the browser would
- *   turn this into an arbitrary-file-write endpoint.
+ * - **The client never sends a path.** 知识库数据属于「中枢苏达」插件自身，是全局共享的一份数据：
+ *   路由只读写 `knowledgeRoot()` 算出的插件根（`<plugin>/.dsh-dev-knowledge`，
+ *   测试可用 `DSH_DEV_KNOWLEDGE_ROOT` 覆盖）。请求里的 `workspace`/`session` 不再用来解析目录，
+ *   也不能让浏览器指定路径，否则这里就成了任意文件写入端点。
  * - **Writes require a JSON content type.** A cross-site `fetch` with that header triggers a
  *   CORS preflight, which this route never answers, so a page in another tab cannot write
  *   here. Form-encoded posts stay rejected.
@@ -22,7 +22,7 @@ import { readDiaryReplies, submitDiaryReply } from './diary-replies.js'
  */
 
 import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   addLink, assertId, DIRNAME, listBases, loadBase, purgeNode, removeBase, removeLink, setLinkNote, removeNode, renameBase, saveBase,
   revertNode, revertUnreviewed, upsertNode,
@@ -35,8 +35,7 @@ import {
   writeBaseWidth, writeColors, writeLayout, writeShape, writeName, writeNodeBox, writeNodeWidth, writeOrder,
   writeSelection, readSessionSelection } from './state.js'
 import { invalidate, refreshPolicies } from './outline.js'
-import { log } from './log.js'
-import { workspacesWithKnowledge } from './workspaces.js'
+import { knowledgeRoot } from './home.js'
 import { DEFAULT_COLLAPSED, LINGSHU_BASE_ID, readLingshuBase } from './lingshu.js'
 import { renderPanelHtml } from './panel.js'
 import {
@@ -75,8 +74,8 @@ export async function setSelection(cwd, enabled, sessionId, scope) {
     if (!known.has(id)) throw new Error(`no knowledge base "${id}" in ${DIRNAME}/`)
     if (!wanted.includes(id)) wanted.push(id)
   }
-  // A session id on its own means "this session"; `scope: 'workspace'` means the default every session
-  // inherits, which is what the settings page edits.
+  // A session id on its own means "this session"; `scope: 'workspace'`（旧字段名，兼容客户端）means
+  // the global default every session inherits, which is what the settings page edits.
   const saved = await writeSelection(cwd, wanted, scope === 'workspace' ? undefined : sessionId)
   invalidate(cwd)
   return { enabled: saved }
@@ -365,8 +364,8 @@ export async function setParent(cwd, baseId, { node, parent } = {}) {
  * in here — which until now was only visible by opening `activity.log` after the fact. The log is append-only and
  * one line per call, so tailing it costs one read and no writes.
  *
- * `session` narrows to one conversation. Without it every session's calls come back, which is what a workspace-level
- * view would want.
+ * `session` narrows to one conversation. Without it every session's calls come back, which is what the
+ * global knowledge view wants.
  */
 export async function readActivity(cwd, { session, limit } = {}) {
   const file = join(cwd, DIRNAME, 'activity.log')
@@ -374,7 +373,7 @@ export async function readActivity(cwd, { session, limit } = {}) {
   try {
     text = await readFile(file, 'utf8')
   } catch {
-    // No log yet is not a failure: this workspace has never had a knowledge-base call.
+    // No log yet is not a failure: the global knowledge base has never had a knowledge-base call.
     return { entries: [] }
   }
   const want = typeof session === 'string' && session ? session : null
@@ -470,13 +469,13 @@ export async function applyChanges(cwd, baseId, { edits, links, removeLinks, rev
 /** Read back everything the panel needs to render its controls. */
 export async function readPanelState(cwd, sessionId) {
   const allBases = await basesInOrder(cwd)
-  // The diary is one conversation's, not the workspace's. A session that is not keeping one should not even see it in
+  // The diary is one conversation's, not the shared knowledge base's. A session that is not keeping one should not even see it in
   // the list — the prompt filter stops it being read, and this stops it being offered.
   const ownDiary = (await readDiary(cwd, sessionId)) ? diaryBaseFor(sessionId) : null
   const bases = allBases.filter((base) => !isDiaryBase(base.id) || base.id === ownDiary)
   const selection = await readSelection(cwd)
   // The lingshu projection is read-only and has no file on disk; it rides along separately so the
-  // outline and the model's tools never mistake it for a workspace base they may write.
+  // outline and the model's tools never mistake it for a global base they may write.
   const lingshu = await readLingshuBase().catch(() => null)
   // 只有真的读到灵枢记忆时才挂虚拟库；根目录不存在时 `readLingshuBase` 返回 `{ base: null, error }`，
   // 不能因此把空壳 `ls-lingshu` 塞进列表（否则 bases 数量随机器环境变化）。
@@ -487,9 +486,7 @@ export async function readPanelState(cwd, sessionId) {
     bases: panelIds,
     // No file yet means every base is on, which is what the outline module assumes too.
     enabled: selection === null ? panelIds : [...selection],
-    // The settings page renders a recorder checkbox per workspace, so the flag has to come back with the entry.
-    // The one unwrapped await in this loop before now: an exception here aborted the whole list, and every workspace
-    // after it disappeared from the settings page without a word. Same defensive shape as the fields above it.
+    // The settings page renders one global recorder switch, so the flag comes back with the state.
     live: await readLive(cwd).catch(() => false),
       attachmentMode: await readAttachmentMode(cwd),
     inject: await readInject(cwd),
@@ -537,210 +534,69 @@ function readBody(req, limit = MAX_BODY) {
 }
 
 /**
- * Every Session the host will name, or an empty array when it will not name any.
+ * The one global knowledge entry the settings page shows.
  *
- * The method that lists sessions is not contractual and has already been guessed wrong once, so the
- * plausible names are tried in order and the result is validated rather than trusted. Returning an empty
- * array is a real answer — the settings page then shows the workspace of the session that asked, which is
- * the only one it can prove exists.
- */
-function allSessions(ctx) {
-  const service = ctx.sessions
-  if (!service) return []
-  const attempts = ['list', 'all', 'ids', 'values', 'recent']
-  for (const name of attempts) {
-    if (typeof service[name] !== 'function') continue
-    try {
-      const value = service[name]()
-      if (!Array.isArray(value)) continue
-      // Either ids, or session-like objects; both are handled by the caller.
-      return value
-    } catch {
-      // A method that exists and throws is not the one; try the next.
-    }
-  }
-  return []
-}
-
-/**
- * The workspaces this host knows about, each with the bases it holds and which are on.
+ * 知识库数据属于「中枢苏达」插件自身：只有一份全局知识库，不再按工作区列出多个。
+ * 仍返回数组（单一元素）并保留旧字段，客户端可平缓过渡；`global`/`scope`/`dataDir`
+ * 明确标记它是全局条目。
  *
- * A workspace is named by a Session id, never a path: the browser picks from this list and the host
- * resolves it, which is the rule this route family has followed since it was written.
- */
-/**
- * @param home where this installation keeps its `sessions/` directory. Explicit rather than read from the environment
- *   here, so a test can say "no disk" instead of inheriting the machine it happens to run on.
+ * `ctx` 与 `home` 仅为兼容旧签名保留，不再参与目录解析。
  */
 export async function listWorkspaces(ctx, currentSessionId, home = process.env.DSH_HOME) {
-  const seen = new Map()
-  const add = (sessionId, cwd) => {
-    if (typeof cwd !== 'string' || cwd.length === 0) return
-    if (!seen.has(cwd)) seen.set(cwd, sessionId)
-  }
-  for (const entry of allSessions(ctx)) {
-    try {
-      const session = typeof entry === 'string' ? ctx.sessions.get(entry) : entry
-      add(session && session.header ? session.header.id : undefined, session && session.header ? session.header.cwd : undefined)
-    } catch {
-      // One unreadable Session must not cost the whole list.
-    }
-  }
-  // The session that asked is always present, whether or not the enumeration worked.
+  const cwd = knowledgeRoot()
+  let bases = []
   try {
-    const current = ctx.sessions.get(currentSessionId)
-    add(currentSessionId, current && current.header ? current.header.cwd : undefined)
+    // 日记是按会话隔离的，不出现在全局设置页的库列表里。
+    bases = (await listBases(cwd)).filter((base) => !isDiaryBase(base.id))
   } catch {
-    // Nothing: the list is simply what it is.
+    bases = []
   }
-
-  const out = []
-  for (const [cwd, sessionId] of seen) {
-    let bases = []
-    try {
-      bases = await listBases(cwd)
-    } catch {
-      bases = []
-    }
-    let enabled = null
-    try {
-      const selection = await readSelection(cwd)
-      enabled = selection === null ? null : [...selection]
-    } catch {
-      enabled = null
-    }
-    let inject = {}
-    try {
-      inject = await readInject(cwd)
-    } catch {
-      inject = {}
-    }
-    out.push({
-      sessionId,
-      name: cwd.split(/[\\/]/).filter(Boolean).slice(-1)[0] || cwd,
-      cwd,
-      // 'full' injects the bodies, 'index' only the summary. Absence means index, which is what every
-      // base did before this existed.
-      bases: bases.map((base) => ({ id: base.id, name: base.name, mode: inject[base.id] || 'index' })),
-      // null means "every base", which is what a workspace with no selection file means.
-      enabled,
-      // The settings page draws the recorder switch from this. It was added to `readPanelState` first by mistake —
-      // the same `enabled:` line exists in both functions — so the panel knew the flag and the settings page did not.
-      live: await readLive(cwd).catch(() => false),
-      attachmentMode: await readAttachmentMode(cwd),
-    })
+  let enabled = null
+  try {
+    const selection = await readSelection(cwd)
+    enabled = selection === null ? null : [...selection]
+  } catch {
+    enabled = null
   }
-  // What the enumeration actually produced, and who it thought was asking. Two wrong theories about why the
-  // settings page listed one workspace instead of three is one too many; this line answers it next time the page is
-  // opened.
-  log('workspaces: asked by ' + String(currentSessionId ?? '(none)') + ', ' + seen.size + ' cwd(s): '
-    + ([...seen.keys()].join(', ') || '(none)'))
-  // Every workspace that has a knowledge base, worked out from the session store on disk.
-  //
-  // The enumeration above only answers for sessions this process is holding, so the same request returned one workspace
-  // or three depending on what had been opened. The store is not like that: a workspace that ran a session once keeps a
-  // directory there.
-  const known = new Set(out.map((entry) => entry.cwd))
-  for (const cwd of workspacesWithKnowledge(home)) {
-    if (known.has(cwd)) continue
-    let bases = []
-    try {
-      bases = await listBases(cwd)
-    } catch {
-      bases = []
-    }
-    if (bases.length === 0) continue
-    let enabled = null
-    try {
-      const selection = await readSelection(cwd)
-      enabled = selection === null ? null : [...selection]
-    } catch {
-      enabled = null
-    }
-    let inject = {}
-    try {
-      inject = await readInject(cwd)
-    } catch {
-      inject = {}
-    }
-    out.push({
-      // No session of its own, so its switches write the workspace default — the honest scope for a workspace nothing
-      // is currently running in.
-      sessionId: null,
-      name: cwd.split(/[\\/]/).filter(Boolean).slice(-1)[0] || cwd,
-      cwd,
-      bases: bases.map((base) => ({ id: base.id, name: base.name, mode: inject[base.id] || 'index' })),
-      enabled,
-      live: await readLive(cwd).catch(() => false),
-      attachmentMode: await readAttachmentMode(cwd),
-    })
+  let inject = {}
+  try {
+    inject = await readInject(cwd)
+  } catch {
+    inject = {}
   }
-
-  out.sort((left, right) => left.cwd.localeCompare(right.cwd))
-  return out
+  // 当前会话 id 只用于旧客户端的会话开关语义；数据目录永远是全局根。
+  const sessionId = typeof currentSessionId === 'string' && currentSessionId.length > 0 ? currentSessionId : null
+  return [{
+    global: true,
+    scope: 'global',
+    sessionId,
+    name: '全局知识库',
+    cwd,
+    dataDir: cwd,
+    // 'full' injects the bodies, 'index' only the summary. Absence means index, which is what every
+    // base did before this existed.
+    bases: bases.map((base) => ({ id: base.id, name: base.name, mode: inject[base.id] || 'index' })),
+    // null means "every base", which is what a global selection file with no list means.
+    enabled,
+    live: await readLive(cwd).catch(() => false),
+    attachmentMode: await readAttachmentMode(cwd),
+  }]
 }
 
-/** The workspace of one Session, resolved on the host. The browser never names a directory. */
-async function workspaceOf(ctx, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error('a Session id is required')
-  let session
-  try {
-    session = ctx.sessions && typeof ctx.sessions.get === 'function' ? await ctx.sessions.get(sessionId) : undefined
-  } catch {
-    session = undefined
-  }
-  if (session && session.header) {
-    const cwd = session.header.cwd
-    if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('that Session has no workspace directory')
-    return cwd
-  }
-
-  // Restored tabs can read workspace files before an Agent/Session is resident. Read only the
-  // host-owned creation header: do not resume an agent or load/replay its conversation log.
-  const persistence = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined
-  if (!persistence || typeof persistence.open !== 'function') throw new Error('that Session has no workspace directory')
-  const handle = await persistence.open(sessionId, 'read')
-  try {
-    const header = handle.header
-    if (!header || header.id !== sessionId) throw new Error('the stored Session identity does not match')
-    const cwd = header.cwd
-    if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('that Session has no workspace directory')
-    return cwd
-  } finally {
-    await handle.close()
-  }
-}
 /**
- * The workspace a write applies to.
+ * The knowledge root a write applies to.
  *
- * A request may name one, because the settings page edits workspaces other than the current one. The name is only honoured when
- * it is a workspace this process already knows about: a resident session's cwd, or a directory with a knowledge folder. Anything
- * else is refused — otherwise this route would write wherever a request pointed.
+ * 所有面板写入都落在插件全局知识根；请求里的 `workspace`/`session` 字段不再解析目录，
+ * 浏览器也无法借此写到别处。
  */
-async function workspaceForWrite(ctx, payload) {
-  const asked = typeof payload?.workspace === 'string' ? payload.workspace.trim() : ''
-  if (!asked) return workspaceOf(ctx, payload?.session)
-
-  const resolved = resolve(asked)
-  const home = process.env.DSH_HOME
-  const known = new Set(workspacesWithKnowledge(home).map((cwd) => resolve(cwd)))
-  for (const entry of allSessions(ctx)) {
-    try {
-      const session = typeof entry === 'string' ? ctx.sessions.get(entry) : entry
-      const cwd = session && session.header ? session.header.cwd : undefined
-      if (typeof cwd === 'string' && cwd.length > 0) known.add(resolve(cwd))
-    } catch {
-      // One unreadable Session must not block the rest.
-    }
-  }
-  if (!known.has(resolved)) throw new Error(`unknown workspace "${asked}"`)
-  return resolved
+function rootForWrite() {
+  return knowledgeRoot()
 }
 
 
 /**
  * Build the route handler. Kept as a factory so `index.js` owns registration and disposal.
- * @param ctx - the plugin context, for `ctx.sessions`.
+ * @param ctx - the plugin context, for diary reply delivery (`sessionController`).
  * @returns an HTTP handler owning the full response lifecycle.
  */
 export function createHandler(ctx) {
@@ -756,45 +612,43 @@ export function createHandler(ctx) {
       // Its own branch, above the state branch: nesting it inside that one made it require
       // action === 'state' as well, which no /workspaces request can satisfy.
       if (req.method === 'GET' && action === 'workspaces') {
-        send(res, 200, { ok: true, workspaces: await listWorkspaces(ctx, url.searchParams.get('session')) })
+        const cwd = knowledgeRoot()
+        send(res, 200, {
+          ok: true,
+          workspaces: await listWorkspaces(ctx, url.searchParams.get('session')),
+          dataDir: cwd,
+        })
         return
       }
 
       if (req.method === 'GET' && action === 'state') {
+        // 知识库与工作区无关：session 只保留日记/会话开关语义，缺省也返回同一份全局面板状态。
         const session = url.searchParams.get('session')
-        const cwd = await workspaceOf(ctx, session)
+        const cwd = knowledgeRoot()
         send(res, 200, { ok: true, ...(await readPanelState(cwd, session)) })
         return
       }
 
-      // 主面板：返回注入了当前工作区数据的 demo.html（同源 iframe 加载）。
+      // 主面板：固定返回注入了全局知识库数据的 demo.html（同源 iframe 加载）。
+      // `session` 查询参数仅供该会话的日记/会话开关使用，不参与数据目录解析。
       if (req.method === 'GET' && action === 'panel') {
-        const session = url.searchParams.get('session')
-        const cwd = await workspaceOf(ctx, session)
+        const cwd = knowledgeRoot()
         const html = await renderPanelHtml(cwd)
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(html)
         return
       }
 
-      // A picture attached to a node. The path is matched against a whitelist, so there is no ".." to filter:
-      // anything else is simply not this shape.
+      // 节点附件属于全局知识库：路径走白名单（没有 ".." 可滤），直接从全局根读取，无需 session/workspace。
+      // 图片白名单形状之外的路径一律拒绝。
   if (action === 'asset') {
-    // By workspace, not by session: an <img> request carries no session of its own, and a picture belongs to the workspace it
-    // is stored in. The same guard as every other write applies — an unknown workspace is refused.
-    // Either names the workspace: the panel only has a session id, a link or a script may have the path. `workspace` wins when
-    // both are present, and an unknown one is still refused.
-    const askedWorkspace = url.searchParams.get('workspace')
-    const cwd = askedWorkspace
-      ? await workspaceForWrite(ctx, { workspace: askedWorkspace })
-      : await workspaceOf(ctx, url.searchParams.get('session'))
     const rel = String(url.searchParams.get('path') || '')
     if (!/^assets\/[a-f0-9]{16}\.[a-z0-9]{1,12}$/.test(rel)) {
       send(res, 400, { ok: false, error: 'not an asset path' })
       return
     }
     try {
-      const bytes = await readFile(join(cwd, '.dsh-dev-knowledge', rel))
+      const bytes = await readFile(join(knowledgeRoot(), '.dsh-dev-knowledge', rel))
       res.writeHead(200, { 'content-type': mimeOfAny(rel), 'cache-control': 'public, max-age=31536000, immutable' })
       res.end(bytes)
     } catch {
@@ -831,7 +685,7 @@ export function createHandler(ctx) {
       if (action === 'diaryreplies' || action === 'diaryreply') {
         if (payload.workspace !== undefined) throw new Error('日记回复只能发送到当前会话，不能指定其他工作区')
         const session = payload.session
-        const cwd = await workspaceOf(ctx, session)
+        const cwd = knowledgeRoot()
         if (action === 'diaryreplies') {
           const replies = await readDiaryReplies(cwd, session, payload.base, payload.node)
           send(res, 200, { ok: true, replies })
@@ -842,7 +696,8 @@ export function createHandler(ctx) {
         return
       }
 
-      const cwd = await workspaceForWrite(ctx, payload)
+      // 所有写入与读取都落在插件全局知识根；请求里的 workspace/session 不再解析目录。
+      const cwd = rootForWrite()
 
       if (action === 'search') {
         // 面板搜索：与 devkb_search 同一套两层检索；面板看得到被关掉的库（用户仍可浏览/检索），
@@ -932,8 +787,8 @@ export function createHandler(ctx) {
         return
       }
       if (action === 'selection') {
-        // The settings page flips the recorder through this same PUT: it is a workspace-level flag, and the page
-        // already knows which workspace it is editing. One route for one page beats two that can disagree.
+        // The settings page flips the recorder through this same PUT: `live` is a global flag now.
+        // `scope: 'workspace'` 是旧字段名，现在表示全局默认选择；会话级选择仍按 payload.session 写入。
         if (typeof payload.live === 'boolean') await writeLive(cwd, payload.live);
         send(res, 200, { ok: true, ...(await setSelection(cwd, payload.enabled, payload.session, payload.scope)),
           // Without this the panel has no way to learn the new state, so its copy of the flag never changes.
@@ -1033,7 +888,7 @@ export function createHandler(ctx) {
         const own = diaryBaseFor(payload.session)
         const wanted = String(payload.id || '')
         if (!own || wanted !== own || !(await readDiary(cwd, payload.session))) {
-          send(res, 404, { ok: false, error: 'there is no knowledge base "' + wanted + '" in this workspace' })
+          send(res, 404, { ok: false, error: 'there is no knowledge base "' + wanted + '" in the global knowledge base' })
           return
         }
         try {
@@ -1147,9 +1002,7 @@ export function createHandler(ctx) {
         return
       }
       if (action === 'inject') {
-        if (typeof payload.session !== 'string' || payload.session.length === 0) {
-          throw new Error('an injection mode needs the Session it applies to')
-        }
+        // 注入方式是全局库的默认值，不需要会话/工作区参数。
         const baseId = String(payload.base ?? '')
         if (!baseId) throw new Error('an injection mode needs a base id')
         if (baseId === LINGSHU_BASE_ID) throw new Error('灵枢知识由灵枢自身注入；请用灵枢工具调整')
@@ -1167,8 +1020,7 @@ export function createHandler(ctx) {
         if (typeof payload.session !== 'string' || payload.session.length === 0) {
           throw new Error('a name needs the Session it belongs to')
         }
-        // The workspace comes from whichever session the panel is looking at, and the id is the one being
-        // named: the panel passes its own id in `session`, because that is what resolves the workspace.
+        // 名称存在全局 layout.json 里，但键是会话 id：面板把当前会话 id 放在 `session` 里。
         const target = typeof payload.target === 'string' && payload.target ? payload.target : payload.session
         send(res, 200, { ok: true, names: await writeName(cwd, target, payload.name) })
         return

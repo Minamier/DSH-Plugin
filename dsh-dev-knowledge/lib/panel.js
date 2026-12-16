@@ -1,23 +1,43 @@
 /**
- * 把工作区的知识库（.dsh-dev-knowledge/*.json）与只读投影「灵枢」组装成 demo.html 期望的 DATA 形状。
+ * 把插件全局知识库（插件根目录下的 .dsh-dev-knowledge/*.json）与只读投影「灵枢」组装成
+ * demo.html 期望的 DATA 形状。
  *
  * demo.html 自身不改：服务端把 demo-data 这个 JSON script 标签的内容替换成真实数据，
- * 于是左侧「中枢苏达」打开的是一个同源 iframe，显示的就是 demo 的界面，数据来自当前工作区。
+ * 于是左侧「中枢苏达」打开的是一个同源 iframe，显示的就是 demo 的界面，数据来自全局知识库，
+ * 不随工作区选择变化。
  */
 
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { listBases } from './store.js'
 import { readNames, isDiaryBase } from './state.js'
 import { readLingshuBase, LINGSHU_BASE_ID } from './lingshu.js'
+import { knowledgeRoot } from './home.js'
 
 /** 保留给灵枢以外三个类目的默认图标/封面；新类目用兜底值。 */
 const DEFAULT_ICON = 'library'
 
+/** 从 lib/panel-config.json 读固定顺序配置：首页类目卡顺序与固定大类下的二层子分类顺序。 */
+const PANEL_CONFIG = JSON.parse(readFileSync(new URL('./panel-config.json', import.meta.url), 'utf8'))
+
 /**
- * 首页类目卡的固定顺序：规则 → 方案 → 应用（用户 2026-12-16 约定）。
- * 不依赖工作区 selection.json 的 order/readOrder、也不随 id 字典序漂移；其它自定义库排在后面按 id 字典序。
+ * 首页类目卡的固定顺序：规则 → 方案 → 应用（由 panel-config.json 的 homeCategories 决定）。
+ * 首页只列这固定三类，不依赖 selection.json 的 order/readOrder、不随 id 字典序漂移，
+ * 也不把其它自定义库排进首页。
  */
-export const HOME_CATEGORY_ORDER = ['rules', 'solutions', 'apps']
+export const HOME_CATEGORY_ORDER = PANEL_CONFIG.homeCategories.slice()
+
+/** 各固定大类下二层子分类卡的固定顺序（根节点 id 列表，按配置顺序置顶，缺失的 id 不伪造）。 */
+export const FIXED_SUBCATEGORY_ORDER = PANEL_CONFIG.fixedSubcategories || {}
+
+/** 配置对象拷贝：避免调用方与模块共享可变引用。 */
+function cloneFixedSubcategories() {
+  const out = {}
+  for (const [categoryId, ids] of Object.entries(FIXED_SUBCATEGORY_ORDER)) {
+    out[categoryId] = Array.isArray(ids) ? ids.slice() : []
+  }
+  return out
+}
 
 /** welcome（怎么用这个知识库）仍由 seed.js 写入磁盘并参与其它功能，但不进入首页类目卡。 */
 export const WELCOME_BASE_ID = 'welcome'
@@ -111,30 +131,24 @@ async function buildLingshu() {
 /**
  * 生成 demo.html 的 DATA（见 demo.html 1805-1870 行 buildBases()）。
  *
- * - bases 来自 store.js 的 listBases(cwd)；
- * - 排除灵枢投影（id === 'ls-lingshu'）、日记库（isDiaryBase）与 welcome（怎么用这个知识库，WELCOME_BASE_ID）；
- * - categories 顺序固定为 HOME_CATEGORY_ORDER（rules → solutions → apps），不依赖 readOrder(cwd)；
- *   不在固定序列里的其它库排在其后，按 id 字典序；
- * - 显示名优先用 state.js 的 readNames(cwd)（按 base id 取），否则用 base.name。
+ * - bases 来自 store.js 的 listBases(root)，root 默认是插件全局知识库根 knowledgeRoot()；
+ * - 首页固定三页：只列 HOME_CATEGORY_ORDER 中实际存在的类目（rules → solutions → apps），
+ *   顺序固定；welcome、灵枢、日记与额外自定义库不进入首页；
+ * - 显示名优先用 state.js 的 readNames(root)（按 base id 取），否则用 base.name。
  *
- * @param cwd 工作区目录
+ * @param root 知识库根目录（默认 knowledgeRoot()，即插件根目录）
  * @returns {today, categories:[{...}], lingshu?}
  */
-export async function buildDemoData(cwd) {
-  const all = await listBases(cwd)
-  const names = await readNames(cwd)
+export async function buildDemoData(root) {
+  if (root === undefined) root = knowledgeRoot()
+  const all = await listBases(root)
+  const names = await readNames(root)
 
-  const fixedRank = new Map(HOME_CATEGORY_ORDER.map((id, index) => [id, index]))
-  const placed = (base) => (fixedRank.has(String(base.id)) ? fixedRank.get(String(base.id)) : HOME_CATEGORY_ORDER.length)
-  const bases = all
-    .filter((base) => base.id !== LINGSHU_BASE_ID && base.id !== WELCOME_BASE_ID && !isDiaryBase(base.id))
-    .slice()
-    .sort((left, right) => {
-      const a = placed(left)
-      const b = placed(right)
-      if (a !== b) return a - b
-      return String(left.id).localeCompare(String(right.id))
-    })
+  const byId = new Map(all.map((base) => [String(base.id), base]))
+  const bases = HOME_CATEGORY_ORDER
+    .filter((id) => id !== LINGSHU_BASE_ID && id !== WELCOME_BASE_ID && !isDiaryBase(id))
+    .map((id) => byId.get(String(id)))
+    .filter(Boolean)
 
   const categories = bases.map((base, index) => {
     const id = String(base.id)
@@ -154,7 +168,7 @@ export async function buildDemoData(cwd) {
   })
 
   const lingshu = await buildLingshu()
-  const data = { today: localDate(), categories }
+  const data = { today: localDate(), categories, fixedSubcategories: cloneFixedSubcategories() }
   if (lingshu) data.lingshu = lingshu
   return data
 }
@@ -165,13 +179,14 @@ export function escapeForScript(json) {
 }
 
 /**
- * 渲染 demo.html，把 #demo-data 的内容替换为当前工作区数据。
+ * 渲染 demo.html，把 #demo-data 的内容替换为全局知识库数据。
  *
- * @param cwd 工作区目录
+ * @param root 知识库根目录（默认 knowledgeRoot()，即插件根目录）
  * @returns 完整的 HTML 文本
  * @throws 找不到 `#demo-data` 标签时抛错（由路由 catch 转成 400）。
  */
-export async function renderPanelHtml(cwd) {
+export async function renderPanelHtml(root) {
+  if (root === undefined) root = knowledgeRoot()
   const url = new URL('../demo.html', import.meta.url)
   const html = await readFile(url, 'utf8')
   const open = /<script id="demo-data" type="application\/json">/
@@ -180,7 +195,7 @@ export async function renderPanelHtml(cwd) {
   const start = match.index + match[0].length
   const end = html.indexOf('</script>', start)
   if (end < 0) throw new Error('demo.html 的 #demo-data 标签没有闭合')
-  const data = await buildDemoData(cwd)
+  const data = await buildDemoData(root)
   const payload = escapeForScript(JSON.stringify(data))
   let out = html.slice(0, start) + payload + html.slice(end)
   // 稳定标记：/panel 输出的页面带 data-panel="1"，测试与宿主可据此确认走的是真实面板模板。

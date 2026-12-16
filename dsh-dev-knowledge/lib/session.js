@@ -52,3 +52,31 @@ export function sessionFileStem(sessionId) {
   if (safe.length > 400) throw new Error('session id is too long to name a file')
   return safe
 }
+
+/**
+ * The workspace directory a Session is currently in, or undefined.
+ *
+ * `header.cwd` is the directory the Session was created in and never moves. DSH 0.3's
+ * `workingDirectory` service tracks the live directory, which changes when the user switches the
+ * workspace root mid-Session. Read that first, and fall back to the header for hosts without the
+ * service (and for tests whose ctx is a minimal stub).
+ *
+ * Accepts an Agent, a Session, a tool exec, or `{ session }`, plus an optional context to look the
+ * service up on when the subject does not carry one.
+ */
+export function sessionWorkspace(subject, ctx) {
+  const agent = subject && subject.agent ? subject.agent : subject
+  const session = agent && agent.session && agent.session.header ? agent.session : agent
+  const context = ctx || (agent && agent.ctx)
+  try {
+    const service = context && typeof context.get === 'function' ? context.get('workingDirectory') : undefined
+    if (service && typeof service.get === 'function' && session) {
+      const cwd = service.get(session)
+      if (typeof cwd === 'string' && cwd.length > 0) return cwd
+    }
+  } catch {
+    // A Session the service cannot answer for falls through to the creation header.
+  }
+  const cwd = session && session.header ? session.header.cwd : undefined
+  return typeof cwd === 'string' && cwd.length > 0 ? cwd : undefined
+}

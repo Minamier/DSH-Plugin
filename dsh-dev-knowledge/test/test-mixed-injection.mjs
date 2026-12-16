@@ -9,8 +9,11 @@ import { renderOutline, refresh, outlineFor } from '../lib/outline.js'
 import { createNodeFromPanel, purgeNodeFromPanel, removeNodeFromPanel, removeBaseFromPanel, createHandler } from '../lib/routes.js'
 import { apply } from '../index.js'
 import { TOOLS } from '../lib/tools.js'
+import { isolateProcess } from './test-support.mjs'
 
+const isolation = isolateProcess('mixed-injection')
 const cwd = await mkdtemp(join(tmpdir(), 'kb-mixed-'))
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
 const n = (id, parent = null, change) => ({ id, parent, title: '标题' + id,
   body: `正文首句。\nPRIVATE_BODY_${id}\n什么时候该想起它：查阅${id}`, ...(change ? { change } : {}) })
 const base = { id: 'mixed', name: '分层测试库', nodes: [n('a'),n('b','a'),n('c','b'),n('d'),
@@ -100,10 +103,13 @@ try {
   apply({ ...ctx, tools:{register(){}}, systemPrompt:{section(){},context(spec){providers.push(spec)}},
     on(){return ()=>{}},effect(run){return run()} })
   const agent = { session:{ header:{id:'s',cwd} } }
+  const otherWorkspace = await mkdtemp(join(tmpdir(), 'kb-mixed-other-'))
+  const otherAgent = { session:{ header:{id:'s',cwd:otherWorkspace} } }
   const runtime = providers.find((entry)=>entry.name==='dev-knowledge')
   const protocol = providers.find((entry)=>entry.name==='dev-knowledge.protocol')
   assert.ok(runtime && protocol)
   assert.equal(runtime.text({agent}),text)
+  assert.equal(runtime.text({agent:otherAgent}),text,'another workspace session gets the same global outline')
   assert.ok(protocol.text({agent}).includes('未全文注入'))
   // Removed identities must never transfer policy to a newly allocated node.
   const clean = newBase('cleanup','Cleanup','root','body')

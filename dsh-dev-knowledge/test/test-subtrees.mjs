@@ -6,6 +6,9 @@ import { newBase, pathFor, saveBase } from '../lib/store.js'
 import { readCollapsed, readLayout, writeLayout, writeColors, writeShape, writeCollapsed } from '../lib/state.js'
 import { createHandler, setCollapsed, purgeNodeFromPanel } from '../lib/routes.js'
 import { refresh, outlineFor } from '../lib/outline.js'
+import { isolateProcess } from './test-support.mjs'
+
+isolateProcess('subtrees')
 
 let spec
 globalThis.window = { __ModuleLoader__: { load: (value) => { spec = value } } }
@@ -59,6 +62,7 @@ assert.equal(ui.length, shown, 'a previous session response cannot mutate the cu
 
 const cwd = await mkdtemp(join(tmpdir(), 'kb-subtree-'))
 const other = await mkdtemp(join(tmpdir(), 'kb-subtree-'))
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
 try {
   const base = newBase('demo', '演示', '根', '正文'); base.nodes = nodes; base.links = [{ from: 'n3', to: 'n5', note: '跨分支' }]
   await saveBase(pathFor(cwd, 'demo'), base)
@@ -74,7 +78,7 @@ try {
   ])
   assert.deepEqual(new Set((await readCollapsed(cwd)).demo), new Set(['n1', 'n4']), 'atomic deltas do not drop concurrent folds')
   assert.deepEqual(await readLayout(cwd), { demo: positions })
-  assert.deepEqual(await readCollapsed(other), {}, 'workspaces isolated')
+  assert.deepEqual(await readCollapsed(other), {}, 'another explicit root is isolated')
   await refresh(cwd, 's')
   assert.equal(outlineFor(cwd, 's'), outline, 'collapse cannot change injected outline')
   assert.equal(await readFile(pathFor(cwd, 'demo'), 'utf8'), original, 'knowledge nodes and links unchanged')
@@ -98,14 +102,17 @@ try {
   assert.equal((await call({ session: 's', base: 'demo', expandAll: true })).ok, true)
   assert.deepEqual((await readCollapsed(cwd)).demo, [])
   assert.equal((await call({ session: 's', base: 'demo', node: 'n1', collapsed: true })).ok, true)
-  assert.equal((await call({ session: 'unknown', base: 'demo', expandAll: true })).ok, false)
+  assert.equal((await call({ session: 'unknown', base: 'demo', expandAll: true })).ok, true,
+    'an unknown session no longer needs host persistence resolution')
+  assert.deepEqual((await readCollapsed(cwd)).demo, [], 'unknown session writes to the global root')
+  await setCollapsed(cwd, 'demo', { node: 'n1', collapsed: true })
   await writeCollapsed(cwd, 'second', { add: ['root'] })
   assert.deepEqual((await readCollapsed(cwd)).demo, ['n1'], 'base isolation')
   base.nodes.find((n) => n.id === 'n1').change = 'removed'
   await saveBase(pathFor(cwd, 'demo'), base)
   await purgeNodeFromPanel(cwd, 'demo', 'n1')
   assert.deepEqual((await readCollapsed(cwd)).demo, [], 'purged ids cannot carry old collapse to a new node')
-  console.log('subtrees: nesting/counts, ancestor reveal, cycles/orphans, 12000-node chain, queued optimistic saves/rollback/session isolation, atomic persistence, workspace/base isolation, HTTP validation, purge cleanup, position and prompt non-mutation passed')
+  console.log('subtrees: nesting/counts, ancestor reveal, cycles/orphans, 12000-node chain, queued optimistic saves/rollback/session isolation, atomic persistence, global-root/base isolation, HTTP validation, purge cleanup, position and prompt non-mutation passed')
 } finally {
   for (const dir of [cwd, other]) {
     assert.equal(dirname(await realpath(dir)), await realpath(tmpdir()))

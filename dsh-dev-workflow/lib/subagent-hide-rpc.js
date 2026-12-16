@@ -11,14 +11,20 @@
  *   成功结果：{ ok: true, value: { parentId, hidden } }
  *   失败结果：{ ok: false, error: { code, message, details: {} } }（invalid-request / not-found）
  *
+ * 同一 channel 还承载 workflow 端点（见 lib/workflow-rpc.js）：
+ *   endpoint = 'workflow/summary'，payload { sessionId }（或 payload.id）
+ *   通过 options.workflowHandler(endpoint, payload) 先行分发；返回 null 表示未命中，继续走 subagent-hide。
+ *   同一个 channel 只能有一个 rpc.handle，因此不要另外注册第二个 channel handler。
+ *
  * 注册方式（host 插件 apply 内调用）：
- *   registerSubagentHideRpc(ctx, store, { enabled })
+ *   registerSubagentHideRpc(ctx, store, { enabled, workflowHandler })
  * 只有宿主存在 `connection` 服务（dsh-client-connection 的 HostConnectionService，Web profile 提供）
  * 时才注册；不存在（纯 CLI/headless）时静默跳过并返回 null，不影响插件其它功能。
  * 注册失败（例如无 WebServer）只记录日志，不抛出，避免破坏插件加载。
  */
 
 import { SUBAGENT_HIDE_CHANNEL, SUBAGENT_HIDE_ENDPOINT_PREFIX } from './subagent-hide-store.js'
+import { WORKFLOW_ENDPOINTS } from './workflow-rpc.js'
 
 export const SUBAGENT_HIDE_ENDPOINTS = Object.freeze([
   'list',
@@ -75,6 +81,7 @@ export async function handleSubagentHideRpc(store, endpoint, payload) {
  */
 export function registerSubagentHideRpc(ctx, store, options = {}) {
   if (options.enabled === false) return null
+  const workflowHandler = typeof options.workflowHandler === 'function' ? options.workflowHandler : null
   let connection
   try {
     connection = typeof ctx?.get === 'function' ? ctx.get('connection') : undefined
@@ -94,11 +101,19 @@ export function registerSubagentHideRpc(ctx, store, options = {}) {
     }
   }
 
-  const endpoints = [...SUBAGENT_HIDE_ENDPOINTS, ...SUBAGENT_HIDE_ENDPOINTS.map((name) => `${SUBAGENT_HIDE_ENDPOINT_PREFIX}/${name}`)]
+  const endpoints = [
+    ...SUBAGENT_HIDE_ENDPOINTS,
+    ...SUBAGENT_HIDE_ENDPOINTS.map((name) => `${SUBAGENT_HIDE_ENDPOINT_PREFIX}/${name}`),
+    ...WORKFLOW_ENDPOINTS,
+  ]
   let dispose
   try {
     dispose = rpc.handle(SUBAGENT_HIDE_CHANNEL, async (endpoint, payload) => {
       try {
+        if (workflowHandler) {
+          const handled = await workflowHandler(endpoint, payload)
+          if (handled !== null && handled !== undefined) return handled
+        }
         return await handleSubagentHideRpc(store, endpoint, payload)
       } catch (error) {
         return fail('invalid-request', error instanceof Error ? error.message : String(error))

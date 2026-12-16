@@ -42,7 +42,8 @@ import {
   pruneNodeInject, pruneCollapsed, readAttachmentMode, DIARY_BASE_ID, diaryBaseFor, isDiaryBase, readDiary, readLive, readNames, readSelection, readSessionSelection, writeName,
   writeSelection,
 } from './state.js'
-import { sessionIdOf } from './session.js'
+import { sessionIdOf, sessionWorkspace } from './session.js'
+import { knowledgeRoot } from './home.js'
 import { invalidate, triggerOf, briefOf } from './outline.js'
 import {
   ingestDocument,
@@ -55,13 +56,21 @@ import {
 import { metaSummary } from './brain/write.js'
 import { LAYERS, STATES, STATE_LABELS, TYPES } from './brain/taxonomy.js'
 
-/** The workspace directory the tools operate in, or a message naming what is missing. */
-function cwdOf(exec) {
-  const cwd = exec?.agent?.session?.header?.cwd
-  if (typeof cwd !== 'string' || cwd.length === 0) {
-    throw new Error('this Session has no workspace directory, so there is nowhere to keep a knowledge base')
-  }
-  return cwd
+/**
+ * 工具读写的知识库根目录：所有 DSH 会话共用插件根下的全局知识库，不随会话工作区变化。
+ * store/state/outline 会在传入的 root 下再拼 `.dsh-dev-knowledge`。
+ */
+function cwdOf() {
+  return knowledgeRoot()
+}
+
+/**
+ * 用户传入来源文件（图片、ingest 的 path）的解析基准：优先当前会话工作区，缺失时回退进程工作目录。
+ * 仅用于解析/校验来源文件，写入与存储始终落在全局知识库根（cwdOf()）。
+ */
+function sourceRootOf(exec) {
+  const cwd = sessionWorkspace(exec)
+  return typeof cwd === 'string' && cwd.length > 0 ? cwd : process.cwd()
 }
 
 /**
@@ -109,9 +118,9 @@ async function assertEnabled(cwd, baseId, sessionId, what) {
  * The path is confined to the workspace on purpose: it is a model-supplied string, and without that check this becomes "copy any
  * readable file on this machine into a place the panel serves over HTTP".
  */
-async function attachPicture(cwd, asked) {
-  const inside = resolve(String(asked).trim())
-  const root = resolve(cwd)
+async function attachPicture(cwd, sourceRoot, asked) {
+  const inside = resolve(sourceRoot, String(asked).trim())
+  const root = resolve(sourceRoot)
   if (inside !== root && !inside.startsWith(root + sep)) {
     throw new Error('image must be a file inside this workspace: ' + root)
   }
@@ -414,7 +423,7 @@ const writeNode = {
     let body = args?.body
     let attached = null
     if (typeof args?.image === 'string' && args.image.trim()) {
-      attached = await attachPicture(cwd, args.image)
+      attached = await attachPicture(cwd, sourceRootOf(exec), args.image)
       body = (typeof body === 'string' && body.length > 0 ? body.replace(/\s+$/, '') + '\n\n' : '') + attached.line
     }
     const picture = attached
@@ -891,8 +900,9 @@ const ingest = {
     let bytes
     let name = typeof args?.name === 'string' && args.name.trim() ? args.name.trim() : ''
     if (hasPath) {
-      const inside = resolve(String(args.path).trim())
-      const root = resolve(cwd)
+      const sourceRoot = sourceRootOf(exec)
+      const inside = resolve(sourceRoot, String(args.path).trim())
+      const root = resolve(sourceRoot)
       if (inside !== root && !inside.startsWith(root + sep)) throw new Error('file must be a file inside this workspace: ' + root)
       let info
       try {

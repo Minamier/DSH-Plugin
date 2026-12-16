@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { isolateProcess } from './test-support.mjs'
+
+isolateProcess('canvas-performance')
 let spec
 globalThis.window = { __ModuleLoader__: { load: (s) => { spec = s } } }
 await import('../client.js')

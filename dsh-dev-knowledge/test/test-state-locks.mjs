@@ -4,8 +4,11 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readNodeInject, writeNodeInject } from '../lib/state.js'
+import { isolateProcess } from './test-support.mjs'
 
-const cwd = await fs.mkdtemp(join(tmpdir(), 'kb-locks-'))
+const isolation = isolateProcess('state-locks')
+const cwd = isolation.globalRoot
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
 const rename = fs.rename
 let calls = 0
 try {

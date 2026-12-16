@@ -1660,6 +1660,25 @@ const TODAY = DATA.today || '';
 const LAYERS = { knowledge: '知识', contextual: '情景', rejected: '否证' };
 const LAYOUTS = { compact: '紧凑', layered: '分层', radial: '放射', staggered: '阶梯' };
 
+/* 二层子分类固定顺序（类目页 #cat/<catId> 的子分类卡片）：
+ * 与服务端 lib/panel-config.json 的 fixedSubcategories 同源兜底，独立打开 demo.html 时也固定排序；
+ * 服务端注入的 DATA.fixedSubcategories 优先（存在时整体采用它，缺失时才落到这份默认值）。
+ * 配置里缺失的固定根节点不伪造：仅按配置顺序把“实际存在的根节点”排到最前。 */
+const DEFAULT_FIXED_SUBCATEGORIES = {
+  rules: ['r-agent', 'r-project', 'r-collab'],
+  solutions: ['s-tools', 's-method', 's-formula'],
+  apps: ['a-guide', 'a-plugin', 'a-api'],
+};
+function resolveFixedSubcategories() {
+  const injected = DATA && DATA.fixedSubcategories;
+  const source = injected && typeof injected === 'object' && !Array.isArray(injected) ? injected : DEFAULT_FIXED_SUBCATEGORIES;
+  const out = {};
+  for (const key of Object.keys(source)) {
+    if (Array.isArray(source[key])) out[key] = source[key].slice();
+  }
+  return out;
+}
+
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
@@ -1888,6 +1907,28 @@ function nodeOf(base, nodeId) {
   if (!base || !nodeId) return null;
   return base.nodes.find(n => n.id === nodeId) || null;
 }
+/* 取某个类目的固定子分类根节点 id 顺序；未配置的类目返回空数组（保持原有顺序）。 */
+function fixedSubcategoryOrder(baseId) {
+  const map = state && state.fixedSubcategories;
+  if (!map || !baseId || !Object.prototype.hasOwnProperty.call(map, baseId)) return [];
+  return Array.isArray(map[baseId]) ? map[baseId] : [];
+}
+/* 把固定列表里存在的根节点按配置顺序置顶；未列入配置的根节点保持原有相对顺序接在后面；
+ * 缺失的固定 id 直接跳过、不伪造；不改写传入的 nodes 数据。 */
+function sortFixedRoots(baseId, roots) {
+  const order = fixedSubcategoryOrder(baseId);
+  if (!order.length) return roots;
+  const byId = new Map();
+  for (const r of roots) if (r && !byId.has(r.id)) byId.set(r.id, r);
+  const out = [];
+  const placed = new Set();
+  for (const id of order) {
+    const r = byId.get(id);
+    if (r && !placed.has(r)) { placed.add(r); out.push(r); }
+  }
+  for (const r of roots) if (!placed.has(r)) out.push(r);
+  return out;
+}
 function treeOf(base) {
   const nodes = base.nodes || [];
   const ids = new Set(nodes.map(n => n.id));
@@ -1897,7 +1938,7 @@ function treeOf(base) {
     if (!byParent.has(p)) byParent.set(p, []);
     byParent.get(p).push(n);
   }
-  const roots = nodes.filter(n => !n.parent || !ids.has(n.parent));
+  const roots = sortFixedRoots(base && base.id, nodes.filter(n => !n.parent || !ids.has(n.parent)));
   const out = [];
   const seen = new Set();
   const walk = (n, depth, root) => {
@@ -1938,6 +1979,7 @@ const state = {
   nodeId: null,
   mode: 'read',
   bases: buildBases(),
+  fixedSubcategories: resolveFixedSubcategories(),
   enabled: {},
   injectMode: 'on-demand',
   catQuery: '',
@@ -3101,16 +3143,34 @@ const CARD_PREFIX = 'card-';
  * - state：详情页「画布」态的当前知识点文章脑图（中心知识点 + 关键词 + 正文要点 + 触发时机）
  */
 function cardState(card) {
-  const nodes = card.nodes || [];
-  const ids = new Set(nodes.map(n => n.id));
+  const rawNodes = card && card.nodes || [];
+  const ids = new Set(rawNodes.map(n => n.id));
   const byParent = new Map();
-  for (const n of nodes) {
+  for (const n of rawNodes) {
     const p = n.parent && ids.has(n.parent) ? n.parent : null;
     if (!byParent.has(p)) byParent.set(p, []);
     byParent.get(p).push(n);
   }
-  const roots = nodes.filter(n => !n.parent || !ids.has(n.parent));
-  return { nodes, byId: new Map(nodes.map(n => [n.id, n])), byParent, roots, edges: card.edges || [] };
+  const rawRoots = rawNodes.filter(n => !n.parent || !ids.has(n.parent));
+  // 类目画布（view === 'card'）与 treeOf 共用同一固定根节点顺序（固定列表置顶，其余保持原相对顺序）。
+  const isCategoryCard = !!(card && card.view === 'card');
+  const roots = isCategoryCard ? sortFixedRoots(card.baseId, rawRoots) : rawRoots;
+  let nodes = rawNodes;
+  if (isCategoryCard) {
+    // 仅重排逐层/放射布局遍历用的副本顺序（按固定根节点分组），不改写 base.nodes 原数组。
+    const ordered = [];
+    const seen = new Set();
+    const walk = (n) => {
+      if (seen.has(n.id)) return;
+      seen.add(n.id);
+      ordered.push(n);
+      for (const c of (byParent.get(n.id) || [])) walk(c);
+    };
+    for (const r of roots) walk(r);
+    for (const n of rawNodes) if (!seen.has(n.id)) ordered.push(n);
+    nodes = ordered;
+  }
+  return { nodes, byId: new Map(rawNodes.map(n => [n.id, n])), byParent, roots, edges: card.edges || [] };
 }
 
 function cardRoots(card) {

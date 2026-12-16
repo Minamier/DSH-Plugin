@@ -3,14 +3,18 @@
  * 写入管线（分类/层/状态/逐层关键词）→ 两级检索 → 枚举 → 文档入库 → 复核与事件链。
  */
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { access, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { isolateProcess } from './test-support.mjs'
 import { TOOLS } from '../lib/tools.js'
 import { loadBase } from '../lib/store.js'
 
-const cwd = await mkdtemp(join(tmpdir(), 'devkb-tools-'))
-const exec = { agent: { session: { header: { cwd, id: 'sess-tools' } } } }
+const isolation = isolateProcess('tools')
+const globalRoot = isolation.globalRoot
+const workspace = await mkdtemp(join(tmpdir(), 'devkb-tools-workspace-'))
+const otherWorkspace = await mkdtemp(join(tmpdir(), 'devkb-tools-other-'))
+const exec = { agent: { session: { header: { cwd: workspace, id: 'sess-tools' } } } }
 const tool = (name) => {
   const found = TOOLS.find((entry) => entry.name === name)
   assert.ok(found, 'missing tool ' + name)
@@ -43,7 +47,7 @@ try {
   ok(written.includes('规则') && written.includes('规范层') && written.includes('未复核'), 'meta summary in write output: ' + written)
   const nodeId = /Added node (n\d+)/.exec(written)[1]
 
-  const { base } = await loadBase(cwd, 'notes')
+  const { base } = await loadBase(globalRoot, 'notes')
   const node = base.nodes.find((entry) => entry.id === nodeId)
   ok(node.type === 'rule', 'stored type rule')
   ok(node.layer === 'standard', 'stored layer standard')
@@ -61,7 +65,7 @@ try {
     layer: 'standard',
   }, exec)
   ok(deduped.includes('deduped=true') && deduped.includes(nodeId), 'dedup output: ' + deduped)
-  ok((await loadBase(cwd, 'notes')).base.nodes.length === 2, 'dedup adds no node')
+  ok((await loadBase(globalRoot, 'notes')).base.nodes.length === 2, 'dedup adds no node')
 
   // two-tier search: hit in title/body
   const hit = await tool('devkb_search').execute({ query: '交付汇报', base: 'notes' }, exec)
@@ -91,17 +95,52 @@ try {
   ok(ingested.includes('已导入文档为节点') && ingested.includes('文档 RAG'), 'ingest output: ' + ingested)
   ok(/附件：assets\/[0-9a-f]+\.md/.test(ingested), 'ingest stores attachment: ' + ingested)
   const ingestId = /已导入文档为节点 (n\d+)/.exec(ingested)[1]
-  const ingestNode = (await loadBase(cwd, 'notes')).base.nodes.find((entry) => entry.id === ingestId)
+  const ingestNode = (await loadBase(globalRoot, 'notes')).base.nodes.find((entry) => entry.id === ingestId)
   ok(ingestNode.type === 'doc-rag' && ingestNode.source === 'deploy-guide.md', 'ingest node metadata: ' + JSON.stringify({ type: ingestNode.type, source: ingestNode.source }))
   const attachment = /附件：(assets\/[0-9a-f]+\.md)/.exec(ingested)[1]
-  const attachmentText = await readFile(join(cwd, '.dsh-dev-knowledge', attachment), 'utf8')
+  const attachmentText = await readFile(join(globalRoot, '.dsh-dev-knowledge', attachment), 'utf8')
   ok(attachmentText.includes('部署前先跑'), 'attachment bytes stored')
   ok(ingested.includes('未复核'), 'ingest node unverified')
+
+  // 来源文件按会话工作区解析，但数据与附件落在全局根；越界拒绝；另一工作区会话能读到同一份全局库。
+  await writeFile(join(workspace, 'local-note.md'), '# 本地来源\n\n来自当前会话工作区的文件。\n\n什么时候该想起它：测试来源解析时')
+  const fromWorkspace = await tool('devkb_ingest').execute({ base: 'notes', path: 'local-note.md', title: '本地来源文档', layer: 'standard' }, exec)
+  ok(/已导入文档为节点/.test(fromWorkspace), 'ingest relative to session workspace: ' + fromWorkspace)
+  const localAttachment = /附件：(assets\/[0-9a-f]+\.md)/.exec(fromWorkspace)[1]
+  const localBytes = await readFile(join(globalRoot, '.dsh-dev-knowledge', localAttachment), 'utf8')
+  ok(localBytes.includes('来自当前会话工作区'), 'workspace source bytes are stored in the global root assets')
+  await assert.rejects(readFile(join(workspace, '.dsh-dev-knowledge', 'notes.json'), 'utf8'),
+    'knowledge data must not be written into the session workspace')
+  await assert.rejects(access(join(workspace, '.dsh-dev-knowledge', localAttachment)),
+    'attachment must not be written into the session workspace')
+  const traversal = await tool('devkb_ingest').execute({ base: 'notes', path: '../outside.md', title: '越界', text: undefined }, exec)
+    .then(() => null, (error) => error.message)
+  ok(typeof traversal === 'string' && /inside this workspace/.test(traversal), 'ingest refuses paths outside the session workspace: ' + traversal)
+  await writeFile(join(otherWorkspace, 'other.md'), 'outside-workspace-file')
+  await writeFile(join(workspace, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  const withImage = await tool('devkb_write').execute({
+    base: 'notes', title: '带图笔记', body: '图片来自工作区', image: 'photo.png', session_name: '工具冒烟',
+  }, exec)
+  const imageRel = /Attached (assets\/[0-9a-f]+\.png)/.exec(withImage)?.[1]
+  ok(Boolean(imageRel), 'image write reports attachment: ' + withImage)
+  const imageBase = await loadBase(globalRoot, 'notes')
+  ok(imageBase.base.nodes.some((node) => String(node.body).includes('![](' + imageRel + ')')),
+    'image markdown is recorded in the global node body')
+  ok((await readFile(join(globalRoot, '.dsh-dev-knowledge', imageRel))).length > 0, 'image bytes land in the global root assets')
+  await assert.rejects(access(join(workspace, '.dsh-dev-knowledge', imageRel)), 'image is not stored in the session workspace')
+  const outsideImage = await tool('devkb_write').execute({
+    base: 'notes', title: '越界图片', body: 'x', image: join(otherWorkspace, 'other.md'), session_name: '工具冒烟',
+  }, exec).then(() => null, (error) => error.message)
+  ok(typeof outsideImage === 'string' && /inside this workspace/.test(outsideImage), 'image refuses paths outside the session workspace: ' + outsideImage)
+  const otherExec = { agent: { session: { header: { cwd: otherWorkspace, id: 'sess-other' } } } }
+  const readFromOther = await tool('devkb_read').execute({ base: 'notes' }, otherExec)
+  ok(readFromOther.text.includes('最终交付汇报三段式') && readFromOther.text.includes('带图笔记'),
+    'another workspace session reads the same global base: ' + readFromOther.text.slice(0, 80))
 
   // verify node
   const verified = await tool('devkb_verify').execute({ base: 'notes', node: nodeId, verdict: 'verified', evidence: '测试冒烟' }, exec)
   ok(verified.includes('已记录复核') && verified.includes('已复核') && verified.includes('测试冒烟'), 'verify output: ' + verified)
-  const afterVerify = (await loadBase(cwd, 'notes')).base.nodes.find((entry) => entry.id === nodeId)
+  const afterVerify = (await loadBase(globalRoot, 'notes')).base.nodes.find((entry) => entry.id === nodeId)
   ok(afterVerify.state === 'verified', 'node state verified')
   ok(Array.isArray(afterVerify.reviews) && afterVerify.reviews.length === 1 && afterVerify.reviews[0].by === 'sess-tools', 'review appended')
 
@@ -114,7 +153,8 @@ try {
   const verifiedHit = await tool('devkb_search').execute({ query: '交付汇报', base: 'notes', state: 'verified' }, exec)
   ok(verifiedHit.includes(nodeId), 'search by verified state: ' + verifiedHit)
 
-  console.log(`tools: create/write/dedup/search/list/ingest/verify and keyword-state metadata passed (${passed} assertions)`)
+  console.log(`tools: global root create/write/dedup/search/list/ingest/verify, workspace-relative sources, traversal refusal and cross-workspace reads passed (${passed} assertions)`)
 } finally {
-  await rm(cwd, { recursive: true, force: true })
+  await rm(workspace, { recursive: true, force: true })
+  await rm(otherWorkspace, { recursive: true, force: true })
 }

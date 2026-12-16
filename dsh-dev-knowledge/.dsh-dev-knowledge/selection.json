@@ -1,6 +1,15 @@
 {
   "version": 1,
   "enabled": [
+    "rules",
+    "solutions",
+    "apps",
+    "welcome"
+  ],
+  "order": [
+    "rules",
+    "solutions",
+    "apps",
     "welcome"
   ]
 }

@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listBases, newBase, pathFor, saveBase } from '../lib/store.js'
 import { writeAttachmentMode } from '../lib/state.js'
+import { isolateProcess } from './test-support.mjs'
 
 // Exercise the panel's real asynchronous loading effect, not a rewritten copy of its filter.
+const isolation = isolateProcess('panel-listing')
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 const listingAt = source.indexOf('const listing = unwrap(await REMOTE.workspaceFiles.list(')
 assert.ok(listingAt > 0)
@@ -13,7 +15,8 @@ const start = source.lastIndexOf('React.useEffect(', listingAt) + 'React.useEffe
 const end = source.indexOf(', [sessionId, tick, scope]);', listingAt)
 assert.ok(end > start)
 const effectSource = source.slice(start, end)
-const cwd = await mkdtemp(join(tmpdir(), 'canvas-panel-listing-'))
+const cwd = isolation.globalRoot
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
 const dir = join(cwd, '.dsh-dev-knowledge')
 try {
   await mkdir(dir, { recursive: true })

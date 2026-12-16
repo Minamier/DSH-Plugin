@@ -105,10 +105,16 @@ function createDom(lang = 'zh-CN') {
         return child;
       },
       insertBefore(child, ref) {
-        if (!ref || ref.parentNode !== this) return this.appendChild(child);
-        if (child.parentNode && child.parentNode !== this) {
+        // 与真实 DOM 一致：child 已在某父节点（包括本节点）时先摘下，再插入，
+        // 否则同一节点会被重复 push 进 children（旧 stub 在同父移动时会出现幽灵重复）。
+        if (child.parentNode) {
           const oldIdx = child.parentNode.children.indexOf(child);
           if (oldIdx >= 0) child.parentNode.children.splice(oldIdx, 1);
+        }
+        if (!ref || ref.parentNode !== this) {
+          child._parent = this;
+          this.children.push(child);
+          return child;
         }
         const idx = this.children.indexOf(ref);
         child._parent = this;
@@ -223,9 +229,11 @@ function loadClient({ lang = 'zh-CN', fetchImpl } = {}) {
 
 // ---------- bundle 契约 ----------
 
-test('client.js: factory 返回 inject:[]、apply 函数与 __logic 全部导出', () => {
+test('client.js: factory 声明 inject 含 sessions、apply 函数与 __logic 全部导出', () => {
   const { mod, logic } = loadClient()
-  assert.equal(mod.inject.length, 0)
+  assert.ok(Array.isArray(mod.inject), 'inject 必须是数组')
+  assert.ok(mod.inject.includes('sessions'), 'inject 必须声明 sessions（Cordis 运行时访问 ctx.sessions 的前提）: ' + JSON.stringify(mod.inject))
+  assert.deepEqual(plain(mod.inject), ['sessions'], '只声明实际需要的 sessions 服务')
   assert.equal(typeof mod.apply, 'function')
   for (const key of [
     'resolvePrice', 'computeCost', 'formatCny', 'createQuote', 'parseTokenCount',
@@ -658,6 +666,36 @@ function makeFakeSessions(snapshot) {
   }
 }
 
+/**
+ * 模拟真实 Cordis 客户端 ctx 的 inject 门禁（cordis-reflect get 陷阱）：
+ * 访问未在 mod.inject 声明的服务属性时抛 `cannot get property "<prop>" without inject`；
+ * ctx 自有成员（effect）不受门禁限制；services 未提供对应服务时返回 undefined（模拟服务缺失）。
+ */
+function makeInjectGuardedCtx(mod, services = {}) {
+  const declared = new Set(Array.isArray(mod.inject) ? mod.inject : [])
+  const cleanups = []
+  const accessed = []
+  const base = {
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+      return dispose
+    },
+  }
+  const ctx = new Proxy(base, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'symbol') return Reflect.get(target, prop, receiver)
+      if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop, receiver)
+      accessed.push(prop)
+      if (!declared.has(prop)) {
+        throw new Error('cannot get property "' + prop + '" without inject')
+      }
+      return services[prop]
+    },
+  })
+  return { ctx, services, accessed, cleanups }
+}
+
 test('兜底胶囊：官方 usage 胶囊缺席时注入自绘胶囊并带 dialog 弹层', () => {
   const load = loadClient()
   const { L, doc, dock, makeNode } = withDock(load)
@@ -970,9 +1008,8 @@ test('renderPanelRows: 主会话 + 子 agent 用量 + 花费（default 估算）
   assert.equal(rows['子 agent 用量（1 个子会话）'], '120 tok')
   assert.equal(rows['缓存读取'], '2,000 tok')
   assert.equal(rows['输出'], '500 tok')
-  // 花费 = 主 (1000*2+2000*0.04+500*8)/1e6 + 子 (100*2+20*8)/1e6
-  //      = (2000+80+4000)/1e6 + (200+160)/1e6 = 6080/1e6 + 360/1e6 = 0.00608 + 0.00036 = 0.00644
-  assert.equal(rows['花费'], '¥0.0064')
+  // 花费 = 主 0.00608 + 子 0.00036 = 0.00644 → ¥0.0064（含子 agent ¥0.0004）
+  assert.equal(rows['花费'], '¥0.0064（含子 agent ¥0.0004）')
 })
 
 test('formatCompactTokens / bucketTotal 纯函数', () => {
@@ -1097,6 +1134,178 @@ test('readSessionUsage: 没有 retainedBy.mainView 标记时回退到任一有 t
   assert.equal(result.main.uncachedInputTokens, 42)
 })
 
+// ---------- DSH 0.3.0-rc.2 契约回归：list 快照的 projectionsBySession ----------
+// 0.3 的 SessionListState = { ids, byId, phase, projectionsBySession: Record<id, { values, state, error }> }，
+// tokenUsage 与 subagentCatalog 投影都落在 projectionsBySession[id].values 里；
+// byId[id].projectionValues 只保留 summary 投影。旧版把 projectionsBySession 挂在 ISessions 顶层。
+
+test('0.3 契约：list 快照 projectionsBySession[id].values 提供 tokenUsage 与 subagentCatalog（byId 无 projectionValues）', () => {
+  const { logic: L } = loadClient()
+  const childA = { id: 'sub-a', mode: 'internal' }
+  const childExt = { id: 'sub-ext', mode: 'external' }
+  const snapshot = {
+    ids: ['main-1', 'sub-a', 'sub-ext'],
+    byId: {
+      'main-1': { id: 'main-1', retainedBy: { mainView: 1 }, model: 'p/m' },
+      'sub-a': { id: 'sub-a', parentId: 'main-1', origin: 'subagent', retainedBy: {} },
+      'sub-ext': { id: 'sub-ext', parentId: 'main-1', origin: 'subagent', retainedBy: {} },
+    },
+    phase: 'ready',
+    projectionsBySession: {
+      'main-1': {
+        values: {
+          tokenUsage: usage({ input: 1000, cacheRead: 2000, output: 500 }),
+          subagentCatalog: [childA, childExt, childA],
+        },
+        state: 'ready',
+        error: null,
+      },
+      'sub-a': { values: { tokenUsage: usage({ input: 100, output: 20 }) }, state: 'ready', error: null },
+      'sub-ext': { values: { tokenUsage: usage({ input: 99999, output: 11111 }) }, state: 'ready', error: null },
+    },
+  }
+  const result = L.readSessionUsage(makeFakeSessions(snapshot))
+  assert.ok(result, '应读到会话数据')
+  assert.equal(result.main.uncachedInputTokens, 1000)
+  assert.equal(result.main.cacheReadTokens, 2000)
+  assert.equal(result.main.outputTokens, 500)
+  assert.equal(result.mainModel, 'p/m')
+  assert.deepEqual(plain(result.subagents.map((s) => s.id)), ['sub-a'])
+  assert.equal(result.subagents[0].usage.outputTokens, 20)
+  // 汇总：主会话 3500 + sub-a 120 = 3620；external 子会话不计入
+  const summary = L.summarizeSessionUsage(result, null)
+  assert.equal(summary.mainTotal, 3500)
+  assert.equal(summary.subagentTotal, 120)
+  assert.equal(summary.total, 3620)
+})
+
+test('0.3 契约：projectionsBySession 里子会话自身的 subagentCatalog 可递归汇总孙会话', () => {
+  const { logic: L } = loadClient()
+  const snapshot = {
+    ids: ['main-1'],
+    byId: { 'main-1': { id: 'main-1', retainedBy: { mainView: 1 }, model: 'p/m' } },
+    phase: 'ready',
+    projectionsBySession: {
+      'main-1': {
+        values: {
+          tokenUsage: usage({ input: 1000 }),
+          subagentCatalog: [{ id: 'sub-a', mode: 'internal' }],
+        },
+        state: 'ready',
+        error: null,
+      },
+      'sub-a': {
+        values: {
+          tokenUsage: usage({ input: 100 }),
+          subagentCatalog: [{ id: 'sub-b', mode: 'nested' }],
+        },
+        state: 'ready',
+        error: null,
+      },
+      'sub-b': { values: { tokenUsage: usage({ input: 50 }) }, state: 'ready', error: null },
+    },
+  }
+  const result = L.readSessionUsage(makeFakeSessions(snapshot))
+  assert.ok(result)
+  assert.deepEqual(plain(result.subagents.map((s) => s.id)), ['sub-a', 'sub-b'])
+  const summary = L.summarizeSessionUsage(result, null)
+  assert.equal(summary.subagentTotal, 150)
+  assert.equal(summary.subagentCount, 2)
+  assert.equal(summary.total, 1150)
+})
+
+test('0.3 契约：projectionsBySession 处于 loading（values 缺 key）时回退到 byId.projectionValues 摘要投影', () => {
+  const { logic: L } = loadClient()
+  const snapshot = {
+    ids: ['main-1'],
+    byId: {
+      'main-1': {
+        id: 'main-1',
+        retainedBy: { mainView: 1 },
+        model: 'p/m',
+        projectionValues: { tokenUsage: usage({ input: 10, output: 5 }) },
+      },
+    },
+    phase: 'ready',
+    projectionsBySession: {
+      'main-1': { values: {}, state: 'loading', error: null },
+    },
+  }
+  const result = L.readSessionUsage(makeFakeSessions(snapshot))
+  assert.ok(result && result.main)
+  assert.equal(result.main.uncachedInputTokens, 10)
+  assert.equal(result.main.outputTokens, 5)
+})
+
+test('0.3 契约：projectionsBySession 处于 error（values 空）且无摘要投影时回退到 binding faceOf', () => {
+  const { logic: L } = loadClient()
+  const sessions = makeFakeSessions({
+    ids: ['main-1'],
+    byId: { 'main-1': { id: 'main-1', retainedBy: { mainView: 1 }, model: 'p/m' } },
+    phase: 'ready',
+    projectionsBySession: {
+      'main-1': { values: {}, state: 'error', error: { message: 'projection failed' } },
+    },
+  })
+  sessions.binding = (id) => (id === 'main-1' ? {
+    session: {
+      projections: {
+        faceOf: (name) => (name === 'tokenUsage' ? { getSnapshot: () => usage({ input: 7, output: 3 }) } : null),
+      },
+    },
+  } : null)
+  const result = L.readSessionUsage(sessions)
+  assert.ok(result && result.main)
+  assert.equal(result.main.uncachedInputTokens, 7)
+  assert.equal(result.main.outputTokens, 3)
+})
+
+test('0.3 契约（坏样本）：projectionsBySession getter 抛错不会拖垮读取，仍回退到 byId.projectionValues', () => {
+  const { logic: L } = loadClient()
+  const snapshot = {
+    ids: ['main-1'],
+    byId: {
+      'main-1': {
+        id: 'main-1',
+        retainedBy: { mainView: 1 },
+        model: 'p/m',
+        projectionValues: { tokenUsage: usage({ input: 33, output: 44 }) },
+      },
+    },
+  }
+  Object.defineProperty(snapshot, 'projectionsBySession', {
+    enumerable: true,
+    get() { throw new Error('projectionsBySession getter boom') },
+  })
+  const result = L.readSessionUsage(makeFakeSessions(snapshot))
+  assert.ok(result && result.main, 'getter 抛错应被吞掉并继续回退')
+  assert.equal(result.main.uncachedInputTokens, 33)
+  assert.equal(result.main.outputTokens, 44)
+})
+
+test('0.3 契约：projectionsBySession 与 byId.projectionValues 同时存在时以 projectionsBySession 为准', () => {
+  const { logic: L } = loadClient()
+  const snapshot = {
+    ids: ['main-1'],
+    byId: {
+      'main-1': {
+        id: 'main-1',
+        retainedBy: { mainView: 1 },
+        model: 'p/m',
+        projectionValues: { tokenUsage: usage({ input: 1, output: 1 }) },
+      },
+    },
+    phase: 'ready',
+    projectionsBySession: {
+      'main-1': { values: { tokenUsage: usage({ input: 100, output: 200 }) }, state: 'ready', error: null },
+    },
+  }
+  const result = L.readSessionUsage(makeFakeSessions(snapshot))
+  assert.ok(result && result.main)
+  assert.equal(result.main.uncachedInputTokens, 100)
+  assert.equal(result.main.outputTokens, 200)
+})
+
 test('兜底胶囊：官方 usage 胶囊缺失 + sessions 有主会话 tokenUsage → 按钮含 token 数、弹层含主会话行/花费', () => {
   // 走完整链路：apply (ctx.sessions) → readSessionUsage → summarizeSessionUsage → renderPanelRows
   const load = loadClient()
@@ -1120,7 +1329,8 @@ test('兜底胶囊：官方 usage 胶囊缺失 + sessions 有主会话 tokenUsag
   const rows = panelRowsOf(panel)
   assert.equal(rows['会话用量（主会话）'], '3,500 tok')
   assert.equal(rows['子 agent 用量（2 个子会话）'], '460 tok')
-  assert.equal(rows['花费'], '¥0.0074')
+  // 主 0.00608 + 子 0.00128 = 0.00736 → 合计 ¥0.0074（含子 agent ¥0.0013）
+  assert.equal(rows['花费'], '¥0.0074（含子 agent ¥0.0013）')
   for (const fn of cleanups) if (typeof fn === 'function') fn()
 })
 
@@ -1151,8 +1361,8 @@ test('模块级：apply 后 sessionsRef 生效，兜底胶囊按钮与弹层使�
   assert.equal(rows['会话用量（主会话）'], '3,500 tok')
   assert.equal(rows['子 agent 用量（2 个子会话）'], '460 tok')
   assert.ok(rows['花费'], '花费行应存在')
-  // 主 0.00608 + sub-a 0.00036 + sub-b 0.00092 = 0.00736 → ¥0.0074
-  assert.equal(rows['花费'], '¥0.0074')
+  // 主 0.00608 + sub-a 0.00036 + sub-b 0.00092 = 0.00736 → 合计 ¥0.0074（含子 agent ¥0.0013）
+  assert.equal(rows['花费'], '¥0.0074（含子 agent ¥0.0013）')
   // 清理
   for (const fn of cleanups) if (typeof fn === 'function') fn()
 })
@@ -1198,6 +1408,73 @@ test('apply: ctx.sessions 访问抛错时安全降级', () => {
   assert.equal(pill.children[0].textContent, '用量')
 })
 
+test('Cordis inject 门禁：inject:[] 旧代码读不到 sessions，inject:["sessions"] 修复后可读；服务缺失时安全降级', () => {
+  const snapshot = makeModeledSnapshot()
+
+  // 门禁本身：未声明 inject 时访问 ctx.sessions 必须抛出与 Cordis 相同的错误
+  const gateProbe = makeInjectGuardedCtx({ inject: [] }, { sessions: makeFakeSessions(snapshot) })
+  assert.throws(() => gateProbe.ctx.sessions, /cannot get property "sessions" without inject/)
+
+  // 坏样本（旧代码 inject: []）：apply 吞掉门禁异常 → sessionsRef 恒为 null → 弹层无子 agent 行、花费不含子 agent
+  {
+    const broken = loadClient()
+    const L = broken.logic
+    const dl = makeDl(broken.makeNode, 'data-session-stats-usage', [['未缓存输入', '1,000 tok']])
+    setupTurnDl(broken, dl)
+    L.pricesState.status = 'ready'
+    L.pricesState.prices = MODELED_PRICES
+    const legacyMod = { ...broken.mod, inject: [] }
+    const gate = makeInjectGuardedCtx(legacyMod, { sessions: makeFakeSessions(snapshot) })
+    assert.doesNotThrow(() => legacyMod.apply(gate.ctx))
+    assert.ok(gate.accessed.includes('sessions'), '旧代码会尝试读取 ctx.sessions 并被门禁拒绝')
+    const subLines = dl.children.filter((c) => c.getAttribute('data-cost-tips-line') === 'subagent')
+    assert.equal(subLines.length, 0, '旧代码未声明 inject 时拿不到 sessions，不应出现子 agent 行（若出现说明门禁模拟无效）')
+    const legacyCostDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+    assert.ok(legacyCostDd && !/含子 agent/.test(legacyCostDd.textContent), '旧代码花费不应含子 agent 标注: ' + (legacyCostDd && legacyCostDd.textContent))
+    for (const fn of gate.cleanups) fn()
+  }
+
+  // 修复后（inject: ['sessions']）：同一门禁下 apply 能正常读取 sessions，子 agent 行与花费合计都出现
+  {
+    const fixed = loadClient()
+    const L = fixed.logic
+    const dl = makeDl(fixed.makeNode, 'data-session-stats-usage', [['未缓存输入', '1,000 tok']])
+    setupTurnDl(fixed, dl)
+    L.pricesState.status = 'ready'
+    L.pricesState.prices = MODELED_PRICES
+    const gate = makeInjectGuardedCtx(fixed.mod, { sessions: makeFakeSessions(snapshot) })
+    assert.doesNotThrow(() => fixed.mod.apply(gate.ctx))
+    assert.ok(gate.accessed.includes('sessions'))
+    const subDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DD')
+    assert.ok(subDd, '声明 inject 后应能读到 sessions 并注入子 agent 行')
+    assert.ok(/600 tok/.test(subDd.textContent), 'subDd=' + subDd.textContent)
+    const costDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+    assert.equal(costDd.textContent, '¥0.0125（含子 agent ¥0.0105）')
+    for (const fn of gate.cleanups) fn()
+  }
+
+  // inject 声明了 sessions 但运行时服务未提供（且也没有 hide 等其他可选服务）：apply 不抛错并安全降级
+  {
+    const missing = loadClient()
+    const L = missing.logic
+    const dl = makeDl(missing.makeNode, 'data-session-stats-usage', [['未缓存输入', '1,000 tok']])
+    const { dock } = setupTurnDl(missing, dl)
+    L.pricesState.status = 'ready'
+    L.pricesState.prices = MODELED_PRICES
+    const gate = makeInjectGuardedCtx(missing.mod, {})
+    assert.doesNotThrow(() => missing.mod.apply(gate.ctx))
+    assert.ok(gate.accessed.includes('sessions'), '缺失的 sessions 服务被读取时门禁允许，返回 undefined')
+    const pill = dock.children.find((c) => c.getAttribute('data-cost-tips-pill') === '1')
+    assert.ok(pill, '服务缺失时仍应注入兜底胶囊')
+    assert.equal(pill.children[0].textContent, '用量')
+    const subLines = dl.children.filter((c) => c.getAttribute('data-cost-tips-line') === 'subagent')
+    assert.equal(subLines.length, 0)
+    const costDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+    assert.ok(costDd && /^¥/.test(costDd.textContent), '主会话花费仍应显示: ' + (costDd && costDd.textContent))
+    for (const fn of gate.cleanups) fn()
+  }
+})
+
 test('applySubagentLineToDl: 官方 session-stats dl 有子会话时补「子 agent 用量」行，无子会话时移除', () => {
   const load = loadClient()
   const L = load.logic
@@ -1229,8 +1506,8 @@ test('applySubagentLineToDl: 官方 session-stats dl 有子会话时补「子 ag
   assert.equal(subDt.length, 1, JSON.stringify(dl.children.map((c) => [c.tagName, c.getAttribute('data-cost-tips-line'), c.textContent])))
   assert.equal(subDd.length, 1)
   assert.equal(subDt[0].textContent, '子 agent 用量')
-  assert.ok(/460 tok/.test(subDd[0].textContent), 'dd=' + subDd[0].textContent)
-  assert.ok(/2 个子会话/.test(subDd[0].textContent), 'dd=' + subDd[0].textContent)
+  assert.equal(subDd[0].textContent, '460 tok（2 个子会话）', 'dd 只显示数量文本，不重复 dt 的 label')
+  assert.ok(!subDd[0].textContent.includes('子 agent 用量'), 'dd 不应重复 label：' + subDd[0].textContent)
   // 位置：位于「花费」行之前
   const costDt = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DT')
   const subDt2 = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DT')
@@ -1273,8 +1550,8 @@ test('injectAll: 官方 session-stats dl 有子会话时注入子 agent 行、�
   assert.equal(subDt.length, 1, '幂等：injectAll 再扫不应新增子 agent 行')
   assert.equal(subDd.length, 1)
   assert.equal(subDt[0].textContent, '子 agent 用量')
-  assert.ok(/460 tok/.test(subDd[0].textContent), 'dd=' + subDd[0].textContent)
-  assert.ok(/2 个子会话/.test(subDd[0].textContent), 'dd=' + subDd[0].textContent)
+  assert.equal(subDd[0].textContent, '460 tok（2 个子会话）')
+  assert.ok(!subDd[0].textContent.includes('子 agent 用量'), 'dd 不应重复 label：' + subDd[0].textContent)
   // 位置：位于「花费」行之前
   const costDt = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DT')
   assert.ok(costDt, '花费行应存在')
@@ -1321,14 +1598,16 @@ test('Turn 弹层：有子会话时补「子 agent 用量」行（总量 + 子�
   assert.equal(subDt.length, 1, JSON.stringify(turnDl.children.map((c) => [c.tagName, c.getAttribute('data-cost-tips-line'), c.textContent])))
   assert.equal(subDd.length, 1)
   assert.equal(subDt[0].textContent, '子 agent 用量')
-  assert.ok(/460 tok/.test(subDd[0].textContent), 'dd=' + subDd[0].textContent)
-  assert.ok(/2 个子会话/.test(subDd[0].textContent), 'dd=' + subDd[0].textContent)
+  assert.equal(subDd[0].textContent, '460 tok（2 个子会话）')
+  assert.ok(!subDd[0].textContent.includes('子 agent 用量'), 'dd 不应重复 label：' + subDd[0].textContent)
   // 位置：子 agent 行在「花费」行之前；花费行文本仍是费用
   const costDt = turnDl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DT')
   const costDd = turnDl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
   assert.ok(costDt && costDd, '花费行应存在')
   assert.ok(turnDl.children.indexOf(subDt[0]) < turnDl.children.indexOf(costDt), '子 agent 行应在花费行之前')
-  assert.equal(costDd.textContent, '¥0.0145')
+  // 子会话模型为空且价格表无 default → 子费用未知；不能显示假 0，也不能丢掉主会话费用
+  assert.equal(costDd.textContent, '¥0.0145（含子 agent 未知）')
+  assert.equal(costDd.getAttribute('title'), '主会话 ¥0.0145；子 agent 合计 未知（2 个子会话，460 tok）；有 2 个子会话缺少可用单价，子 agent 合计费用未知；子会话 sub-a（模型 未知模型）缺少可用单价，费用未知；子会话 sub-b（模型 未知模型）缺少可用单价，费用未知')
   for (const fn of cleanups) if (typeof fn === 'function') fn()
 })
 
@@ -1449,5 +1728,620 @@ test('Turn 弹层与 Session 弹层同时存在：各自一条子 agent 行，�
     const subDt = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DT')
     assert.ok(costDt && subDt && dl.children.indexOf(subDt) < dl.children.indexOf(costDt), '子 agent 行应在花费行之前')
   }
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
+})
+
+// ---------- 子 agent 独立计价 / 花费合计 / 会话面板「子 agent 合计」行 ----------
+
+/** 主会话 p/main 与两个不同模型的子会话（p/sub / p/sub2），各自用量 1000 / 100 / 500。 */
+function makeModeledSnapshot() {
+  const mainId = 'main-1'
+  return {
+    ids: [mainId, 'sub-a', 'sub-b'],
+    byId: {
+      [mainId]: {
+        id: mainId,
+        model: 'p/main',
+        retainedBy: { mainView: 1 },
+        projectionValues: {
+          tokenUsage: usage({ input: 1000 }),
+          subagentCatalog: [
+            { id: 'sub-a', mode: 'internal' },
+            { id: 'sub-b', mode: 'internal' },
+          ],
+        },
+      },
+      'sub-a': {
+        id: 'sub-a', parentId: mainId, origin: 'subagent', model: 'p/sub',
+        projectionValues: { tokenUsage: usage({ input: 100 }) },
+      },
+      'sub-b': {
+        id: 'sub-b', parentId: mainId, origin: 'subagent', model: 'p/sub2',
+        projectionValues: { tokenUsage: usage({ input: 500 }) },
+      },
+    },
+  }
+}
+
+/** default=2 元/M；p/sub=100 元/M；p/sub2=1 元/M（故意与主会话单价不同）。 */
+const MODELED_PRICES = {
+  prices: {
+    default: { input: 2, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    'p/sub': { input: 100, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    'p/sub2': { input: 1, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    'codebuddy-native/deepseek-v4.1-flash': { input: 2, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+  },
+}
+
+/** 模型选择投影测试价：default=2、主 p/main=3、p/sub2=20、codebuddy-native/deepseek-v4.1-flash=10（互不相同）。 */
+const MODEL_SELECTION_PRICES = {
+  prices: {
+    default: { input: 2, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    'p/main': { input: 3, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    'p/sub2': { input: 20, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    'codebuddy-native/deepseek-v4.1-flash': { input: 10, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+  },
+}
+
+/**
+ * 真实 GUI 形态的快照：byId 的 SessionSummary 不含 model/provider，模型来自 modelSelection 投影。
+ * 主会话 1000 input；sub-a 1000 input（codebuddy-native/deepseek-v4.1-flash）；sub-b 2000 input（p/sub2）。
+ */
+function makeModelSelectionSnapshot(layout = 'projectionsBySession') {
+  const mainId = 'main-1'
+  const byId = {
+    [mainId]: { id: mainId, retainedBy: { mainView: 1 } },
+    'sub-a': { id: 'sub-a', parentId: mainId, origin: 'subagent' },
+    'sub-b': { id: 'sub-b', parentId: mainId, origin: 'subagent' },
+  }
+  const values = {
+    [mainId]: {
+      tokenUsage: usage({ input: 1000 }),
+      subagentCatalog: [
+        { id: 'sub-a', mode: 'internal' },
+        { id: 'sub-b', mode: 'internal' },
+      ],
+      modelSelection: { lastUsed: { provider: 'p', model: 'main' }, next: null },
+    },
+    'sub-a': {
+      tokenUsage: usage({ input: 1000 }),
+      modelSelection: {
+        lastUsed: { provider: 'codebuddy-native', model: 'deepseek-v4.1-flash' },
+        next: { provider: 'p', model: 'unused-next' },
+      },
+    },
+    'sub-b': {
+      tokenUsage: usage({ input: 2000 }),
+      modelSelection: { lastUsed: { provider: 'p', model: 'sub2' }, next: null },
+    },
+  }
+  if (layout === 'projectionValues') {
+    const withValues = {}
+    for (const id of Object.keys(byId)) withValues[id] = { ...byId[id], projectionValues: values[id] }
+    return { ids: [mainId, 'sub-a', 'sub-b'], byId: withValues }
+  }
+  const projectionsBySession = {}
+  for (const id of Object.keys(values)) projectionsBySession[id] = { values: values[id] }
+  return { ids: [mainId, 'sub-a', 'sub-b'], byId, projectionsBySession }
+}
+
+function panelTestStrings() {
+  return {
+    label: '用量', title: '会话用量', empty: '暂无 token 用量数据',
+    cost: '花费', unknown: '未知', loading: '计算中…',
+    mainUsage: '会话用量（主会话）',
+    subagentUsage: (n) => '子 agent 用量（' + n + ' 个子会话）',
+    subagentEstimate: '按默认单价估算（子会话模型未知）',
+    model: '提供方 / 模型', input: '未缓存输入', cacheRead: '缓存读取', cacheWrite: '缓存写入', output: '输出',
+  }
+}
+
+function panelRowsFromDl(dl) {
+  const rows = {}
+  for (let i = 0; i + 1 < dl.children.length; i += 2) {
+    const dt = dl.children[i]
+    if (dt.getAttribute && dt.getAttribute('data-cost-tips-section') === '1') continue
+    rows[dt.textContent] = dl.children[i + 1].textContent
+  }
+  return rows
+}
+
+/** 构造会话面板 subagents 分栏：section > (header + body > activities)，并接好 doc.querySelectorAll。 */
+function setupPanel(load) {
+  const { doc, makeNode } = load
+  const dock = makeNode('div', { 'data-composer-dock': '' })
+  doc.body.appendChild(dock)
+  const section = makeNode('section', { 'data-session-panel-section': 'subagents' })
+  const header = makeNode('div')
+  header.textContent = '子智能体'
+  const body = makeNode('div', { class: 'body' })
+  const activities = makeNode('div', { 'data-session-panel-activities': 'subagents' })
+  const a1 = makeNode('div', { class: 'activity' })
+  a1.textContent = 'sub-a'
+  const a2 = makeNode('div', { class: 'activity' })
+  a2.textContent = 'sub-b'
+  activities.appendChild(a1)
+  activities.appendChild(a2)
+  body.appendChild(activities)
+  section.appendChild(header)
+  section.appendChild(body)
+  doc.body.appendChild(section)
+  const state = { activities }
+  doc.querySelectorAll = (sel) => {
+    if (sel.includes('data-composer-dock')) return [dock]
+    if (sel.includes('data-turn-usage-details') || sel.includes('data-session-stats-usage')) return []
+    if (sel === '[data-session-panel-activities="subagents"]') return [state.activities]
+    if (sel === '[data-cost-tips-subagent-total="1"]') return doc.body.querySelectorAll(sel)
+    return []
+  }
+  return { dock, section, header, body, state }
+}
+
+function panelTotalRows(body) {
+  return body.children.filter((c) => c.getAttribute && c.getAttribute('data-cost-tips-subagent-total') === '1')
+}
+
+function panelTotalParts(row) {
+  return {
+    label: row.children[0] && row.children[0].textContent,
+    value: row.children[1] && row.children[1].textContent,
+    title: row.getAttribute('title'),
+  }
+}
+
+test('summarizeSubagentUsage: 按子会话各自 model/provider 计价，覆盖精确/通配/default/占位价并给出说明', () => {
+  const { logic: L } = loadClient()
+  const prices = {
+    prices: {
+      default: { input: 2, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+      'p/sub': { input: 20, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+      'p/*': { input: 5, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+      'p/placeholder': { input: 10, cacheRead: 0.04, cacheWrite: 2, output: 8, placeholder: true },
+    },
+  }
+  const snapshot = {
+    main: usage({ input: 1000 }),
+    mainModel: 'p/main',
+    subagents: [
+      { id: 'w', model: 'p/wild', usage: usage({ input: 1000 }) }, // 通配 p/* → 5 元/M → 0.005
+      { id: 'd', model: 'other/model', usage: usage({ input: 1000 }) }, // default → 2 元/M → 0.002
+      { id: 'ph', model: 'p/placeholder', usage: usage({ input: 1000 }) }, // 占位价 → 10 元/M → 0.01
+      { id: 'prov', provider: 'p', model: 'sub', usage: usage({ input: 1000 }) }, // 精确 p/sub → 20 元/M → 0.02
+    ],
+  }
+  const summary = L.summarizeSubagentUsage(snapshot, prices)
+  assert.equal(summary.count, 4)
+  assert.equal(summary.tokenTotal, 4000)
+  assert.ok(summary.amount !== null && Math.abs(summary.amount - 0.037) < 1e-9, 'amount=' + summary.amount)
+  assert.equal(summary.hasUnknown, false)
+  const notes = summary.notes.join('；')
+  assert.ok(notes.includes('通配价 p/*'), 'notes=' + notes)
+  assert.ok(notes.includes('default 回退价'), 'notes=' + notes)
+  assert.ok(notes.includes('占位价'), 'notes=' + notes)
+  assert.ok(!notes.includes('p/sub），'), '精确命中的子会话不应有回退说明: ' + notes)
+
+  // 坏样本：default 为 null 且某个子模型没有单独配置 → 合计必须为未知，不能是 0
+  const unknown = L.summarizeSubagentUsage(
+    { main: usage({ input: 1000 }), subagents: [{ id: 'u1', model: 'p/unknown', usage: usage({ input: 1000 }) }] },
+    { prices: { default: null } },
+  )
+  assert.equal(unknown.amount, null, '未知价格不能汇总出 0')
+  assert.equal(unknown.hasUnknown, true)
+  assert.equal(unknown.unknownCount, 1)
+  assert.ok(unknown.notes.join('；').includes('缺少可用单价'))
+})
+
+test('renderPanelRows（兜底弹层）：子会话各自模型计价，不再统一套用主会话 price；title 拆分主/子费用', () => {
+  const { logic: L, makeNode } = loadClient()
+  const sessions = makeFakeSessions(makeModeledSnapshot())
+  const snapshot = L.readSessionUsage(sessions)
+  const dl = makeNode('dl')
+  const strings = panelTestStrings()
+  L.renderPanelRows(dl, { routes: [], usage: {}, hasAnyBucket: false }, MODELED_PRICES, strings, snapshot)
+  const rows = panelRowsFromDl(dl)
+  const costDd = dl.children[dl.children.findIndex((c) => c.tagName === 'DT' && c.textContent === '花费') + 1]
+  // 主 1000*2=0.002；sub-a 100*100=0.01；sub-b 500*1=0.0005 → 子合计 0.0105，总 0.0125
+  assert.equal(rows['花费'], '¥0.0125（含子 agent ¥0.0105）')
+  // 坏样本：若把子会话按主会话/default 单价 2 元/M 统一计价，会得到 0.0032（含子 0.0012）
+  assert.notEqual(rows['花费'], '¥0.0032（含子 agent ¥0.0012）')
+  assert.equal(costDd.getAttribute('title'),
+    '未标明模型（按默认价格估算）；该模型未单独配置单价，按 default 回退价估算；'
+    + '主会话 ¥0.0020；子 agent 合计 ¥0.0105（2 个子会话，600 tok）')
+})
+
+test('renderPanelRows（兜底弹层）：default:null/未知子模型显示未知，不显示假 0；无子会话时花费保持原逻辑', () => {
+  const { logic: L, makeNode } = loadClient()
+  const snapshot = L.readSessionUsage(makeFakeSessions(makeModeledSnapshot()))
+  const strings = panelTestStrings()
+  // 只给 p/sub 定价，p/sub2 无价且 default:null → 子合计未知
+  const partialPrices = {
+    prices: {
+      default: null,
+      'p/sub': { input: 100, cacheRead: 0.04, cacheWrite: 2, output: 8 },
+    },
+  }
+  const dl = makeNode('dl')
+  L.renderPanelRows(dl, { routes: [], usage: {}, hasAnyBucket: false }, partialPrices, strings, snapshot)
+  const rows = panelRowsFromDl(dl)
+  assert.equal(rows['花费'], '未知')
+  assert.ok(!/¥0(\.0+)?/.test(rows['花费']), '未知费用不能显示为 ¥0: ' + rows['花费'])
+  const costDd = dl.children[dl.children.findIndex((c) => c.tagName === 'DT' && c.textContent === '花费') + 1]
+  const title = costDd.getAttribute('title') || ''
+  assert.ok(title.includes('主会话 未知'), 'title=' + title)
+  assert.ok(title.includes('有 1 个子会话缺少可用单价'), 'title=' + title)
+  assert.ok(title.includes('sub-b（模型 p/sub2）缺少可用单价'), 'title=' + title)
+
+  // 无子会话 + default:null：主会话无价 → 未知（旧实现会显示 ¥0.0000）
+  const noSubs = L.readSessionUsage(makeFakeSessions({
+    ids: ['main-1'],
+    byId: {
+      'main-1': {
+        id: 'main-1', model: 'p/main', retainedBy: { mainView: 1 },
+        projectionValues: { tokenUsage: usage({ input: 1000 }) },
+      },
+    },
+  }))
+  const dl2 = makeNode('dl')
+  L.renderPanelRows(dl2, { routes: [], usage: {}, hasAnyBucket: false }, { prices: { default: null } }, strings, noSubs)
+  const rows2 = panelRowsFromDl(dl2)
+  assert.equal(rows2['花费'], '未知')
+  assert.ok(!/¥0(\.0+)?/.test(rows2['花费']))
+})
+
+test('官方 session-stats 弹层：花费文本=主+子合计并带行内标注，title 拆分主/子费用与口径', () => {
+  const load = loadClient()
+  const L = load.logic
+  const dl = makeDl(load.makeNode, 'data-session-stats-usage', [
+    ['未缓存输入', '1,000 tok'],
+  ])
+  const { doc } = setupTurnDl(load, dl)
+  const sessions = makeFakeSessions(makeModeledSnapshot())
+  L.pricesState.status = 'ready'
+  L.pricesState.prices = MODELED_PRICES
+  const cleanups = []
+  load.mod.apply({ sessions, effect(fn) { cleanups.push(fn()) } })
+  const costDt = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DT')
+  const costDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+  assert.ok(costDt && costDd)
+  assert.equal(costDt.textContent, '花费')
+  assert.equal(costDd.textContent, '¥0.0125（含子 agent ¥0.0105）')
+  assert.equal(costDd.getAttribute('title'),
+    '未标明模型（按默认价格估算）；该模型未单独配置单价，按 default 回退价估算；'
+    + '主会话 ¥0.0020；子 agent 合计 ¥0.0105（2 个子会话，600 tok）')
+  // 子 agent 用量行保留
+  const subDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DD')
+  assert.ok(subDd)
+  assert.equal(subDd.textContent, '600 tok（2 个子会话）')
+  void doc
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
+})
+
+test('官方 Turn 弹层：有子会话时花费包含子 agent 合计并带行内标注，title 含主/子费用；无子会话时保持原文本', () => {
+  const load = loadClient()
+  const L = load.logic
+  const turnDl = makeDl(load.makeNode, 'data-turn-usage-details', TURN_ROWS)
+  setupTurnDl(load, turnDl)
+  const cleanups = []
+  const sessions = makeFakeSessions(makeModeledSnapshot())
+  L.pricesState.status = 'ready'
+  L.pricesState.prices = MODELED_PRICES
+  load.mod.apply({ sessions, effect(fn) { cleanups.push(fn()) } })
+  const costDd = () => turnDl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+  // 主 0.01453152 + 子 0.0105 = 0.02503152 → ¥0.0250（含子 agent ¥0.0105）
+  assert.equal(costDd().textContent, '¥0.0250（含子 agent ¥0.0105）')
+  assert.equal(costDd().getAttribute('title'),
+    '主会话 ¥0.0145；子 agent 合计 ¥0.0105（2 个子会话，600 tok）')
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
+
+  // 无子会话：仍是原来的「¥0.0145」，不附加行内标注与拆分 title
+  const load2 = loadClient()
+  const L2 = load2.logic
+  const turnDl2 = makeDl(load2.makeNode, 'data-turn-usage-details', TURN_ROWS)
+  setupTurnDl(load2, turnDl2)
+  const cleanups2 = []
+  const noSubs = makeFakeSessions({
+    ids: ['main-1'],
+    byId: {
+      'main-1': {
+        id: 'main-1', model: 'p/m', retainedBy: { mainView: 1 },
+        projectionValues: { tokenUsage: usage({ input: 1000 }) },
+      },
+    },
+  })
+  L2.pricesState.status = 'ready'
+  L2.pricesState.prices = MODELED_PRICES
+  load2.mod.apply({ sessions: noSubs, effect(fn) { cleanups2.push(fn()) } })
+  const costDd2 = turnDl2.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+  assert.equal(costDd2.textContent, '¥0.0145')
+  assert.equal(costDd2.getAttribute('title'), null)
+  for (const fn of cleanups2) if (typeof fn === 'function') fn()
+})
+
+test('会话面板：subagents 分栏活动列表底部补「子 agent 合计」行，title 含 token 总量与子会话数', () => {
+  const load = loadClient()
+  const L = load.logic
+  const doc = load.doc
+  const panel = setupPanel(load)
+  L.pricesState.status = 'ready'
+  L.pricesState.prices = MODELED_PRICES
+  const cleanups = []
+  load.mod.apply({ sessions: makeFakeSessions(makeModeledSnapshot()), effect(fn) { cleanups.push(fn()) } })
+
+  const rows = panelTotalRows(panel.body)
+  assert.equal(rows.length, 1, '应注入一行「子 agent 合计」')
+  const parts = panelTotalParts(rows[0])
+  assert.equal(parts.label, '子 agent 合计')
+  // 子合计 100*100/1e6 + 500*1/1e6 = 0.01 + 0.0005 = 0.0105
+  assert.equal(parts.value, '¥0.0105')
+  assert.equal(parts.title, '子 agent 合计：2 个子会话，共 600 tok；费用 ¥0.0105')
+  // 位于活动列表之后、同一分栏 body 内（折叠 body 时一起隐藏）
+  assert.equal(rows[0].parentNode, panel.body)
+  assert.equal(panel.state.activities.parentNode, panel.body)
+  assert.ok(panel.body.children.indexOf(rows[0]) > panel.body.children.indexOf(panel.state.activities))
+  assert.ok(!panel.header.children.includes(rows[0]), '不应放到分栏标题/其他区域')
+
+  // 独立样式：随文档注入，卸载时移除
+  const style = doc.getElementById('dsh-cost-tips-subagent-total-style')
+  assert.ok(style, '应注入独立 style')
+  assert.ok(style.textContent.includes('.dsh-cost-tips-subagent-total'))
+  assert.ok(style.textContent.includes('display:flex'))
+  assert.equal(rows[0].getAttribute('class'), 'dsh-cost-tips-subagent-total')
+
+  // 幂等：重复扫描不新增行、不重复插样式
+  const before = panel.body.children.length
+  L.injectAll(doc)
+  L.injectAll(doc)
+  assert.equal(panelTotalRows(panel.body).length, 1)
+  assert.equal(panel.body.children.length, before)
+  assert.equal(doc.head.children.filter((c) => c.id === 'dsh-cost-tips-subagent-total-style').length, 1)
+
+  // 模拟 React 重渲染：行被删 → 补回；活动列表被替换 → 行仍在新列表之后
+  panel.body.removeChild(rows[0])
+  assert.equal(panelTotalRows(panel.body).length, 0)
+  L.injectAll(doc)
+  assert.equal(panelTotalRows(panel.body).length, 1)
+  const oldActivities = panel.state.activities
+  panel.body.removeChild(oldActivities)
+  const newActivities = load.makeNode('div', { 'data-session-panel-activities': 'subagents' })
+  newActivities.appendChild(load.makeNode('div', { class: 'activity' }))
+  panel.body.appendChild(newActivities)
+  panel.state.activities = newActivities
+  L.injectAll(doc)
+  const afterRows = panelTotalRows(panel.body)
+  assert.equal(afterRows.length, 1)
+  assert.equal(afterRows[0].parentNode, panel.body)
+  assert.ok(panel.body.children.indexOf(afterRows[0]) > panel.body.children.indexOf(newActivities))
+  assert.equal(panelTotalParts(afterRows[0]).value, '¥0.0105')
+
+  // 卸载：移除合计行与样式
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
+  assert.equal(panelTotalRows(panel.body).length, 0, 'dispose 后应移除合计行')
+  assert.equal(doc.getElementById('dsh-cost-tips-subagent-total-style'), null, 'dispose 后应移除独立样式')
+})
+
+test('会话面板：无子会话时不显示合计行；价格为加载中显示「计算中…」，价格未就绪不显示假 0', () => {
+  // 无子会话
+  const load = loadClient()
+  const L = load.logic
+  const panel = setupPanel(load)
+  L.pricesState.status = 'ready'
+  L.pricesState.prices = MODELED_PRICES
+  const noSubs = makeFakeSessions({
+    ids: ['main-1'],
+    byId: {
+      'main-1': {
+        id: 'main-1', model: 'p/main', retainedBy: { mainView: 1 },
+        projectionValues: { tokenUsage: usage({ input: 1000 }) },
+      },
+    },
+  })
+  const cleanups = []
+  load.mod.apply({ sessions: noSubs, effect(fn) { cleanups.push(fn()) } })
+  assert.equal(panelTotalRows(panel.body).length, 0, '无子会话时不应注入合计行')
+  assert.equal(load.doc.getElementById('dsh-cost-tips-subagent-total-style'), null, '无子会话时无需注入样式')
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
+
+  // 加载中 → 计算中…
+  const load2 = loadClient()
+  const L2 = load2.logic
+  const panel2 = setupPanel(load2)
+  L2.pricesState.status = 'loading'
+  L2.pricesState.prices = null
+  L2.pricesState.promise = new Promise(() => {})
+  const cleanups2 = []
+  load2.mod.apply({ sessions: makeFakeSessions(makeModeledSnapshot()), effect(fn) { cleanups2.push(fn()) } })
+  let rows = panelTotalRows(panel2.body)
+  assert.equal(rows.length, 1)
+  assert.equal(panelTotalParts(rows[0]).value, '计算中…')
+  assert.ok(panelTotalParts(rows[0]).title.includes('费用计算中…'))
+  // 价格就绪后重扫恢复为真实金额
+  L2.pricesState.status = 'ready'
+  L2.pricesState.prices = MODELED_PRICES
+  L2.injectAll(load2.doc)
+  rows = panelTotalRows(panel2.body)
+  assert.equal(panelTotalParts(rows[0]).value, '¥0.0105')
+
+  // 价格解析失败/缺少子模型单价 → 未知，绝不显示 ¥0
+  L2.pricesState.prices = { prices: { default: null } }
+  L2.injectAll(load2.doc)
+  rows = panelTotalRows(panel2.body)
+  assert.equal(panelTotalParts(rows[0]).value, '未知')
+  assert.ok(!/¥0(\.0+)?/.test(panelTotalParts(rows[0]).value))
+  assert.ok(panelTotalParts(rows[0]).title.includes('费用未知'))
+  for (const fn of cleanups2) if (typeof fn === 'function') fn()
+})
+
+test('modelSelection 回退（lastUsed）：byId 无 model 时按各自模型计价，面板/弹层金额正确且不再说模型未知', () => {
+  const load = loadClient()
+  const L = load.logic
+  const sessions = makeFakeSessions(makeModelSelectionSnapshot())
+  const snapshot = L.readSessionUsage(sessions)
+  // byId 没有 model/provider，全部来自 modelSelection 投影（lastUsed 优先）
+  assert.equal(snapshot.mainModel, 'main')
+  assert.equal(snapshot.subagents[0].model, 'deepseek-v4.1-flash')
+  assert.equal(snapshot.subagents[0].provider, 'codebuddy-native')
+  assert.equal(snapshot.subagents[1].model, 'sub2')
+  assert.equal(snapshot.subagents[1].provider, 'p')
+  // 子 agent 合计：sub-a 1000*10/1e6=0.01；sub-b 2000*20/1e6=0.04 → 0.05（若按 default=2 会得 0.006）
+  const summary = L.summarizeSubagentUsage(snapshot, MODEL_SELECTION_PRICES)
+  assert.ok(Math.abs(summary.amount - 0.05) < 1e-9, 'amount=' + summary.amount)
+  assert.equal(summary.hasUnknown, false)
+  assert.ok(!summary.notes.join('；').includes('模型未知'), 'notes=' + summary.notes.join('；'))
+
+  // 会话面板合计行
+  const panel = setupPanel(load)
+  L.pricesState.status = 'ready'
+  L.pricesState.prices = MODEL_SELECTION_PRICES
+  const cleanups = []
+  load.mod.apply({ sessions, effect(fn) { cleanups.push(fn()) } })
+  const rows = panelTotalRows(panel.body)
+  assert.equal(rows.length, 1)
+  assert.equal(panelTotalParts(rows[0]).value, '¥0.0500')
+  assert.equal(panelTotalParts(rows[0]).title, '子 agent 合计：2 个子会话，共 3,000 tok；费用 ¥0.0500')
+  assert.ok(!panelTotalParts(rows[0]).title.includes('未知'), '面板 title 不应再说模型未知: ' + panelTotalParts(rows[0]).title)
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
+
+  // 官方 session-stats 弹层：子 agent 金额按各自模型，title 不再出现模型未知；
+  // 子 agent 用量 dd 只显示数量文本。
+  const load2 = loadClient()
+  const L2 = load2.logic
+  const dl = makeDl(load2.makeNode, 'data-session-stats-usage', [
+    ['提供方 / 模型', 'p/main'],
+    ['未缓存输入', '1,000 tok'],
+  ])
+  setupTurnDl(load2, dl)
+  L2.pricesState.status = 'ready'
+  L2.pricesState.prices = MODEL_SELECTION_PRICES
+  const cleanups2 = []
+  load2.mod.apply({ sessions: makeFakeSessions(makeModelSelectionSnapshot()), effect(fn) { cleanups2.push(fn()) } })
+  const costDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+  const costTitle = costDd.getAttribute('title')
+  // 主 1000*3/1e6=0.003；子 0.05 → 合计 0.053
+  assert.equal(costDd.textContent, '¥0.0530（含子 agent ¥0.0500）')
+  assert.equal(costTitle, '主会话 ¥0.0030；子 agent 合计 ¥0.0500（2 个子会话，3,000 tok）')
+  assert.ok(!costTitle.includes('未知') && !costTitle.includes('未标明模型'), 'title=' + costTitle)
+  const subDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DD')
+  assert.equal(subDd.textContent, '3,000 tok（2 个子会话）')
+  for (const fn of cleanups2) if (typeof fn === 'function') fn()
+})
+
+test('modelSelection 回退（next）：lastUsed 为空或只有 provider 无 model 时取 next 的 provider/model', () => {
+  const { logic: L } = loadClient()
+  const mainId = 'main-1'
+  const snap = {
+    ids: [mainId, 'sub-a', 'sub-b'],
+    byId: {
+      [mainId]: {
+        id: mainId, retainedBy: { mainView: 1 },
+        projectionValues: {
+          tokenUsage: usage({ input: 1000 }),
+          subagentCatalog: [
+            { id: 'sub-a', mode: 'internal' },
+            { id: 'sub-b', mode: 'internal' },
+          ],
+        },
+      },
+      'sub-a': {
+        id: 'sub-a', parentId: mainId, origin: 'subagent',
+        projectionValues: {
+          tokenUsage: usage({ input: 100 }),
+          modelSelection: {
+            lastUsed: null,
+            next: { provider: 'codebuddy-native', model: 'deepseek-v4.1-flash' },
+          },
+        },
+      },
+      'sub-b': {
+        id: 'sub-b', parentId: mainId, origin: 'subagent',
+        projectionValues: {
+          tokenUsage: usage({ input: 2000 }),
+          // lastUsed 只有 provider 没有 model → 不视为可用模型，继续用 next
+          modelSelection: {
+            lastUsed: { provider: 'p', model: '' },
+            next: { provider: 'p', model: 'sub2' },
+          },
+        },
+      },
+    },
+  }
+  const snapshot = L.readSessionUsage(makeFakeSessions(snap))
+  assert.equal(snapshot.subagents[0].model, 'deepseek-v4.1-flash')
+  assert.equal(snapshot.subagents[0].provider, 'codebuddy-native')
+  assert.equal(snapshot.subagents[1].model, 'sub2')
+  assert.equal(snapshot.subagents[1].provider, 'p')
+  const summary = L.summarizeSubagentUsage(snapshot, MODEL_SELECTION_PRICES)
+  // 100*10/1e6 + 2000*20/1e6 = 0.001 + 0.04 = 0.041（按 default 会得 0.0042）
+  assert.ok(Math.abs(summary.amount - 0.041) < 1e-9, 'amount=' + summary.amount)
+  assert.equal(summary.hasUnknown, false)
+  const content = L.subagentTotalContent(summary, MODEL_SELECTION_PRICES, 'zh-CN')
+  assert.equal(content.value, '¥0.0410')
+  assert.ok(!content.title.includes('模型未知'), 'title=' + content.title)
+})
+
+test('modelSelection 缺失（坏样本/回归）：子会话模型仍为空 → 回退 default 单价并标注模型未知', () => {
+  const { logic: L } = loadClient()
+  const mainId = 'main-1'
+  const snap = {
+    ids: [mainId, 'sub-a'],
+    byId: {
+      [mainId]: {
+        id: mainId, retainedBy: { mainView: 1 },
+        projectionValues: {
+          tokenUsage: usage({ input: 1000 }),
+          subagentCatalog: [{ id: 'sub-a', mode: 'internal' }],
+        },
+      },
+      'sub-a': {
+        id: 'sub-a', parentId: mainId, origin: 'subagent',
+        projectionValues: { tokenUsage: usage({ input: 1000 }) },
+      },
+    },
+  }
+  const snapshot = L.readSessionUsage(makeFakeSessions(snap))
+  assert.equal(snapshot.subagents[0].model, '')
+  assert.equal(snapshot.subagents[0].provider, '')
+  const summary = L.summarizeSubagentUsage(snapshot, MODEL_SELECTION_PRICES)
+  // 无 modelSelection：按 default=2 → 1000*2/1e6=0.002；若误套用某模型（0.01/0.003）此断言失败
+  assert.ok(Math.abs(summary.amount - 0.002) < 1e-9, 'amount=' + summary.amount)
+  assert.notEqual(summary.amount, 0.01, '不能套用 codebuddy-native 模型单价')
+  assert.notEqual(summary.amount, 0.003, '不能套用主会话模型单价')
+  assert.equal(summary.hasUnknown, false)
+  const notes = summary.notes.join('；')
+  assert.ok(notes.includes('子会话模型未知（sub-a），按 default 回退价估算'), 'notes=' + notes)
+  const content = L.subagentTotalContent(summary, MODEL_SELECTION_PRICES, 'zh-CN')
+  assert.equal(content.value, '¥0.0020')
+  assert.ok(content.title.includes('费用 ¥0.0020；子会话模型未知（sub-a），按 default 回退价估算'), 'title=' + content.title)
+})
+
+test('英文界面：有子会话时花费行与面板合计行使用英文文案，不混入中文标注', () => {
+  const load = loadClient({ lang: 'en-US' })
+  const L = load.logic
+  const dl = makeDl(load.makeNode, 'data-turn-usage-details', [
+    ['Uncached input', '1,000 tok'],
+  ])
+  const panel = setupPanel(load)
+  const baseQuery = load.doc.querySelectorAll
+  load.doc.querySelectorAll = (sel) => (sel.includes('data-turn-usage-details') ? [dl] : baseQuery(sel))
+  L.pricesState.status = 'ready'
+  L.pricesState.prices = MODELED_PRICES
+  const cleanups = []
+  load.mod.apply({ sessions: makeFakeSessions(makeModeledSnapshot()), effect(fn) { cleanups.push(fn()) } })
+  const costDt = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DT')
+  const costDd = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === '1' && c.tagName === 'DD')
+  assert.equal(costDt.textContent, 'Cost')
+  assert.equal(costDd.textContent, '¥0.0125 (incl. subagents ¥0.0105)')
+  const title = costDd.getAttribute('title')
+  assert.ok(title.includes('Main ¥0.0020; subagent total ¥0.0105 (2 sub-sessions, 600 tok)'), 'title=' + title)
+  assert.ok(!title.includes('主会话 ') && !title.includes('子 agent 合计'), '英文 title 的新增拆分段不应混入中文: ' + title)
+  const subDtEn = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DT')
+  const subDdEn = dl.children.find((c) => c.getAttribute('data-cost-tips-line') === 'subagent' && c.tagName === 'DD')
+  assert.equal(subDtEn.textContent, 'Subagent usage')
+  assert.equal(subDdEn.textContent, '600 tok（2 subagent sessions）')
+  assert.ok(!subDdEn.textContent.includes('Subagent usage'), 'dd 不应重复 label：' + subDdEn.textContent)
+  const row = panelTotalRows(panel.body)[0]
+  assert.equal(panelTotalParts(row).label, 'Subagent total')
+  assert.equal(panelTotalParts(row).value, '¥0.0105')
+  assert.ok(panelTotalParts(row).title.includes('2 sub-sessions, 600 tok'), 'panel title=' + panelTotalParts(row).title)
+  assert.ok(!/[\u4e00-\u9fff]/.test(panelTotalParts(row).title), '英文面板合计行 title 不应混入中文: ' + panelTotalParts(row).title)
   for (const fn of cleanups) if (typeof fn === 'function') fn()
 })

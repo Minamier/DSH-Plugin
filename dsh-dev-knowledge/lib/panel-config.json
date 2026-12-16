@@ -1,0 +1,8 @@
+{
+  "homeCategories": ["rules", "solutions", "apps"],
+  "fixedSubcategories": {
+    "rules": ["r-agent", "r-project", "r-collab"],
+    "solutions": ["s-tools", "s-method", "s-formula"],
+    "apps": ["a-guide", "a-plugin", "a-api"]
+  }
+}

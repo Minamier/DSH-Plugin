@@ -26,6 +26,7 @@ import {
   createPredictedMetrics,
   createActualMetrics,
   formatIdlePercent,
+  formatReasonablePercent,
   describeMetrics,
 } from './metrics.js'
 
@@ -279,16 +280,16 @@ function formatOriginalIdsPart(item) {
 }
 
 function formatPredictedMetrics(metrics) {
-  if (!metrics) return '预估空转：暂无可用数据（缺少合法 estimatedMinutes 或依赖）'
-  return `预估空转比例：${formatIdlePercent(metrics)}；${describeMetrics(metrics)}`
+  if (!metrics) return '预估任务合理率：不可用（空转比例：不可用）；预估空转：暂无可用数据（缺少合法 estimatedMinutes 或依赖）'
+  return `预估任务合理率 ${formatReasonablePercent(metrics)}（空转比例 ${formatIdlePercent(metrics)}）；${describeMetrics(metrics)}`
 }
 
 function formatActualMetrics(flow) {
   const metrics = flow?.metrics
-  if (!metrics || typeof metrics !== 'object') return '实测空转：暂无空转指标（旧流程）'
-  if (metrics.actualFrozen !== true) return '实测空转：待全部模块完成后计算'
-  if (!metrics.actual) return '实测空转：暂无可用数据（未观察到执行子agent）'
-  return `实测空转比例：${formatIdlePercent(metrics.actual)}；${describeMetrics(metrics.actual)}`
+  if (!metrics || typeof metrics !== 'object') return '实测任务合理率：不可用（空转比例：不可用）；实测空转：暂无空转指标（旧流程）'
+  if (metrics.actualFrozen !== true) return '实测任务合理率：待全部模块完成后计算（空转比例：待全部模块完成后计算）；实测空转：待全部模块完成后计算'
+  if (!metrics.actual) return '实测任务合理率：不可用（空转比例：不可用）；实测空转：暂无可用数据（未观察到执行子agent）'
+  return `实测任务合理率 ${formatReasonablePercent(metrics.actual)}（空转比例 ${formatIdlePercent(metrics.actual)}）；${describeMetrics(metrics.actual)}`
 }
 
 function formatTests(item) {
@@ -735,6 +736,7 @@ export class DevWorkflowManager {
       actual = {
         kind: 'actual',
         idleRatio: null,
+        reasonableRatio: null,
         agentCount: 0,
         runCount: runs.length,
         makespanMs: null,
@@ -905,19 +907,16 @@ export class DevWorkflowManager {
     } else {
       lines.push('- 暂无评估数据（旧流程）')
     }
-    lines.push('空转比例：')
+    lines.push('任务合理率与空转比例：')
     if (flow.metrics && typeof flow.metrics === 'object') {
       lines.push(`- ${formatPredictedMetrics(flow.metrics.predicted)}`)
-      if (flow.metrics.actualFrozen !== true) {
-        lines.push('- 实测空转：待全部模块完成后计算')
-      } else if (!flow.metrics.actual) {
-        lines.push('- 实测空转：暂无可用数据（未观察到执行子agent）')
-      } else {
-        lines.push(`- 实测空转比例：${formatIdlePercent(flow.metrics.actual.idleRatio)}；${describeMetrics(flow.metrics.actual)}（仅统计观察到的执行子agent；评估与审核子agent不计入）`)
-      }
+      const actualSuffix = flow.metrics.actualFrozen === true && flow.metrics.actual
+        ? '（仅统计观察到的执行子agent；评估与审核子agent不计入）'
+        : ''
+      lines.push(`- ${formatActualMetrics(flow)}${actualSuffix}`)
     } else {
-      lines.push('- 暂无空转指标（旧流程）')
-      lines.push('- 实测空转：暂无空转指标（旧流程）')
+      lines.push('- 预估任务合理率：不可用（空转比例：不可用）；暂无空转指标（旧流程）')
+      lines.push('- 实测任务合理率：不可用（空转比例：不可用）；实测空转：暂无空转指标（旧流程）')
     }
     if (flow.summary) lines.push(`完成说明：${flow.summary}`)
     lines.push(`Team 模式：${teamEnabled ? '已开启' : '未开启'}；团队任务板：`)

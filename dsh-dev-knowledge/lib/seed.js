@@ -1,5 +1,6 @@
 /**
- * The base a workspace gets the first time it is used, and the one that has to keep up with the plugin.
+ * The base the global knowledge store gets the first time it is used, and the one that has to keep up
+ * with the plugin.
  *
  * Two audiences, and the second is the reason this is worth shipping. A person opening the panel for the
  * first time has an empty pane and no idea what a node should contain; the seed answers by being an
@@ -10,11 +11,11 @@
  * **Creation and updates are two different rules, on purpose.**
  *
  * Creation happens only when `.dsh-dev-knowledge/` does not exist at all — the narrowest rule there is, so a
- * workspace where the user deleted these bases never has them reappear, and deleting the whole directory is a
+ * store where the user deleted these bases never has them reappear, and deleting the whole directory is a
  * legible way to ask for the defaults back.
  *
  * Updates are separate: a tutorial that never changes is worse than none. Ship a feature, and every existing
- * workspace keeps a tutorial that does not mention it — and since the outline is what the model sees, the
+ * install keeps a tutorial that does not mention it — and since the outline is what the model sees, the
  * model keeps believing the old text. That is the failure this file now also exists to prevent. So a base that
  * is still there, and still ours, is brought up to `SEED_VERSION`.
  *
@@ -34,12 +35,12 @@ import { log } from './log.js'
 /**
  * Bumped whenever the text of any node changes.
  *
- * It is written into the base, so an older workspace can tell it is behind without comparing every body, and a
- * workspace that is already current costs one field read.
+ * It is written into the base, so an older copy can tell it is behind without comparing every body, and a
+ * copy that is already current costs one field read.
  */
-export const SEED_VERSION = 23
+export const SEED_VERSION = 24
 
-/** Workspaces already checked, so the log gets one line each rather than one per session event. */
+/** Knowledge roots already checked, so the log gets one line each rather than one per session event. */
 const checked = new Set()
 
 /**
@@ -93,7 +94,7 @@ const NODES = [
 - **像翻日记本一样阅读。** 点开日记库，默认是日记本视图：按月目录、完整书页、前后篇切换。窄面板点「目录」选篇；随时切到「知识画布」编辑节点。
 - **读到这里，想回一句。** 书页下面可以直接回复，点「回复 TA」后，会带上这一篇日记送到当前会话；TA 在聊天中回应。回复单独保存，切篇草稿各自保留，未确认送达可重试，不会改写日记正文。
 - **留得下，也接得上。** 书页里的「送进对话」或「拖入对话」把这一篇作为附件交回当前会话；「修改记录」查看原有增删历史。「回想提示」收起到正文下方，不改动保存内容。
-- **写到属于它自己的库** —— 每个会话一份（\`diary-<哈希>\`），同工作区的另一个会话既看不到它，也读不到它。
+- **写到属于它自己的库** —— 每个会话一份（\`diary-<哈希>\`），别的会话既看不到它，也读不到它。
 - **不按天，也不用被提醒。** 什么时候写由这段交流决定：一个坎过去了、一个决定定下来了、一句想留下的话说出口了。
 - **不用宣告。** 写完继续正常对话，不要专门说"我去写日记了"。
 - **标题自己拟一句短的**，不要用日期当标题；正文最后一行照旧写「什么时候该想起它：…」，那是它下次被想起来的入口。
@@ -127,10 +128,10 @@ const NODES = [
     id: 'n1',
     parent: null,
     title: '这个知识库是什么',
-    body: `**一个跟着工作区走的笔记本，模型和你都能读写。**
+    body: `**一个属于「中枢苏达」插件的全局笔记本，模型和你都能读写。**
 
-它不是聊天记录，也不在云端。它在 \`.dsh-dev-knowledge/\` 下，是几个普通的 JSON 文件 ——
-你可以用记事本打开、可以提交进 git、可以整个拷走。
+它不是聊天记录，也不在云端。它随插件放在插件根目录的 \`.dsh-dev-knowledge/\` 下，是几个普通的
+JSON 文件，所有会话共用同一份 —— 你可以用记事本打开、可以提交进 git、可以整个拷走。
 
 **两个读者，看到的东西不一样:**
 
@@ -179,7 +180,7 @@ const NODES = [
 **挪位置**：直接拖。松手就写进 \`layout.json\`。
 
 **折叠子树**：有子节点的卡片标题旁有小箭头，也可右键选「折叠子树 / 展开子树」。收起后显示隐藏的后代数量，后代节点及其连线暂不显示。再展开时保留内部已经折叠的分支。工具栏可「全部展开」。
-折叠不重新摆放其他节点；想收紧空隙，点「整理可见节点」。隐藏节点保留原位置。折叠状态按工作区和知识库保存，只影响画布，不影响模型读取和注入。正在编辑的子节点须先保存或取消，才能收起上级。
+折叠不重新摆放其他节点；想收紧空隙，点「整理可见节点」。隐藏节点保留原位置。折叠状态按知识库保存，只影响画布，不影响模型读取和注入。正在编辑的子节点须先保存或取消，才能收起上级。
 
 **拉一条关联线**：**按住节点别动，停约四分之一秒，再拖到另一个节点上松开**。
 注意这一下画的是**关联**，不是父子。
@@ -250,7 +251,7 @@ Alt 拖到空白处松手什么也不会发生：拖错了不会把节点挪到�
 
     - **右键节点 → 撤销节点改动**：只撤这一个节点还没点过 ✓ 的改动
     - **编辑器卡片里的「撤销改动」**：同一个动作，就在你正编辑的节点上
-    - **列表页页头右侧 → 撤销改动 N**：整个工作区【还没看过】的改动一起撤
+    - **列表页页头右侧 → 撤销改动 N**：整个知识库【还没看过】的改动一起撤
       （点第一次只是变红上膛，四秒内点第二次才真的执行 —— 免得手滑）
 
     **撤回去的是什么:**
@@ -377,14 +378,14 @@ Alt 拖到空白处松手什么也不会发生：拖错了不会把节点挪到�
       '',
       '**图片可以真的送到模型眼前**:设置 → 知识库 → 附件读取方式，默认「按需读取」只列清单；模型可用 `devkb_read` 的 attachment 参数读单张图片，或用 `devkb_show_images` 看节点的图片。选择「必须读取」后，读取节点或整库会同时发送图片，每次最多 6 张，超出部分提示单独续读。图片会增加 token 消耗。',
       '',
-      '**模型也能读**:「按需读取」下用 `devkb_read` 指定 base、node、attachment 获取文件，文本用 offset / limit 分段读取，每次最多 8,000 字符；「必须读取」自动附上可解析文本及 Office 内容，每份最多 8,000 字符，超出可续读。PDF 等未支持解析的格式只给路径。这个选项按工作区保存，独立于全文注入／按需索引，也不改变手动拖进对话的会话附件。',
+      '**模型也能读**:「按需读取」下用 `devkb_read` 指定 base、node、attachment 获取文件，文本用 offset / limit 分段读取，每次最多 8,000 字符；「必须读取」自动附上可解析文本及 Office 内容，每份最多 8,000 字符，超出可续读。PDF 等未支持解析的格式只给路径。这个选项在全局知识库中保存，独立于全文注入／按需索引，也不改变手动拖进对话的会话附件。',
       '',
       '什么时候该想起它: 你想让一条笔记带着截图、表格或一份文档时 ✅；或者你想问"模型读这条节点时能不能看到附件"时 ✅',
     ].join('\n'),
   },
   {
     id: 'n24', parent: 'n1', title: '同库分层注入：常驻设定与按需资料',
-    body: `设置页的“默认按需 / 默认全文”是库的默认方式。编辑或右键节点可选“跟随知识库 / 全文注入 / 按需读取”，立即保存，同工作区共享，仅影响此节点，不向子节点传播；新节点跟随库默认。
+    body: `设置页的“默认按需 / 默认全文”是库的默认方式。编辑或右键节点可选“跟随知识库 / 全文注入 / 按需读取”，立即保存，全局共享，仅影响此节点，不向子节点传播；新节点跟随库默认。
 
 当前会话仍须启用这个库。全文节点正文随请求提供，按需节点仍提供标题、摘要和触发条件，正文通过 devkb_read 获取。附件读取策略独立。已经进入会话历史的内容不会因切换而撤回。
 
@@ -398,7 +399,7 @@ Alt 拖到空白处松手什么也不会发生：拖错了不会把节点挪到�
 
 低于55%缩放时只显示标题，悬浮或聚焦节点可看大字预览；正文仍可见时不弹这个预览。长文正文支持键盘翻页，滚动不改变画布缩放。布局与连线缓存不在每次平移时重复计算。
 
-重启后未驻留的旧会话可通过只读持久化头找到工作区，面板读写不需要激活模型。后台读取失败与显式保存失败的提示分开。
+重启后未驻留的旧会话可通过只读持久化头找到会话记录；面板读写全局知识库不需要激活模型。后台读取失败与显式保存失败的提示分开。
 
 什么时候该想起它：你觉得卡片内容没有显示完、节点之间隔了几屏空白、或想在缩小的画布上阅读时。`,
   },
@@ -430,17 +431,18 @@ function stamp() {
 }
 
 /**
- * Give one workspace its first base, if it has never had one.
+ * Give the global knowledge store its first base, if it has never had one.
  *
+ * @param root 知识库根目录（默认是插件根目录；测试可用 DSH_DEV_KNOWLEDGE_ROOT 指向临时目录）
  * @returns the base id when something was created, or null.
  */
-export async function seedIfFirstTime(cwd) {
-  if (typeof cwd !== 'string' || cwd.length === 0) return null
-  if (checked.has(cwd)) return null
-  checked.add(cwd)
+export async function seedIfFirstTime(root) {
+  if (typeof root !== 'string' || root.length === 0) return null
+  if (checked.has(root)) return null
+  checked.add(root)
   try {
-    const dir = join(cwd, DIRNAME)
-    // The rule, in one line: the directory existing at all means this workspace has been used, and
+    const dir = join(root, DIRNAME)
+    // The rule, in one line: the directory existing at all means the store has been used, and
     // whatever it holds now — including nothing — is the user's decision.
     const exists = await stat(dir).then(() => true, () => false)
     if (exists) return null
@@ -449,11 +451,11 @@ export async function seedIfFirstTime(cwd) {
     const at = stamp()
     await saveBase(join(dir, 'welcome.json'), buildBase(at))
     // On, so the model sees it — the point is that both audiences read it.
-    await writeSelection(cwd, ['welcome'])
-    log('seeded the welcome base for ' + cwd)
+    await writeSelection(root, ['welcome'])
+    log('seeded the welcome base for ' + root)
     return 'welcome'
   } catch (error) {
-    log('FAIL seeding ' + cwd + ': ' + ((error && error.message) || error))
+    log('FAIL seeding ' + root + ': ' + ((error && error.message) || error))
     return null
   }
 }
@@ -464,7 +466,7 @@ function buildBase(at) {
     version: 1,
     id: 'welcome',
     name: '怎么用这个知识库',
-    // Recorded on the base so a current workspace costs one field read instead of a body-by-body comparison.
+    // Recorded on the base so a current store costs one field read instead of a body-by-body comparison.
     // `at` is what the outline shows beside the version: the node stamps are preserved across an upgrade — on
     // purpose, so colours and positions keep applying — which makes them useless as a signal that the text
     // changed. This field is that signal.
@@ -488,11 +490,11 @@ function buildBase(at) {
  * @returns `{ from, to, replaced, kept }` when it changed something, or null.
  */
 /**
- * Where this workspace keeps its tutorial.
+ * Where the global knowledge store keeps its tutorial.
  *
- * `welcome.json` is what this version writes; a workspace seeded by an earlier one keeps it under whatever name it had then —
- * this workspace's is `lessons.json` — and the upgrade spent a long time opening a file that was not there. Look by content:
- * the base holding most of the tutorial's node ids is the tutorial.
+ * `welcome.json` is what this version writes; a store seeded by an earlier version keeps it under whatever name it
+ * had then — one install's was `lessons.json` — and the upgrade spent a long time opening a file that was not there.
+ * Look by content: the base holding most of the tutorial's node ids is the tutorial.
  */
 async function tutorialFile(dir) {
   const fixed = join(dir, 'welcome.json')
@@ -525,9 +527,9 @@ async function tutorialFile(dir) {
   return bestScore >= Math.ceil(seedIds.size / 2) ? best : null
 }
 
-export async function upgradeTutorial(cwd) {
+export async function upgradeTutorial(root) {
   try {
-    const dir = join(cwd, DIRNAME)
+    const dir = join(root, DIRNAME)
     if (!(await stat(dir).then(() => true, () => false))) return null
     const path = await tutorialFile(dir)
     if (!path) return null
@@ -544,7 +546,7 @@ export async function upgradeTutorial(cwd) {
     const from = Number.isInteger(base.seed && base.seed.version) ? base.seed.version : 0
     // Two independent reasons to run: a newer number, or different text. The second one exists because
     // remembering to bump an integer is a convention, and a convention nobody checks is one that already broke
-    // once — the tutorial's text changed, the number did not, and every existing workspace kept the old text.
+    // once — the tutorial's text changed, the number did not, and every existing copy kept the old text.
     if (from >= SEED_VERSION && base.seed && base.seed.fingerprint === SEED_FINGERPRINT) return null
 
     const byId = new Map(base.nodes.map((node) => [node.id, node]))
@@ -579,7 +581,7 @@ export async function upgradeTutorial(cwd) {
     }
 
     // Extend the base with seed nodes it does not have yet — a version that adds a chapter has to reach
-    // existing workspaces, or "the tutorial updates with the plugin" is only true for its wording.
+    // existing installs, or "the tutorial updates with the plugin" is only true for its wording.
     //
     // Only when every existing seed node is still ours. Adding chapters to a base somebody edited would put
     // our words next to theirs and call the result a tutorial; and a new node whose parent they deleted would
@@ -618,14 +620,14 @@ export async function upgradeTutorial(cwd) {
     await saveBase(path, base)
     // The outline is what the model reads, and it has just gone stale. Refreshing it here is the difference
     // between the new text reaching the next turn and reaching nobody.
-    invalidate(cwd)
-    log('upgraded the welcome base in ' + cwd + ' from ' + from + ' to ' + SEED_VERSION
+    invalidate(root)
+    log('upgraded the welcome base in ' + root + ' from ' + from + ' to ' + SEED_VERSION
       + ' (' + replaced + ' node(s) rewritten, ' + added.length + ' added'
       + (added.length ? ': ' + added.join('/') : '')
       + ', ' + kept.length + ' left as edited)')
     return { from, to: SEED_VERSION, replaced, added, kept }
   } catch (error) {
-    log('FAIL upgrading the welcome base in ' + cwd + ': ' + ((error && error.message) || error))
+    log('FAIL upgrading the welcome base in ' + root + ': ' + ((error && error.message) || error))
     return null
   }
 }

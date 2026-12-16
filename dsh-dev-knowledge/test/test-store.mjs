@@ -14,6 +14,7 @@ import { TOOLS, parseActivity } from '../lib/tools.js'
 import * as outline from '../lib/outline.js'
 import * as seed from '../lib/seed.js'
 import { sessionFileStem, sessionIdOf } from '../lib/session.js'
+import { isolateProcess } from './test-support.mjs'
 
 let passed = 0
 let failed = 0
@@ -22,7 +23,10 @@ function check(label, condition, detail) {
   else { failed += 1; console.log('  FAIL ' + label + (detail ? '  <- ' + detail : '')) }
 }
 
-const cwd = await mkdtemp(join(tmpdir(), 'kbt-'))
+const isolation = isolateProcess('store')
+const cwd = isolation.globalRoot
+const useRoot = (root) => { process.env.DSH_DEV_KNOWLEDGE_ROOT = root; return root }
+useRoot(cwd)
 console.log('workspace: ' + cwd + '\n')
 
 // --- id validation -----------------------------------------------------------
@@ -270,6 +274,7 @@ check('and the limit keeps only the end', (await routes.readActivity(actCwd, { l
 // The panel line is meant to be usable — you should be able to take the id from it and look the node up.
 const writeCwd = await mkdtemp(join(tmpdir(), 'kbactwrite-'))
 await saveBase(pathFor(writeCwd, 'notes'), newBase('notes', '笔记', '根', '正文。'))
+useRoot(writeCwd)
 const activityWriteTool = TOOLS.find((tool) => tool.name === 'devkb_write')
 const activityWriteExec = { agent: { session: { header: { cwd: writeCwd, id: 'sess-w' } } } }
 await activityWriteTool.execute({ base: 'notes', title: '一篇', body: '正文。', session_name: '测试' }, activityWriteExec)
@@ -280,6 +285,7 @@ const writeLine = parseActivity(writeLog).filter((entry) => entry.tool === 'devk
 const freshCwd = await mkdtemp(join(tmpdir(), 'kbcreate-'))
 await saveBase(pathFor(freshCwd, 'keep'), newBase('keep', '保留', '根', '正文。'))
 await state.writeSelection(freshCwd, ['keep'], 'sess-c')
+useRoot(freshCwd)
 const createTool = TOOLS.find((tool) => tool.name === 'devkb_create_base')
 const freshExec = { agent: { session: { header: { cwd: freshCwd, id: 'sess-c' } } } }
 await createTool.execute({ id: 'brand-new', name: '新库' }, freshExec)
@@ -336,6 +342,7 @@ check('and that node is back to its previous text',
 // A revival says so: "Updated" for a node the panel draws as removed hid what had actually happened.
 const reviveCwd = await mkdtemp(join(tmpdir(), 'kbrevive-'))
 await saveBase(pathFor(reviveCwd, 'rv'), newBase('rv', '复活', '根', '正文。'))
+useRoot(reviveCwd)
 const reviveExec = { agent: { session: { header: { cwd: reviveCwd, id: 'rv-session' } } } }
 const built = await loadBase(reviveCwd, 'rv')
 upsertNode(built.base, { title: '第二个', body: '正文。' })
@@ -365,6 +372,7 @@ check('and the injection mode is the one that was asked for',
 
 const bothCwd = await mkdtemp(join(tmpdir(), 'kbboth-'))
 await state.writeDiary(bothCwd, true, 'keeper')
+useRoot(bothCwd)
 const keepCreate = TOOLS.find((tool) => tool.name === 'devkb_create_base')
 await keepCreate.execute({ id: 'fresh', name: '新库' }, { agent: { session: { header: { cwd: bothCwd, id: 'keeper' } } } })
 // From a live session: a base that does not exist was reported as "switched off", which sends the model to a switch that is
@@ -379,6 +387,7 @@ check('a missing base says it is missing, not that it is switched off',
 const inheritCwd = await mkdtemp(join(tmpdir(), 'kbinherit-'))
 await saveBase(pathFor(inheritCwd, 'existing'), newBase('existing', '旧库', '根', '正文。'))
 await state.writeSelection(inheritCwd, ['existing'])
+useRoot(inheritCwd)
 await keepCreate.execute({ id: 'brand-new-2', name: '新库' }, { agent: { session: { header: { cwd: inheritCwd, id: 'inheritor' } } } })
 check('a created base joins the list the session inherits',
   await activityWriteTool.execute({ base: 'brand-new-2', title: '第一篇', body: '正文。', session_name: '测试' },
@@ -393,6 +402,7 @@ check('and turning it off does not invent a base list',
 check('a base created mid-conversation is usable at once',
   Boolean(afterCreate) && afterCreate.has('brand-new') && afterCreate.has('keep'),
   afterCreate ? [...afterCreate].join() : 'no list')
+useRoot(freshCwd)
 check('and the write tool accepts it',
   await activityWriteTool.execute(
     { base: 'brand-new', title: '第一篇', body: '正文。', session_name: '测试' }, freshExec,
@@ -487,6 +497,7 @@ const diaryPanel = await routes.readPanelState(diaryCwd, 'diary-session')
 // hiding it in the first two layers.
 const diaryReadTool = TOOLS.find((tool) => tool.name === 'devkb_read')
 const diaryExecFor = (session) => ({ agent: { session: { header: { cwd: diaryCwd, id: session } } } })
+useRoot(diaryCwd)
 check('the read tool refuses the diary from a session that is not keeping one',
   await diaryReadTool.execute({ base: diaryBase }, diaryExecFor('work-session')).then(() => false, (error) => /no knowledge base/.test(error.message)))
 await state.writeDiary(diaryCwd, true, 'diary-session')
@@ -515,6 +526,7 @@ await state.writeDiary(twoCwd, true, 'conv-a')
 
 const twoTool = TOOLS.find((tool) => tool.name === 'devkb_read')
 const twoExec = (session) => ({ agent: { session: { header: { cwd: twoCwd, id: session } } } })
+useRoot(twoCwd)
 check('a conversation reads its own diary',
   await twoTool.execute({ base: firstBase }, twoExec('conv-a'))
     .then((value) => String(value.text ?? value).includes('甲'), () => false))
@@ -697,6 +709,7 @@ check('removing a base twice fails clearly',
   await removeBase(cwd, 'flow').then(() => false, (error) => /no knowledge base/.test(error.message)))
 
 // The tool also drops it from the enabled set, so the selection cannot name a base that is gone.
+useRoot(cwd)
 const toolResult = await removeBaseTool.execute({ base: 'panel' }, fakeExec)
 check('the tool removes the base', !(await listNow(cwd)).some((base) => base.id === 'panel'))
 check('the tool reports where the file went', toolResult.includes('.removed'), toolResult)
@@ -1218,6 +1231,7 @@ check('and they are still callable', typeof TOOLS[0].execute === 'function')
 // the wrapper has to let the tool's own error through untouched.
 const logCwd = await mkdtemp(join(tmpdir(), 'kblog-'))
 const logExec = { agent: { session: { header: { cwd: logCwd } } } }
+useRoot(logCwd)
 const readTool = TOOLS.find((tool) => tool.name === 'devkb_read')
 check('a read of a missing base fails with the tool own message',
   await readTool.execute({ base: 'nope' }, logExec)
@@ -1243,6 +1257,7 @@ await saveBase(pathFor(linkCwd, 'linked'), {
   links: [{ from: 'n1', to: 'n3', note: '换环境就是换解释器' }],
 })
 const linkExec = { agent: { session: { header: { cwd: linkCwd } } } }
+useRoot(linkCwd)
 const linkTool = TOOLS.find((tool) => tool.name === 'devkb_link')
 const writeTool = TOOLS.find((tool) => tool.name === 'devkb_write')
 
@@ -1394,6 +1409,7 @@ const wsCwd = await mkdtemp(join(tmpdir(), 'kbws-'))
 await saveBase(pathFor(wsCwd, 'one'), newBase('one', '涓€', '测试', ''))
 await saveBase(pathFor(wsCwd, 'two'), newBase('two', '测试', '测试', ''))
 await state.writeSelection(wsCwd, new Set(['one']))
+useRoot(wsCwd)
 
 const fakeCtx = (ids) => ({
   sessions: {
@@ -1403,15 +1419,16 @@ const fakeCtx = (ids) => ({
 })
 const routeModule = await import('../lib/routes.js')
 
-check('every session is listed once per workspace',
-  (await routeModule.listWorkspaces(fakeCtx({ a: wsCwd, b: wsCwd, c: 'D:/other' }), 'a', null)).length === 2)
-const listed = await routeModule.listWorkspaces(fakeCtx({ a: wsCwd }), 'a', null)
-const mine = listed.find((entry) => entry.cwd === wsCwd)
-check('a workspace carries its bases', mine && mine.bases.length === 2, JSON.stringify(mine && mine.bases))
+const listed = await routeModule.listWorkspaces(fakeCtx({ a: wsCwd, b: wsCwd, c: 'D:/other' }), 'a', null)
+check('every session sees exactly one global knowledge entry',
+  listed.length === 1 && listed[0].global === true && listed[0].scope === 'global', JSON.stringify(listed))
+const mine = listed[0]
+check('the global entry carries the global bases', mine && mine.bases.length === 2, JSON.stringify(mine && mine.bases))
 check('and which are on', mine && mine.enabled.join() === 'one', JSON.stringify(mine && mine.enabled))
-check('a workspace is named, not pathed, for the browser',
+check('the global entry keeps the old sessionId field',
   mine && typeof mine.sessionId === 'string' && mine.sessionId.length > 0)
-check('the name is the last path segment', mine && mine.name === wsCwd.split(/[\\/]/).pop(), mine && mine.name)
+check('the global entry is named 全局知识库 and points at the global data dir',
+  mine && mine.name === '全局知识库' && mine.cwd === wsCwd && mine.dataDir === wsCwd, mine && mine.name + ' @ ' + mine.dataDir)
 
 // A service that cannot enumerate still answers with the session that asked.
 const blind = { sessions: { get: (id) => (id === 'a' ? { header: { id: 'a', cwd: wsCwd } } : undefined) } }
@@ -1449,8 +1466,10 @@ check('a slug naming nothing real is refused',
 // A workspace with no selection file means every base, which is null rather than an empty list.
 const bare = await mkdtemp(join(tmpdir(), 'kbws2-'))
 await saveBase(pathFor(bare, 'solo'), newBase('solo', '测试', '测试', ''))
+useRoot(bare)
 const bareListed = await routeModule.listWorkspaces(fakeCtx({ z: bare }), 'z', null)
-check('no selection file means null, not empty', bareListed[0].enabled === null, JSON.stringify(bareListed[0].enabled))
+check('no selection file means null, not empty', bareListed.length === 1 && bareListed[0].enabled === null, JSON.stringify(bareListed[0].enabled))
+check('and the global entry follows the current global root', bareListed[0].dataDir === bare && bareListed[0].cwd === bare)
 
 // --- the route handler ------------------------------------------------------------
 // The wiring, not the functions: a branch can be written correctly and placed where it never runs, which is
@@ -1458,6 +1477,7 @@ check('no selection file means null, not empty', bareListed[0].enabled === null,
 console.log('\nthe route handler')
 const handlerCwd = await mkdtemp(join(tmpdir(), 'kbhttp-'))
 await saveBase(pathFor(handlerCwd, 'solo'), newBase('solo', '测试', '测试', ''))
+useRoot(handlerCwd)
 const handlerCtx = {
   sessions: { get: (id) => (id === 'me' ? { header: { id: 'me', cwd: handlerCwd } } : undefined) },
 }
@@ -1501,8 +1521,7 @@ async function call(method, path, body) {
   return { status: res.held.status, payload: parsed }
 }
 
-// A write may name its workspace, but only one this process knows. The refusal is asserted here; the acceptance is checked
-// against the running app, because it needs a workspace that actually exists in DSH_HOME or in a resident session.
+// 全局化后，请求里的 workspace 不再决定目录：即使它是未知路径，写入也统一落到全局根。
 const strangeWorkspace = await call('PUT', '/dsh-dev-knowledge/selection', {
   session: 'no-such-session',
   workspace: 'C:/definitely/not/a/known/workspace',
@@ -1510,14 +1529,15 @@ const strangeWorkspace = await call('PUT', '/dsh-dev-knowledge/selection', {
   enabled: ['solo'],
   live: true,
 })
-check('a write naming an unknown workspace is refused',
-  strangeWorkspace.status !== 200 && /unknown workspace/.test(String(strangeWorkspace.payload && strangeWorkspace.payload.error)),
+check('a write naming an unknown workspace still lands in the global root',
+  strangeWorkspace.status === 200 && strangeWorkspace.payload.ok === true
+    && [...(await state.readSelection(handlerCwd))].join() === 'solo'
+    && (await state.readLive(handlerCwd)) === true,
   JSON.stringify(strangeWorkspace).slice(0, 140))
 
-// /asset serves a picture by workspace. An unknown workspace is refused. The path whitelist needs a known workspace to
-// exercise, so it is checked against the running app rather than here.
+// /asset 也只看全局根，不再解析 workspace；白名单内但全局根里没有的资产返回 404。
 const assetStrange = await call('GET', '/dsh-dev-knowledge/asset?workspace=C:/not/a/workspace&path=assets/0123456789abcdef.png')
-check('the asset route refuses an unknown workspace', assetStrange.status !== 200, JSON.stringify(assetStrange).slice(0, 120))
+check('the asset route serves from the global root (missing asset is 404)', assetStrange.status === 404, JSON.stringify(assetStrange).slice(0, 120))
 
 // The Office reader returns nothing rather than throwing when the bytes are not a zip. Extraction itself was checked by hand
 // against files written by python-docx and openpyxl, which this suite cannot build.
@@ -1538,10 +1558,9 @@ check('a path outside the prefix is the one that is not found',
   (await call('GET', '/elsewhere?session=me')).status === 404)
 check('a GET to an action is still refused',
   (await call('GET', '/dsh-dev-knowledge/selection?session=me')).status === 405)
-// The client must always name a session: without one the host cannot know which workspace is meant, and
-// the refusal has to be an error rather than a guess.
-check('a write with no session is refused',
-  (await call('PUT', '/dsh-dev-knowledge/selection', { enabled: ['solo'] })).status >= 400)
+// 全局知识库不要求 session：不带的写入落到全局默认选择，不会写错目录。
+check('a write with no session is accepted globally',
+  (await call('PUT', '/dsh-dev-knowledge/selection', { enabled: ['solo'] })).status === 200)
 check('a write naming a session is accepted',
   (await call('PUT', '/dsh-dev-knowledge/selection', { session: 'me', enabled: ['solo'] })).status === 200)
 check('a PUT without a JSON content type is refused',
@@ -1779,6 +1798,7 @@ const gateCwd = await mkdtemp(join(tmpdir(), 'kbgate-'))
 await saveBase(pathFor(gateCwd, 'open'), newBase('open', '寮€', '测试', ''))
 await saveBase(pathFor(gateCwd, 'shut'), newBase('shut', '测试', '测试', ''))
 await state.writeSelection(gateCwd, new Set(['open']))
+useRoot(gateCwd)
 
 const gateExec = { agent: { session: { header: { cwd: gateCwd } } } }
 const tool = (name) => TOOLS.find((entry) => entry.name === name)
@@ -1946,6 +1966,7 @@ await rm(raceCwd, { recursive: true, force: true })
   const { useHostAttachments } = await import('../lib/tools.js')
   const ac = await mkdtemp(join(tmpdir(), 'kb-policy-'))
   const bc = await mkdtemp(join(tmpdir(), 'kb-policy-other-'))
+  useRoot(ac)
   const assetDir = join(ac, '.dsh-dev-knowledge', 'assets')
   await mkdir(assetDir, { recursive: true })
   const textPath = 'assets/0123456789abcdef.txt'

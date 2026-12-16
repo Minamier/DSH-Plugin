@@ -7,12 +7,16 @@ import { fileURLToPath } from 'node:url'
 import { createHandler } from '../lib/routes.js'
 import { newBase, pathFor, saveBase } from '../lib/store.js'
 import { buildDemoData, renderPanelHtml } from '../lib/panel.js'
+import { isolateProcess } from './test-support.mjs'
 
-const cwd = await mkdtemp(join(tmpdir(), 'kb-panel-route-'))
+const isolation = isolateProcess('panel-route')
+const cwd = isolation.globalRoot
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
 // 隔离灵枢投影：不依赖本机 ~/.dsh/.dsh-memory，避免面板数据随机器环境变化。
 process.env.MDCG_STATE_ROOT = join(cwd, 'no-lingshu-state')
+const otherCwd = await mkdtemp(join(tmpdir(), 'kb-panel-route-other-workspace-'))
 const ctx = {
-  sessions: { get: (id) => id === 's1' ? { header: { id, cwd } } : undefined },
+  sessions: { get: (id) => id === 's1' ? { header: { id, cwd: join(cwd, 'workspace-one') } } : id === 's2' ? { header: { id, cwd: otherCwd } } : undefined },
 }
 const handle = createHandler(ctx)
 
@@ -41,6 +45,22 @@ function demoDataText(html) {
   return html.slice(from, end)
 }
 
+/** 把页面里 #demo-data 的 JSON 文本替换成另一份数据（用于构造配置缺项等场景，不依赖浏览器）。 */
+function replaceDemoData(html, data) {
+  const marker = '<script id="demo-data" type="application/json">'
+  const start = html.indexOf(marker)
+  assert.ok(start >= 0, 'body must carry the #demo-data script tag')
+  const from = start + marker.length
+  const end = html.indexOf('</script>', from)
+  assert.ok(end > from, '#demo-data script tag must close')
+  return html.slice(0, from) + JSON.stringify(data).replace(/<\//g, '<\\/') + html.slice(end)
+}
+
+/** 取出渲染结果里所有 .sub-card 的 data-sub-id，按 DOM 出现顺序返回。 */
+function subIdsOf(body) {
+  return Array.from(body.matchAll(/data-sub-id="([^"]+)"/g)).map((m) => m[1])
+}
+
 /** 从 demo.html（或 /panel 输出）里取出逻辑脚本：第二个 <script>，第一个是 #demo-data 的 JSON。 */
 function panelScript(html) {
   const firstClose = html.indexOf('</script>')
@@ -56,7 +76,8 @@ function panelScript(html) {
 /**
  * 在 node:vm 里跑 demo 逻辑脚本（不依赖 jsdom / 无头浏览器）：
  * 假 DOM 只实现 initDemo → bindStaticEvents → applyRoute → renderAll → renderHome 用到的那一小撮 API。
- * 返回 { location, historyCalls, state, html }，可断言无 hash 启动后首页处于 home 且不发历史改写。
+ * 返回 { location, historyCalls, state, route, fixedSubcategories, homeBody, catBody, catListHead, categoryRoot, views }，
+ * 可断言无 hash 启动后首页处于 home 且不发历史改写，以及类目页 .sub-card 的 DOM 顺序与计数。
  */
 function runDemoInVm(html, hash) {
   class El {
@@ -126,11 +147,15 @@ function runDemoInVm(html, hash) {
     requestAnimationFrame: (cb) => cb(), Date, Math, JSON,
   }
   vm.createContext(ctx)
-  vm.runInContext(panelScript(html) + '\n;globalThis.__probe = { state, route: parseHash() };', ctx, { filename: 'demo-panel-script.js' })
+  vm.runInContext(panelScript(html) + '\n;globalThis.__probe = { state, route: parseHash(), fixedSubcategories: JSON.parse(JSON.stringify(state.fixedSubcategories || {})) };', ctx, { filename: 'demo-panel-script.js' })
   const probe = ctx.__probe
   return {
     location, historyCalls, state: probe.state, route: probe.route,
+    fixedSubcategories: probe.fixedSubcategories,
     homeBody: el('home-body').innerHTML,
+    catBody: el('cat-body').innerHTML,
+    catListHead: el('cat-list-head').innerHTML,
+    categoryRoot: el('category-root').innerHTML,
     views: {
       home: el('view-home').hidden,
       category: el('view-category').hidden,
@@ -142,13 +167,13 @@ function runDemoInVm(html, hash) {
 
 try {
   // 一个含两个节点的库；第二个节点正文故意带 </script>，检验服务端转义。
-  const base = newBase('base', '测试类目', '根标题', '根正文')
+  const base = newBase('rules', '测试类目', '根标题', '根正文')
   base.nodes.push({
     id: 'n2', parent: 'n1', title: '危险节点', body: '正文里带 </script><script>alert(1)</script> 的片段',
     change: 'added', at: '2026-12-16 00:00',
   })
   base.links.push({ from: 'n1', to: 'n2', note: '示例链接' })
-  await saveBase(pathFor(cwd, 'base'), base)
+  await saveBase(pathFor(cwd, 'rules'), base)
 
   // 1) 有会话：200 + text/html + 关键内容
   const res = await get('panel?session=s1')
@@ -161,8 +186,8 @@ try {
 
   const data = JSON.parse(demoDataText(res.body))
   assert.equal(data.categories.length, 1, 'one non-diary, non-lingshu base becomes one category')
-  assert.equal(data.categories[0].id, 'base', 'categories[0].id is the base id')
-  assert.equal(data.categories[0].file, '.dsh-dev-knowledge/base.json', 'category file points at the workspace base file')
+  assert.equal(data.categories[0].id, 'rules', 'categories[0].id is the base id')
+  assert.equal(data.categories[0].file, '.dsh-dev-knowledge/rules.json', 'category file points at the global base file')
   assert.equal(typeof data.today, 'string')
   assert.match(data.today, /^\d{4}-\d{2}-\d{2}$/, 'today is a local YYYY-MM-DD date')
   assert.equal(data.lingshu, undefined, 'no lingshu field when the projection is absent')
@@ -179,7 +204,7 @@ try {
   const direct = await buildDemoData(cwd)
   assert.equal(direct.categories[0].nodes.length, 2, 'buildDemoData exposes both nodes')
   const html = await renderPanelHtml(cwd)
-  assert.equal(JSON.parse(demoDataText(html)).categories[0].id, 'base', 'renderPanelHtml injects the same data')
+  assert.equal(JSON.parse(demoDataText(html)).categories[0].id, 'rules', 'renderPanelHtml injects the same data')
 
   // 2.5) 初始路由回归（task-11）：
   //   a. demo.html 的启动段不再用 replaceState / location.hash = '#home' 改写无 hash 的 URL
@@ -215,26 +240,159 @@ try {
   assert.ok(noHash.homeBody.includes('测试类目'), 'home card carries the category name from injected data')
 
   //   d. 带 hash 的直接打开仍按 hash 路由（类目页 / 详情画布），且 hash 不被改写。
-  const catRoute = runDemoInVm(res.body, '#cat/base')
-  assert.equal(catRoute.state.page, 'category', '#cat/<id> still resolves to the category page')
-  assert.equal(catRoute.state.catMode, 'read', 'category page defaults to read mode')
-  assert.equal(catRoute.location.hash, '#cat/base', 'category route keeps its hash')
-  const catCanvas = runDemoInVm(res.body, '#cat/base?view=canvas')
+  const catRules = runDemoInVm(res.body, '#cat/rules')
+  assert.equal(catRules.state.page, 'category', '#cat/<id> still resolves to the category page')
+  assert.equal(catRules.state.catMode, 'read', 'category page defaults to read mode')
+  assert.equal(catRules.location.hash, '#cat/rules', 'category route keeps its hash')
+  const catCanvas = runDemoInVm(res.body, '#cat/rules?view=canvas')
   assert.equal(catCanvas.state.page, 'category', '#cat/<id>?view=canvas resolves to the category page')
   assert.equal(catCanvas.state.catMode, 'canvas', '#cat/<id>?view=canvas resolves to canvas mode')
-  const detailCanvas = runDemoInVm(res.body, '#base/base/n2?view=canvas')
+  const detailCanvas = runDemoInVm(res.body, '#base/rules/n2?view=canvas')
   assert.equal(detailCanvas.state.page, 'detail', '#base/<b>/<n>?view=canvas resolves to the detail page')
   assert.equal(detailCanvas.state.mode, 'canvas', '#base/<b>/<n>?view=canvas resolves to canvas mode')
   assert.equal(detailCanvas.state.nodeId, 'n2', 'detail route selects the requested node')
 
-  // 3) 未知 session：不是 200（workspaceOf 抛错 → 路由 catch → 400）。
-  const missing = await get('panel?session=missing')
-  assert.notEqual(missing.status, 200, 'an unknown Session must not get 200')
-  assert.equal(missing.status, 400, 'an unknown Session is refused by the route catch')
-  const noSession = await get('panel')
-  assert.notEqual(noSession.status, 200, 'a missing session parameter must not get 200')
+  // 2.6) 类目页二层子分类固定排序（2026-12-17）：
+  //   固定配置来自 lib/panel-config.json → buildDemoData → #demo-data，demo.html 的 treeOf 根节点与
+  //   .sub-card 渲染都走 sortFixedRoots。这里用真实模板 + 注入数据在 vm 里验证 DOM 顺序与计数。
+  const ruleNode = (id, parent, title) => ({
+    id, parent, title, body: title + '正文', change: 'added', at: '2026-12-17 01:00', keywords: [],
+  })
+  //   a. 规则库（id 'rules'）根节点故意乱序为 r-collab, r-extra, r-project, r-agent；
+  //      r-extra 是额外的未配置根节点，并带一个子节点，用来验证「固定置顶 + 未配置接尾 + 不吞节点」。
+  const rulesBase = {
+    version: 1, id: 'rules', name: '规则', description: '规则库（二层子分类排序测试）',
+    icon: 'library', cover: 'rules', at: '2026-12-17 01:00',
+    nodes: [
+      ruleNode('r-collab', null, '协作规则'),
+      ruleNode('r-extra', null, '额外根节点'),
+      ruleNode('r-project', null, '项目规则'),
+      ruleNode('r-agent', null, 'Agent 规则'),
+      ruleNode('r-collab-1', 'r-collab', '协作题目'),
+      ruleNode('r-extra-1', 'r-extra', '额外题目'),
+      ruleNode('r-project-1', 'r-project', '项目题目'),
+      ruleNode('r-agent-1', 'r-agent', 'Agent 题目'),
+    ],
+    links: [],
+  }
+  //   未配置固定顺序的固定首页类目（solutions）：根节点保持数据里的原始顺序（c-b 在 c-a 前）。
+  const solutionsBase = {
+    version: 1, id: 'solutions', name: '方案', description: '未配置固定顺序的类目库',
+    icon: 'library', cover: 'solutions', at: '2026-12-17 01:00',
+    nodes: [
+      ruleNode('c-b', null, 'B 根'),
+      ruleNode('c-a', null, 'A 根'),
+      ruleNode('c-a-1', 'c-a', 'A 子'),
+    ],
+    links: [],
+  }
+  await saveBase(pathFor(cwd, 'rules'), rulesBase)
+  await saveBase(pathFor(cwd, 'solutions'), solutionsBase)
+  const orderRes = await get('panel?session=s1')
+  assert.equal(orderRes.status, 200, 'GET /panel with rules/solutions bases still answers 200')
+  const orderHtml = orderRes.body
+  const orderData = JSON.parse(demoDataText(orderHtml))
+  assert.deepEqual(orderData.fixedSubcategories.rules, ['r-agent', 'r-project', 'r-collab'], 'injected #demo-data carries rules fixed subcategory config')
 
-  console.log('panel route: 200 html + injected #demo-data, escaped </script>, no-hash home init without URL rewrite, hash routes, unknown Session refused passed')
+  const rulesRoute = runDemoInVm(orderHtml, '#cat/rules')
+  assert.equal(rulesRoute.state.page, 'category', '#cat/rules resolves to the category page')
+  assert.equal(rulesRoute.state.baseId, 'rules', '#cat/rules selects the rules base')
+  assert.equal(rulesRoute.location.hash, '#cat/rules', 'rules category route keeps its hash')
+  assert.equal(rulesRoute.historyCalls.length, 0, 'opening #cat/rules must not call pushState/replaceState')
+  assert.deepEqual(rulesRoute.fixedSubcategories.rules, ['r-agent', 'r-project', 'r-collab'], 'demo.html state.fixedSubcategories uses the injected config')
+  assert.deepEqual(
+    subIdsOf(rulesRoute.catBody),
+    ['r-agent', 'r-project', 'r-collab', 'r-extra'],
+    'fixed roots render first in configured order, then the extra root r-extra (got ' + JSON.stringify(subIdsOf(rulesRoute.catBody)) + ')'
+  )
+  assert.equal((rulesRoute.catBody.match(/class="sub-card"/g) || []).length, 4, 'category page renders all 4 sub-cards (extra root not swallowed)')
+  assert.ok(rulesRoute.categoryRoot.includes('4 个子分类'), 'category header counts 4 subcategories including the extra root')
+  assert.ok(rulesRoute.catListHead.includes('4 个子分类'), 'category list head counts 4 subcategories including the extra root')
+  assert.ok(rulesRoute.catListHead.includes('4 个题目'), 'category list head counts all 4 items')
+
+  //   b. 缺失固定 id 不伪造：数据缺 r-collab（配置仍保留它）→ DOM 不出现 r-collab，其余固定根仍按配置顺序在前。
+  const missingCwd = await mkdtemp(join(tmpdir(), 'kb-panel-route-missing-'))
+  try {
+    process.env.MDCG_STATE_ROOT = join(missingCwd, 'no-lingshu-state')
+    const missingRules = {
+      ...rulesBase,
+      nodes: rulesBase.nodes.filter((n) => n.id !== 'r-collab' && n.id !== 'r-collab-1'),
+    }
+    await saveBase(pathFor(missingCwd, 'rules'), missingRules)
+    const missingHtml = await renderPanelHtml(missingCwd)
+    const missingRoute = runDemoInVm(missingHtml, '#cat/rules')
+    assert.deepEqual(
+      subIdsOf(missingRoute.catBody),
+      ['r-agent', 'r-project', 'r-extra'],
+      'missing fixed id r-collab must be skipped, not fabricated; remaining fixed roots stay first (got ' + JSON.stringify(subIdsOf(missingRoute.catBody)) + ')'
+    )
+    assert.ok(!missingRoute.catBody.includes('r-collab'), 'missing fixed id r-collab must not appear in #cat-body')
+    assert.ok(!missingRoute.categoryRoot.includes('r-collab'), 'missing fixed id r-collab must not appear in the category header')
+    assert.ok(missingRoute.catListHead.includes('3 个子分类'), 'missing fixed id reduces the subcategory count to 3')
+    assert.deepEqual(missingRoute.fixedSubcategories.rules, ['r-agent', 'r-project', 'r-collab'], 'config still lists the missing id, proving the DOM card is not fabricated from config')
+  } finally {
+    process.env.MDCG_STATE_ROOT = join(cwd, 'no-lingshu-state')
+    await rm(missingCwd, { recursive: true, force: true })
+  }
+
+  //   c. 配置少一个固定根（数据仍有 r-collab）：其余固定根仍按配置顺序在前，未配置的根保持原有相对顺序接尾。
+  const configMissing = JSON.parse(JSON.stringify(orderData))
+  configMissing.fixedSubcategories.rules = ['r-agent', 'r-project']
+  const configMissingRoute = runDemoInVm(replaceDemoData(orderHtml, configMissing), '#cat/rules')
+  assert.deepEqual(
+    subIdsOf(configMissingRoute.catBody),
+    ['r-agent', 'r-project', 'r-collab', 'r-extra'],
+    'roots removed from fixed config keep their original relative order after the configured fixed roots (got ' + JSON.stringify(subIdsOf(configMissingRoute.catBody)) + ')'
+  )
+
+  //   d. 方案类目配置了固定子分类，但数据里只存在自定义根 c-b/c-a：按原相对顺序展示，不凭空补固定根。
+  const customRoute = runDemoInVm(orderHtml, '#cat/solutions')
+  assert.equal(customRoute.state.page, 'category', '#cat/solutions resolves to the category page')
+  assert.equal(customRoute.state.baseId, 'solutions', '#cat/solutions selects the solutions base')
+  assert.deepEqual(
+    subIdsOf(customRoute.catBody),
+    ['c-b', 'c-a'],
+    'solutions keeps the data roots (fixed roots not in data are not fabricated) (got ' + JSON.stringify(subIdsOf(customRoute.catBody)) + ')'
+  )
+  assert.ok(customRoute.catListHead.includes('2 个子分类'), 'solutions list head counts the roots present in data')
+  assert.deepEqual(customRoute.fixedSubcategories.solutions, ['s-tools', 's-method', 's-formula'], 'config exposes the fixed solutions subcategories')
+
+  // 3) 全局首页：新增方案/应用库后，三卡固定按 rules→solutions→apps 排列；
+  //    有/无/未知 session、以及不同工作区的会话，看到的是同一份全局知识。
+  await saveBase(pathFor(cwd, 'apps'), newBase('apps', '应用', '应用根', '应用根正文'))
+  const threeRes = await get('panel?session=s1')
+  assert.equal(threeRes.status, 200)
+  const threeData = JSON.parse(demoDataText(threeRes.body))
+  assert.deepEqual(threeData.categories.map((category) => category.id), ['rules', 'solutions', 'apps'],
+    'only rules/solutions/apps become home categories (custom/welcome excluded), in fixed order')
+  assert.ok(threeData.categories.every((category) => category.file.startsWith('.dsh-dev-knowledge/')),
+    'all category files are rooted in the global knowledge directory')
+  const threeHome = runDemoInVm(threeRes.body, '')
+  assert.equal((threeHome.homeBody.match(/class="base-card/g) || []).length, 3, 'home renders the three fixed category cards')
+  const cardPositions = ['rules', 'solutions', 'apps'].map((id) => threeHome.homeBody.indexOf('data-cat-id="' + id + '"'))
+  assert.ok(cardPositions.every((position) => position >= 0), 'home exposes rules/solutions/apps cards: ' + JSON.stringify(cardPositions))
+  assert.ok(cardPositions[0] < cardPositions[1] && cardPositions[1] < cardPositions[2],
+    'home card order is rules → solutions → apps: ' + JSON.stringify(cardPositions))
+  const missing = await get('panel?session=missing')
+  assert.equal(missing.status, 200, 'an unknown Session still gets the global panel')
+  const noSession = await get('panel')
+  assert.equal(noSession.status, 200, 'a missing session parameter still gets the global panel')
+  const otherWorkspaceRes = await get('panel?session=s2')
+  assert.equal(otherWorkspaceRes.status, 200, 'another workspace Session gets the same global panel')
+  for (const [label, response] of [['unknown session', missing], ['no session', noSession], ['other workspace session', otherWorkspaceRes]]) {
+    const injected = JSON.parse(demoDataText(response.body))
+    assert.deepEqual(injected.categories.map((category) => category.id), ['rules', 'solutions', 'apps'],
+      label + ' sees the same three global categories')
+    assert.deepEqual(injected.categories.map((category) => category.name), threeData.categories.map((category) => category.name),
+      label + ' sees the same global category names')
+    assert.deepEqual(injected.fixedSubcategories, threeData.fixedSubcategories, label + ' sees the same fixed subcategory config')
+    assert.deepEqual(injected.categories.map((category) => category.nodes.length),
+      threeData.categories.map((category) => category.nodes.length), label + ' sees the same nodes')
+    assert.equal(response.body, threeRes.body, label + ' receives byte-identical global panel HTML')
+  }
+
+  console.log('panel route: 200 global html + injected #demo-data, escaped </script>, no-hash home init without URL rewrite, hash routes, fixed subcategory DOM order/count/missing/no-fabrication/unconfigured order, three-card home order, identical data for known/unknown/missing/other-workspace sessions passed')
 } finally {
+  await rm(otherCwd, { recursive: true, force: true })
   await rm(cwd, { recursive: true, force: true })
 }

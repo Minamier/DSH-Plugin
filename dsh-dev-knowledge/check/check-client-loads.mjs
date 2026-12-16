@@ -185,14 +185,25 @@ if (logic && typeof logic.pickMainSession === 'function') {
   if (pick({ ids: ['sub'], byId: { sub: { id: 'sub', retainedBy: { mainView: 0 } } } }) !== null) {
     problems.push('pickMainSession must not select a non-mainView Session')
   }
-  // The empty state is what MainPanel renders without a Session; it must not be an empty tree,
-  // and with a main Session it must render the panel rather than the empty state.
+  // The knowledge base is global plugin data: the main panel must render without any Session and point
+  // the iframe at the global /panel route, never falling back to an empty state or another workspace.
   if (typeof logic.MainPanel === 'function') {
+    const iframeOf = (node) => node && (node.type === 'iframe' ? node
+      : (node.children || []).find((child) => child && child.type === 'iframe')
+        || (Array.isArray(node.props && node.props.children) ? node.props.children.find((child) => child && child.type === 'iframe') : null));
     const empty = logic.MainPanel({ useSessions: (selector) => selector({ ids: [], byId: {} }) })
     if (!empty) {
       problems.push('MainPanel rendered nothing with no Session')
-    } else if (logic.NoSession && empty.type !== logic.NoSession) {
-      problems.push('MainPanel without a Session must render the NoSession empty state')
+    } else if (logic.NoSession && empty.type === logic.NoSession) {
+      problems.push('MainPanel without a Session must render the global panel iframe, not the NoSession empty state')
+    } else {
+      const frame = iframeOf(empty)
+      if (!frame || frame.type !== 'iframe') problems.push('MainPanel without a Session must still render the panel iframe')
+      else if (!/\/dsh-dev-knowledge\/panel(\?|$)/.test(String((frame.props && frame.props.src) || ''))) {
+        problems.push('MainPanel without a Session iframe must point at /dsh-dev-knowledge/panel')
+      } else if (/[?&]session=/.test(String((frame.props && frame.props.src) || ''))) {
+        problems.push('MainPanel without a Session must not invent a session parameter')
+      }
     }
     const live = logic.MainPanel({
       useSessions: (selector) => selector({ ids: ['main'], byId: { main: { id: 'main', retainedBy: { mainView: 1 } } } }),
@@ -201,9 +212,7 @@ if (logic && typeof logic.pickMainSession === 'function') {
     else if (logic.NoSession && live.type === logic.NoSession) {
       problems.push('MainPanel with a main Session still rendered the empty state')
     } else {
-      const frame = live.type === 'iframe' ? live
-        : (live.children || []).find((child) => child && child.type === 'iframe')
-          || (Array.isArray(live.props && live.props.children) ? live.props.children.find((child) => child && child.type === 'iframe') : null)
+      const frame = iframeOf(live)
       if (!frame || frame.type !== 'iframe') problems.push('MainPanel with a main Session must render the demo iframe')
       else if (!/\/dsh-dev-knowledge\/panel\?session=main/.test(String((frame.props && frame.props.src) || ''))) {
         problems.push('MainPanel iframe must point at /dsh-dev-knowledge/panel?session=main')

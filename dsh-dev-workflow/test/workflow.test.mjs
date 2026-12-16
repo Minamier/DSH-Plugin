@@ -362,7 +362,7 @@ test('createPlan uses evaluation packages for flow items, team tasks, todo and s
   assert.match(result, /合并：原模块 small1 \+ small2 合并为工作包 util/)
   assert.match(result, /动作=拆分/)
   assert.match(result, /动作=合并/)
-  assert.match(result, /预估空转比例：/)
+  assert.match(result, /预估任务合理率 58\.2%（空转比例 41\.8%）/)
   const flow = manager.store.load('root1').flow
   assert.deepEqual(flow.items.map((item) => item.id), ['big-a', 'big-b', 'util'])
   const util = flow.items.find((item) => item.id === 'util')
@@ -380,6 +380,9 @@ test('createPlan uses evaluation packages for flow items, team tasks, todo and s
   assert.equal(flow.evaluation.modules.length, 3)
   assert.equal(flow.evaluation.thresholdReason, '测试阈值：大模块按范围拆分，无冲突小模块合并')
   assert.ok(flow.metrics.predicted)
+  // makespan=67，n=3，busy=117，total=201 → idle=84/201，合理率=117/201
+  assert.ok(Math.abs(flow.metrics.predicted.idleRatio - 84 / 201) < 1e-12)
+  assert.ok(Math.abs(flow.metrics.predicted.reasonableRatio - 117 / 201) < 1e-12)
   assert.equal(flow.metrics.actual, null)
   assert.equal(flow.metrics.actualFrozen, false)
   assert.deepEqual(flow.subagentRuns, [])
@@ -416,8 +419,10 @@ test('dev_status shows evaluation summary and predicted/actual idle metric state
   assert.match(status, /合并：原模块 small1 \+ small2 合并为工作包 util/)
   assert.match(status, /big-a：预计 50 分钟，复杂度 2\/5，动作=拆分，originalIds=big；理由：.*；依赖=无/)
   assert.match(status, /util：预计 17 分钟，复杂度 2\/5，动作=合并，originalIds=small1, small2/)
-  assert.match(status, /预估空转比例：/)
+  assert.match(status, /任务合理率与空转比例：/)
+  assert.match(status, /预估任务合理率 58\.2%（空转比例 41\.8%）/)
   assert.match(status, /实测空转：待全部模块完成后计算/)
+  assert.match(status, /实测任务合理率：待全部模块完成后计算（空转比例：待全部模块完成后计算）/)
   const flow = manager.store.load('root1').flow
   for (const item of flow.items) world.team.completeBy(item.teamTaskId)
   await manager.updatePlan(world.root, {
@@ -547,6 +552,7 @@ test('subagent runs are attributed through parent chains and freeze actual metri
   assert.equal(flow.metrics.actual.busyMs, 900)
   assert.equal(flow.metrics.actual.totalWindowMs, 1200)
   assert.equal(flow.metrics.actual.idleRatio, 0.25)
+  assert.equal(flow.metrics.actual.reasonableRatio, 0.75)
   const frozen = structuredClone(flow.metrics.actual)
 
   // 冻结后启动的审核子agent（以及其嵌套子agent）不改变实测指标与 runs
@@ -566,7 +572,7 @@ test('subagent runs are attributed through parent chains and freeze actual metri
   assert.equal(afterReview.status, 'passed')
   assert.deepEqual(afterReview.metrics.actual, frozen)
   const status = await manager.status(world.root)
-  assert.match(status, /实测空转比例：25\.0%/)
+  assert.match(status, /实测任务合理率 75\.0%（空转比例 25\.0%）/)
   assert.match(status, /实测空转 25\.0%/)
 })
 
@@ -589,11 +595,14 @@ test('missing subagent end or no observed runs never fabricates an actual idle r
     assert.equal(flow.metrics.actualFrozen, true)
     assert.equal(flow.metrics.actual.complete, false)
     assert.equal(flow.metrics.actual.idleRatio, null)
+    assert.equal(flow.metrics.actual.reasonableRatio, null)
     assert.equal(flow.metrics.actual.missingCount, 1)
     const status = await manager.status(world.root)
     assert.match(status, /实测空转不可用/)
+    assert.match(status, /实测任务合理率 —（空转比例 —）/)
     assert.match(status, /缺失 1 条/)
     assert.doesNotMatch(status, /实测空转比例：0\.0%/)
+    assert.doesNotMatch(status, /实测任务合理率 100\.0%/)
   }
   {
     const world = makeWorld(t)
@@ -659,6 +668,8 @@ test('old flow without evaluation/metrics still updates and reports status', asy
   assert.match(status, /任务评估：\n- 暂无评估数据（旧流程）/)
   assert.match(status, /暂无空转指标（旧流程）/)
   assert.match(status, /实测空转：暂无空转指标（旧流程）/)
+  assert.match(status, /预估任务合理率：不可用（空转比例：不可用）；暂无空转指标（旧流程）/)
+  assert.match(status, /实测任务合理率：不可用（空转比例：不可用）；实测空转：暂无空转指标（旧流程）/)
 
   const updated = await manager.updatePlan(world.root, {
     newItems: [{ id: 'extra', title: '增项', writeScopes: ['src/extra.js'] }],
@@ -682,6 +693,8 @@ test('old flow without evaluation/metrics still updates and reports status', asy
   assert.match(status, /暂无评估数据（旧流程）/)
   assert.match(status, /预估空转：暂无可用数据（缺少合法 estimatedMinutes 或依赖）/)
   assert.match(status, /实测空转：暂无可用数据（未观察到执行子agent）/)
+  assert.match(status, /预估任务合理率：不可用（空转比例：不可用）；预估空转：暂无可用数据（缺少合法 estimatedMinutes 或依赖）/)
+  assert.match(status, /实测任务合理率：不可用（空转比例：不可用）；实测空转：暂无可用数据（未观察到执行子agent）/)
 })
 
 test('updatePlan recomputes predicted metrics only when every item has valid estimatedMinutes', async (t) => {
@@ -709,4 +722,131 @@ test('updatePlan recomputes predicted metrics only when every item has valid est
   })
   flow = manager.store.load('root1').flow
   assert.deepEqual(flow.metrics.predicted, afterValid)
+})
+
+test('dev_update freeze text and dev_status show reasonable ratio 87.7% (idle 12.3%)', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  let now = 1000000
+  const originalNow = Date.now
+  Date.now = () => now
+  t.after(() => {
+    Date.now = originalNow
+  })
+  const planText = await manager.createPlan(world.root, {
+    goal: 'g',
+    items: [
+      { id: 'a', title: 'A', writeScopes: ['src/a.js'] },
+      { id: 'b', title: 'B', writeScopes: ['src/b.js'] },
+    ],
+  })
+  assert.match(planText, /预估任务合理率 100\.0%（空转比例 0\.0%）/)
+
+  manager.onSubagentStart({ runId: 'run-a', provider: 'spawn', parentSessionId: 'root1', id: 'sub-a', local: true })
+  now += 100
+  manager.onSubagentStart({ runId: 'run-b', provider: 'spawn', parentSessionId: 'root1', id: 'sub-b', local: true })
+  now += 753.2
+  manager.onSubagentEnd({ runId: 'run-b', provider: 'spawn', parentSessionId: 'root1', id: 'sub-b', local: true, stopReason: 'completed' })
+  now += 146.8
+  manager.onSubagentEnd({ runId: 'run-a', provider: 'spawn', parentSessionId: 'root1', id: 'sub-a', local: true, stopReason: 'completed' })
+
+  let flow = manager.store.load('root1').flow
+  for (const item of flow.items) world.team.completeBy(item.teamTaskId)
+  const updateText = await manager.updatePlan(world.root, {
+    items: flow.items.map((item) => ({ id: item.id, status: 'completed', tests: [{ command: 'node test', result: 'pass' }] })),
+  })
+  // 实测：makespan 1000，a busy 1000，b busy 753.2，totalWindow 2000 → idle 0.1234，合理率 0.8766
+  assert.match(updateText, /空转指标已冻结：预估任务合理率 100\.0%（空转比例 0\.0%）/)
+  assert.match(updateText, /实测任务合理率 87\.7%（空转比例 12\.3%）/)
+  flow = manager.store.load('root1').flow
+  assert.ok(Math.abs(flow.metrics.actual.idleRatio - 0.1234) < 1e-9)
+  assert.ok(Math.abs(flow.metrics.actual.reasonableRatio - 0.8766) < 1e-9)
+  const status = await manager.status(world.root)
+  assert.match(status, /实测任务合理率 87\.7%（空转比例 12\.3%）/)
+  assert.match(status, /实测空转 12\.3%/)
+})
+
+test('legacy persisted metrics without reasonableRatio derive from idleRatio in dev_status and dev_update', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world, { team: false })
+  const now = new Date().toISOString()
+  // 升级前持久化的指标对象：只有 idleRatio，没有 reasonableRatio。
+  const legacyPredicted = {
+    kind: 'predicted',
+    idleRatio: 0.1234,
+    agentCount: 2,
+    packageCount: 2,
+    makespanMinutes: 5000,
+    busyMinutes: 8766,
+    totalWindowMinutes: 10000,
+    complete: true,
+  }
+  const legacyActual = {
+    kind: 'actual',
+    idleRatio: 0.1234,
+    agentCount: 2,
+    runCount: 2,
+    makespanMs: 1000,
+    busyMs: 1753.2,
+    totalWindowMs: 2000,
+    complete: true,
+    missingCount: 0,
+    invalidCount: 0,
+  }
+  assert.equal('reasonableRatio' in legacyPredicted, false)
+  assert.equal('reasonableRatio' in legacyActual, false)
+  const oldState = {
+    version: 1,
+    rootId: 'root1',
+    flow: {
+      goal: '升级前旧流程',
+      description: '',
+      ui: false,
+      requiresScreenshots: false,
+      items: [
+        {
+          id: 'a', title: '旧模块A', module: null, description: '',
+          writeScopes: ['src/a.js'], dependsOn: [], status: 'in_progress',
+          tests: [], notes: '', teamTaskId: null, estimatedMinutes: 5000,
+        },
+        {
+          id: 'b', title: '旧模块B', module: null, description: '',
+          writeScopes: ['src/b.js'], dependsOn: [], status: 'in_progress',
+          tests: [], notes: '', teamTaskId: null, estimatedMinutes: 3766,
+        },
+      ],
+      screenshots: [],
+      summary: '',
+      status: 'active',
+      revision: 3,
+      round: 0,
+      review: null,
+      reviewForRevision: null,
+      nudgedRevision: null,
+      evidenceNudged: false,
+      metrics: { predicted: legacyPredicted, actual: legacyActual, actualFrozen: true, updatedAt: now },
+      subagentRuns: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+  }
+  fs.mkdirSync(world.stateDir, { recursive: true })
+  const stateFile = path.join(world.stateDir, `${Buffer.from('root1', 'utf8').toString('base64url')}.json`)
+  fs.writeFileSync(stateFile, JSON.stringify(oldState), 'utf8')
+
+  const status = await manager.status(world.root)
+  assert.match(status, /预估任务合理率 87\.7%（空转比例 12\.3%）/)
+  assert.match(status, /实测任务合理率 87\.7%（空转比例 12\.3%）/)
+  assert.doesNotMatch(status, /预估任务合理率 —/)
+  assert.doesNotMatch(status, /实测任务合理率 —/)
+
+  // dev_update 未新增模块，不重算 predicted；直接格式化旧对象验证推导。
+  const updated = await manager.updatePlan(world.root, {
+    items: [{ id: 'a', notes: '旧流程备注' }],
+  })
+  assert.match(updated, /空转指标已冻结：预估任务合理率 87\.7%（空转比例 12\.3%）；预估空转 12\.3%/)
+  assert.match(updated, /实测任务合理率 87\.7%（空转比例 12\.3%）；实测空转 12\.3%/)
+  const flow = manager.store.load('root1').flow
+  assert.equal('reasonableRatio' in flow.metrics.predicted, false)
+  assert.equal('reasonableRatio' in flow.metrics.actual, false)
 })

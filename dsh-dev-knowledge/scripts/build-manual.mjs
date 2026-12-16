@@ -66,6 +66,20 @@ for (const { node, depth } of ordered) {
   lines.push('')
 }
 
+// 0.3 适配与验证附录不来自种子（它是给开发者/维护者的，不注入模型上下文），单独放在 scripts/manual-compat.md，
+// 由这里拼到手册末尾；重新生成手册时不会丢。
+const compatPath = join(here, 'scripts', 'manual-compat.md')
+try {
+  const compat = (await readFile(compatPath, 'utf-8')).trim()
+  if (compat) {
+    lines.push('')
+    lines.push(compat)
+    lines.push('')
+  }
+} catch {
+  // 附录可选；缺失时仍生成种子部分的手册。
+}
+
 await writeFile(manualPath, lines.join('\n'), 'utf-8')
 console.log('  MANUAL.md: ' + ordered.length + ' 节, ' + Buffer.byteLength(lines.join('\n'), 'utf8') + ' 字节')
 console.log('  节点 id: ' + SEED_NODE_IDS.length + ' 个')

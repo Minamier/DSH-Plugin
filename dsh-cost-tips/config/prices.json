@@ -33,6 +33,14 @@
       "source": "【需用户按实际账单核实】codebuddy-native 渠道其他模型的占位价：按 DeepSeek flash 高峰时段价估算；provider/* 通配键，按你的 CodeBuddy 账单修改。",
       "placeholder": true
     },
+    "baidu/deepseek-v4.1-flash-1214": {
+      "input": 2.0,
+      "cacheRead": 0.04,
+      "cacheWrite": 2.0,
+      "output": 8.0,
+      "source": "【需用户按实际账单核实】baidu 渠道无公开单价；这里按 DeepSeek 官方 deepseek-flash（V4.1-Flash-1214）高峰时段价占位，不代表 baidu 实际计费。请按你的 baidu 实际账单核实/修改。",
+      "placeholder": true
+    },
     "default": {
       "input": 2.0,
       "cacheRead": 0.04,

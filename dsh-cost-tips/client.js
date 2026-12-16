@@ -43,10 +43,13 @@
  *         1) 官方胶囊弹层里已有的 dl（DOM 解析，首选）；
  *         2) ctx.sessions（session-controller 的 ISessions）：当官方 UsagePill 因
  *            usage===undefined 或 billedInputTokens+outputTokens===0 而不渲染时，从
- *            sessions.list 的主会话（retainedBy.mainView>0）projectionValues.tokenUsage
- *            直接读取；拿不到再用 projectionsBySession / binding().session.projections
- *            .faceOf('tokenUsage') / 节流 refreshProjections(id) 补；子会话（subagentCatalog
- *            中 mode!=='external'，按 id 去重递归）单独汇总成「子 agent 用量」行。
+ *            sessions.list.getSnapshot() 的主会话（retainedBy.mainView>0）读投影：
+ *            0.3.0-rc.2 为快照 state.projectionsBySession[id].values.tokenUsage
+ *            （完整投影集）或 state.byId[id].projectionValues.tokenUsage（摘要投影集），
+ *            旧环境为 sessions.projectionsBySession[id].values.tokenUsage；
+ *            拿不到再用 binding().session.projections.faceOf('tokenUsage') /
+ *            节流 refreshProjections(id) 补；子会话（subagentCatalog 中 mode!=='external'，
+ *            按 id 去重递归）单独汇总成「子 agent 用量」行。
  *            两者都拿不到时才显示「暂无用量」与「花费 未知」，不强造数字。
  *     - 已出现（或我们自己插入的胶囊自带弹层 dl）→ 移除我们的兜底胶囊与弹层（幂等）。
  */
@@ -487,26 +490,75 @@ window.__ModuleLoader__.load({
     let sessionUsageCache = null;
 
     /**
-     * 读投影里的 tokenUsage：
-     *   1) list 快照的 byId[id].projectionValues.tokenUsage
-     *   2) projectionsBySession[id].values.tokenUsage（ISessions 上的旁路投影表）
+     * 从会话列表快照里读一个投影值（DSH 0.3.0-rc.2 契约）：
+     *   1) 0.3 list 快照的 projectionsBySession[id].values[key]（完整投影集）
+     *   2) 0.3 list 行的 byId[id].projectionValues[key]（摘要投影集）
+     *   3) 旧环境 ISessions 上的旁路投影表 sessions.projectionsBySession[id].values[key]
+     * 每一层都判 undefined/null；任何一层抛错都继续尝试下一层，全无则返回 undefined。
      * @param {object} sessions
-     * @param {object} [state] list.getSnapshot() 结果（可缺省，缺省时内部再取）
+     * @param {object|null} state list.getSnapshot() 结果
      * @param {string} id
+     * @param {string} key 投影 key（如 tokenUsage / subagentCatalog）
+     */
+    function projectionValue(sessions, state, id, key) {
+      if (!id || !key) return undefined;
+      const fromValues = (values) => {
+        if (!values || !isObject(values)) return undefined;
+        const value = values[key];
+        return value === undefined ? undefined : value;
+      };
+      const attempts = [
+        () => fromValues(state && state.projectionsBySession && state.projectionsBySession[id] && state.projectionsBySession[id].values),
+        () => fromValues(state && state.byId && state.byId[id] && state.byId[id].projectionValues),
+        () => fromValues(sessions && sessions.projectionsBySession && sessions.projectionsBySession[id] && sessions.projectionsBySession[id].values),
+      ];
+      for (const attempt of attempts) {
+        try {
+          const found = attempt();
+          if (found !== undefined && found !== null) return found;
+        } catch { /* 尝试下一层 */ }
+      }
+      return undefined;
+    }
+
+    /**
+     * 读投影里的 tokenUsage：
+     *   1) 0.3 快照的 projectionsBySession[id].values.tokenUsage
+     *   2) 0.3 快照的 byId[id].projectionValues.tokenUsage
+     *   3) 旧环境 sessions.projectionsBySession[id].values.tokenUsage
+     * @param {object} sessions
+     * @param {string} id
+     * @param {object} [state] list.getSnapshot() 结果（可缺省，缺省时内部再取）
      */
     function usageFromProjection(sessions, id, state) {
-      if (!sessions || !id) return { usage: null, model: '' };
+      if (!sessions || !id) return { usage: null, model: '', provider: '' };
       try {
         const snap = state || (sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot() : null);
         const byId = (snap && snap.byId) || {};
         const entry = byId[id];
-        const pv = (entry && entry.projectionValues && entry.projectionValues.tokenUsage)
-          || (sessions.projectionsBySession && sessions.projectionsBySession[id]
-            && sessions.projectionsBySession[id].values
-            && sessions.projectionsBySession[id].values.tokenUsage);
-        return { usage: pv || null, model: (entry && entry.model) || '' };
+        const pv = projectionValue(sessions, snap, id, 'tokenUsage');
+        let model = (entry && entry.model) || '';
+        let provider = (entry && entry.provider) || '';
+        if (!model) {
+          // SessionSummary（byId）不含 model/provider；DSH 把最近一次/下一次模型选择放在
+          // modelSelection 投影里：{ lastUsed: { provider, model, ... } | null, next: ... | null }。
+          // 成对读取同一项：lastUsed 有 model 就用它，否则用 next；只有 provider 没有 model 视为不可用。
+          const selection = projectionValue(sessions, snap, id, 'modelSelection');
+          const candidates = [selection && selection.lastUsed, selection && selection.next];
+          for (const candidate of candidates) {
+            if (!candidate || typeof candidate.model !== 'string' || !candidate.model.trim()) continue;
+            model = candidate.model.trim();
+            provider = typeof candidate.provider === 'string' ? candidate.provider.trim() : '';
+            break;
+          }
+        }
+        return {
+          usage: pv || null,
+          model,
+          provider,
+        };
       } catch {
-        return { usage: null, model: '' };
+        return { usage: null, model: '', provider: '' };
       }
     }
 
@@ -536,7 +588,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 取主会话（retainedBy.mainView > 0）的 projectionValues.subagentCatalog，没有则退回 byId 中带 parentId === mainId 的项。 */
+    /** 取主会话（retainedBy.mainView > 0）的 subagentCatalog 投影（0.3 快照 projectionsBySession/byId 均可），没有则退回 byId 中带 parentId === mainId 的项。 */
     function subagentIdsFrom(sessions, mainId) {
       if (!sessions || !mainId) return [];
       try {
@@ -550,7 +602,7 @@ window.__ModuleLoader__.load({
           seen.add(child.id);
           ids.push(child.id);
         };
-        const catalog = mainEntry && mainEntry.projectionValues && mainEntry.projectionValues.subagentCatalog;
+        const catalog = projectionValue(sessions, state, mainId, 'subagentCatalog');
         if (Array.isArray(catalog)) {
           for (const child of catalog) push(child);
         } else {
@@ -607,8 +659,9 @@ window.__ModuleLoader__.load({
         }
         if (!entry) return null;
         const mainId = entry.id || ids[0];
-        let main = usageFromProjection(sessions, mainId, state).usage;
-        let mainModel = (entry && entry.model) || '';
+        const mainFound = usageFromProjection(sessions, mainId, state);
+        let main = mainFound.usage;
+        const mainModel = mainFound.model || '';
         if (!main) {
           const fromBinding = usageFromBinding(sessions, mainId);
           if (fromBinding) main = fromBinding;
@@ -632,11 +685,15 @@ window.__ModuleLoader__.load({
           }
           if (!found.usage) refreshProjectionsThrottled(sessions, childId);
           if (found.usage) {
-            subagents.push({ id: childId, usage: found.usage, model: found.model || '' });
+            subagents.push({
+              id: childId,
+              usage: found.usage,
+              model: found.model || '',
+              provider: found.provider || '',
+            });
           }
           // 递归：child 自身也可能带 subagentCatalog
-          const childEntry = byId[childId];
-          const childCatalog = childEntry && childEntry.projectionValues && childEntry.projectionValues.subagentCatalog;
+          const childCatalog = projectionValue(sessions, state, childId, 'subagentCatalog');
           if (Array.isArray(childCatalog)) {
             for (const grand of childCatalog) {
               if (grand && grand.id && grand.mode !== 'external' && !visited.has(grand.id)) {
@@ -685,6 +742,362 @@ window.__ModuleLoader__.load({
         text: formatCompactTokens(total),
       };
     }
+
+    const SUBAGENT_TOTAL_MARK = 'data-cost-tips-subagent-total';
+    const SUBAGENT_TOTAL_CLASS = 'dsh-cost-tips-subagent-total';
+    const SUBAGENT_TOTAL_STYLE_ID = 'dsh-cost-tips-subagent-total-style';
+    const SUBAGENT_TOTAL_ACTIVITIES_SELECTOR = '[data-session-panel-activities="subagents"]';
+    const SUBAGENT_TOTAL_CSS = `
+.${SUBAGENT_TOTAL_CLASS} { display:flex; align-items:center; justify-content:space-between; gap:12px; box-sizing:border-box; padding:6px 8px 2px; color:var(--dsw-alias-label-tertiary, inherit); font-size:12px; line-height:18px; font-variant-numeric:tabular-nums; }
+.${SUBAGENT_TOTAL_CLASS}-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.${SUBAGENT_TOTAL_CLASS}-value { flex:none; color:var(--dsw-alias-label-secondary, inherit); text-align:right; }
+`.trim();
+
+    /** 把模型引用拆成 provider/model（会话条目的 model 可能是 "provider/model"，也可能是裸 model id）。 */
+    function splitModelRef(modelText) {
+      const raw = String(modelText === null || modelText === undefined ? '' : modelText).trim();
+      if (!raw) return { provider: '', model: '' };
+      const slash = raw.indexOf('/');
+      if (slash > 0 && slash < raw.length - 1) {
+        return { provider: raw.slice(0, slash).trim(), model: raw.slice(slash + 1).trim() };
+      }
+      return { provider: '', model: raw };
+    }
+
+    /**
+     * 按子会话自己的 model 解析单价（provider/model、通配、default、占位价回退都由 resolvePrice 处理）。
+     * provider 未知时（裸 model id 或空模型）交给 resolvePrice 走 default 回退。
+     */
+    function resolveSubagentPrice(prices, item) {
+      if (!prices) return null;
+      const rawModel = String((item && item.model) || '').trim();
+      const rawProvider = String((item && item.provider) || '').trim();
+      const ref = splitModelRef(rawModel);
+      if (rawProvider) {
+        const model = ref.provider && ref.provider === rawProvider ? ref.model : rawModel;
+        return resolvePrice(prices, rawProvider, model);
+      }
+      if (ref.provider && ref.model) return resolvePrice(prices, ref.provider, ref.model);
+      if (ref.model) return resolvePrice(prices, '', ref.model);
+      return resolvePrice(prices, '', '');
+    }
+
+    /**
+     * 子 agent 用量汇总（官方 dl 弹层、兜底弹层、会话面板合计行共用）：
+     * 每个子会话按自己的 model/price 计费，并收集估算口径说明（default/通配/占位价/未知模型/缺少单价）。
+     * @returns {{count:number, tokenTotal:number, amount:number|null, partialAmount:number, unknownCount:number, hasUnknown:boolean, notes:string[], priced:boolean}}
+     */
+    function summarizeSubagentUsage(snapshot, prices, lang) {
+      const en = String(lang || '').toLowerCase().startsWith('en');
+      const subagents = snapshot && Array.isArray(snapshot.subagents) ? snapshot.subagents : [];
+      const count = subagents.length;
+      const tokenTotal = subagents.reduce((acc, item) => acc + bucketTotal(item && item.usage), 0);
+      if (count === 0) {
+        return {
+          count: 0, tokenTotal: 0, amount: null, partialAmount: 0,
+          unknownCount: 0, hasUnknown: false, notes: [], priced: Boolean(prices),
+        };
+      }
+      let amount = 0;
+      let unknownCount = 0;
+      const notes = [];
+      const seenNotes = new Set();
+      const addNote = (text) => {
+        if (text && !seenNotes.has(text)) {
+          seenNotes.add(text);
+          notes.push(text);
+        }
+      };
+      for (const item of subagents) {
+        const id = item && item.id ? String(item.id) : '?';
+        const rawModel = item && item.model ? String(item.model).trim() : '';
+        const modelLabel = rawModel || (en ? 'unknown model' : '未知模型');
+        if (!prices) {
+          unknownCount += 1;
+          continue;
+        }
+        const price = resolveSubagentPrice(prices, item);
+        const cost = computeCost(item && item.usage, price);
+        if (!price || cost === null) {
+          unknownCount += 1;
+          addNote(en
+            ? 'Sub-session ' + id + ' (model ' + modelLabel + ') has no available price; cost unknown'
+            : '子会话 ' + id + '（模型 ' + modelLabel + '）缺少可用单价，费用未知');
+          continue;
+        }
+        amount += cost;
+        if (!rawModel) {
+          if (price.matchedKey === 'default') {
+            addNote(en
+              ? 'Sub-session model unknown (' + id + '), estimated with default fallback price'
+              : '子会话模型未知（' + id + '），按 default 回退价估算');
+          } else {
+            addNote(en
+              ? 'Sub-session model unknown (' + id + '), cost estimated with ' + price.matchedKey
+              : '子会话模型未知（' + id + '），费用按 ' + price.matchedKey + ' 估算');
+          }
+        } else if (price.matchedKey === 'default') {
+          addNote(en
+            ? 'Sub-session model ' + rawModel + ' has no dedicated price; estimated with default fallback price'
+            : '子会话模型 ' + rawModel + ' 未单独配置单价，按 default 回退价估算');
+        } else if (price.matchedKey && price.matchedKey.indexOf('*') >= 0) {
+          addNote(en
+            ? 'Sub-session model ' + rawModel + ' estimated with wildcard price ' + price.matchedKey
+            : '子会话模型 ' + rawModel + ' 按通配价 ' + price.matchedKey + ' 估算');
+        }
+        if (price.placeholder === true) {
+          addNote(en
+            ? 'Price table uses placeholder prices; verify against your actual bill'
+            : '价格表为占位价，请按实际账单核对');
+        }
+      }
+      const priced = Boolean(prices);
+      return {
+        count,
+        tokenTotal,
+        amount: priced && unknownCount === 0 ? amount : null,
+        partialAmount: amount,
+        unknownCount,
+        hasUnknown: !priced || unknownCount > 0,
+        notes,
+        priced,
+      };
+    }
+
+    /**
+     * 合并主会话报价与子 agent 汇总，生成「花费」行文本与 title。
+     * 无子会话时完全沿用主会话报价；有子会话时显示「总费用（含子 agent ¥x）」，title 拆分主/子费用与估算口径。
+     */
+    function composeCostQuote(quoted, summary, prices, strings) {
+      const en = Boolean(strings && strings.lang && String(strings.lang).toLowerCase().startsWith('en'));
+      const mainText = quoted && quoted.text !== null && quoted.text !== undefined ? quoted.text : null;
+      const mainTitle = (quoted && quoted.title) || '';
+      if (!summary || summary.count <= 0) {
+        return {
+          text: mainText !== null ? mainText : (prices ? strings.unknown : (pricesState.status === 'loading' ? strings.loading : strings.unknown)),
+          title: mainText !== null ? mainTitle : '',
+        };
+      }
+      const status = prices ? 'ready' : (pricesState.status === 'loading' ? 'loading' : 'unknown');
+      if (status === 'loading') return { text: strings.loading, title: '' };
+      if (status !== 'ready') {
+        let title = mainTitle;
+        title = (title ? title + (en ? '; ' : '；') : '') + (en
+          ? 'Subagent total: ' + summary.count + ' sub-session' + (summary.count === 1 ? '' : 's')
+            + ', ' + summary.tokenTotal.toLocaleString('en-US') + ' tok; cost unknown'
+          : '子 agent 合计：' + summary.count + ' 个子会话，'
+            + summary.tokenTotal.toLocaleString('en-US') + ' tok；费用未知');
+        return { text: strings.unknown, title };
+      }
+      const mainKnown = mainText !== null && quoted && typeof quoted.amount === 'number' && Number.isFinite(quoted.amount);
+      const subKnown = !summary.hasUnknown && summary.amount !== null && typeof summary.amount === 'number' && Number.isFinite(summary.amount);
+      let text = strings.unknown;
+      if (mainKnown && subKnown) {
+        text = formatCny(quoted.amount + summary.amount) + (en
+          ? ' (incl. subagents ' + formatCny(summary.amount) + ')'
+          : '（含子 agent ' + formatCny(summary.amount) + '）');
+      } else if (mainKnown) {
+        text = mainText + (en
+          ? ' (incl. subagents ' + strings.unknown + ')'
+          : '（含子 agent ' + strings.unknown + '）');
+      }
+      const parts = [];
+      if (mainTitle) parts.push(mainTitle);
+      const mainPart = mainKnown ? mainText : strings.unknown;
+      const subPart = subKnown ? formatCny(summary.amount) : strings.unknown;
+      parts.push(en
+        ? 'Main ' + mainPart + '; subagent total ' + subPart
+          + ' (' + summary.count + ' sub-session' + (summary.count === 1 ? '' : 's')
+          + ', ' + summary.tokenTotal.toLocaleString('en-US') + ' tok)'
+        : '主会话 ' + mainPart + '；子 agent 合计 ' + subPart
+          + '（' + summary.count + ' 个子会话，' + summary.tokenTotal.toLocaleString('en-US') + ' tok）');
+      if (summary.unknownCount > 0) {
+        parts.push(en
+          ? summary.unknownCount + ' sub-session' + (summary.unknownCount === 1 ? '' : 's')
+            + ' have no available price; subagent total cost unknown'
+          : '有 ' + summary.unknownCount + ' 个子会话缺少可用单价，子 agent 合计费用未知');
+      }
+      for (const note of summary.notes) parts.push(note);
+      return { text, title: parts.join('；') };
+    }
+
+    /** 会话面板 subagents 分栏底部合计行的文案与 title（无子会话时返回 null）。 */
+    function subagentTotalContent(summary, prices, lang) {
+      if (!summary || summary.count <= 0) return null;
+      const en = String(lang || '').toLowerCase().startsWith('en');
+      const sessionsText = en
+        ? summary.count + ' sub-session' + (summary.count === 1 ? '' : 's')
+        : summary.count + ' 个子会话';
+      const tokensText = summary.tokenTotal.toLocaleString('en-US') + ' tok';
+      let value;
+      let title;
+      if (!prices) {
+        value = pricesState.status === 'loading' ? (en ? 'Calculating…' : '计算中…') : (en ? 'Unknown' : '未知');
+        title = en
+          ? 'Subagent total: ' + sessionsText + ', ' + tokensText + '; cost ' + value
+          : '子 agent 合计：' + sessionsText + '，共 ' + tokensText + '；费用' + value;
+      } else if (summary.hasUnknown) {
+        value = en ? 'Unknown' : '未知';
+        title = en
+          ? 'Subagent total: ' + sessionsText + ', ' + tokensText + '; cost unknown ('
+            + summary.unknownCount + ' sub-session' + (summary.unknownCount === 1 ? '' : 's')
+            + ' missing a price)'
+          : '子 agent 合计：' + sessionsText + '，共 ' + tokensText + '；费用未知（'
+            + summary.unknownCount + ' 个子会话缺少可用单价）';
+      } else {
+        value = formatCny(summary.amount);
+        title = en
+          ? 'Subagent total: ' + sessionsText + ', ' + tokensText + '; cost ' + value
+          : '子 agent 合计：' + sessionsText + '，共 ' + tokensText + '；费用 ' + value;
+      }
+      if (summary.notes.length > 0) title += (en ? '; ' : '；') + summary.notes.join(en ? '; ' : '；');
+      return { label: en ? 'Subagent total' : '子 agent 合计', value, title };
+    }
+
+    function listChildrenOf(node) {
+      const out = [];
+      if (!node || !node.children) return out;
+      for (let i = 0; i < node.children.length; i += 1) out.push(node.children[i]);
+      return out;
+    }
+
+    /** 确保会话面板合计行的独立样式已挂到文档（卸载时移除）。 */
+    function ensureSubagentTotalStyles(doc) {
+      if (!doc || typeof doc.createElement !== 'function') return;
+      if (typeof doc.getElementById === 'function') {
+        try {
+          if (doc.getElementById(SUBAGENT_TOTAL_STYLE_ID)) return;
+        } catch { /* ignore */ }
+      }
+      const host = doc.head || doc.body;
+      if (!host || typeof host.appendChild !== 'function') return;
+      const style = doc.createElement('style');
+      style.id = SUBAGENT_TOTAL_STYLE_ID;
+      style.textContent = SUBAGENT_TOTAL_CSS;
+      host.appendChild(style);
+    }
+
+    /**
+     * 在会话面板 subagents 分栏的活动列表之后补一行「子 agent 合计」。
+     * 行与活动列表同父（同一面板 body 内），随分栏折叠一起隐藏；无子会话时移除；重复扫描幂等。
+     */
+    function applySubagentTotal(rootDocument) {
+      if (!rootDocument || typeof rootDocument.querySelectorAll !== 'function') return;
+      let snapshot = null;
+      try {
+        snapshot = readSessionUsage(sessionsRef);
+      } catch {
+        snapshot = null;
+      }
+      const prices = pricesState.status === 'ready' ? pricesState.prices : null;
+      const lang = currentLang();
+      const summary = summarizeSubagentUsage(snapshot, prices, lang);
+      const content = subagentTotalContent(summary, prices, lang);
+      const keptRows = new Set();
+      let activitiesList = [];
+      try {
+        activitiesList = rootDocument.querySelectorAll(SUBAGENT_TOTAL_ACTIVITIES_SELECTOR);
+      } catch {
+        activitiesList = [];
+      }
+      for (let i = 0; activitiesList && i < activitiesList.length; i += 1) {
+        const activities = activitiesList[i];
+        if (!activities || !activities.parentNode) continue;
+        // 只处理 subagents 分栏；若祖先带 data-session-panel-section，必须是 subagents。
+        let section = activities.parentNode;
+        let allowed = true;
+        while (section) {
+          if (section.getAttribute && typeof section.getAttribute === 'function'
+            && section.hasAttribute && section.hasAttribute('data-session-panel-section')) {
+            if (section.getAttribute('data-session-panel-section') !== 'subagents') allowed = false;
+            break;
+          }
+          section = section.parentNode || null;
+        }
+        if (!allowed) continue;
+        const parent = activities.parentNode;
+        const kids = listChildrenOf(parent);
+        let row = null;
+        for (const child of kids) {
+          if (!child || typeof child.getAttribute !== 'function') continue;
+          if (child.getAttribute(SUBAGENT_TOTAL_MARK) !== '1') continue;
+          if (!row) row = child;
+          else if (typeof parent.removeChild === 'function') parent.removeChild(child);
+        }
+        if (!content) {
+          if (row && typeof parent.removeChild === 'function') parent.removeChild(row);
+          continue;
+        }
+        const doc = activities.ownerDocument || rootDocument;
+        if (!doc || typeof doc.createElement !== 'function') continue;
+        if (!row) {
+          row = doc.createElement('div');
+          row.setAttribute(SUBAGENT_TOTAL_MARK, '1');
+          row.setAttribute('class', SUBAGENT_TOTAL_CLASS);
+          row.setAttribute('aria-label', content.label);
+          const label = doc.createElement('span');
+          label.setAttribute('class', SUBAGENT_TOTAL_CLASS + '-label');
+          label.textContent = content.label;
+          const value = doc.createElement('span');
+          value.setAttribute('class', SUBAGENT_TOTAL_CLASS + '-value');
+          value.textContent = content.value;
+          row.appendChild(label);
+          row.appendChild(value);
+        } else {
+          const spans = listChildrenOf(row);
+          let label = spans[0];
+          let value = spans[1];
+          if (!label || !value || label.tagName !== 'SPAN' || value.tagName !== 'SPAN') {
+            while (row.firstChild && typeof row.removeChild === 'function') row.removeChild(row.firstChild);
+            label = doc.createElement('span');
+            label.setAttribute('class', SUBAGENT_TOTAL_CLASS + '-label');
+            value = doc.createElement('span');
+            value.setAttribute('class', SUBAGENT_TOTAL_CLASS + '-value');
+            row.appendChild(label);
+            row.appendChild(value);
+          }
+          if (label.textContent !== content.label) label.textContent = content.label;
+          if (value.textContent !== content.value) value.textContent = content.value;
+        }
+        if (row.getAttribute('title') !== content.title) row.setAttribute('title', content.title);
+        ensureSubagentTotalStyles(doc);
+        // 保证紧跟在活动列表之后（同父，位于面板 body 内）。
+        const currentKids = listChildrenOf(parent);
+        let actIdx = -1;
+        for (let k = 0; k < currentKids.length; k += 1) {
+          if (currentKids[k] === activities) { actIdx = k; break; }
+        }
+        const next = actIdx >= 0 ? (currentKids[actIdx + 1] || null) : null;
+        if (next !== row && typeof parent.insertBefore === 'function') parent.insertBefore(row, next);
+        keptRows.add(row);
+      }
+      // 清理孤立的旧合计行（活动列表消失或位于其他分栏时不再保留）。
+      try {
+        const existing = rootDocument.querySelectorAll('[' + SUBAGENT_TOTAL_MARK + '="1"]');
+        for (let i = 0; existing && i < existing.length; i += 1) {
+          const node = existing[i];
+          if (!keptRows.has(node) && node && node.parentNode && typeof node.parentNode.removeChild === 'function') {
+            node.parentNode.removeChild(node);
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
+    /** 移除会话面板合计行与独立样式（插件卸载时调用）。 */
+    function removeSubagentTotal(rootDocument) {
+      if (!rootDocument) return;
+      try {
+        if (typeof rootDocument.querySelectorAll === 'function') {
+          const rows = rootDocument.querySelectorAll('[' + SUBAGENT_TOTAL_MARK + '="1"]');
+          for (let i = 0; rows && i < rows.length; i += 1) {
+            const node = rows[i];
+            if (node && node.parentNode && typeof node.parentNode.removeChild === 'function') node.parentNode.removeChild(node);
+          }
+        }
+        const style = typeof rootDocument.getElementById === 'function' ? rootDocument.getElementById(SUBAGENT_TOTAL_STYLE_ID) : null;
+        if (style && style.parentNode && typeof style.parentNode.removeChild === 'function') style.parentNode.removeChild(style);
+      } catch { /* ignore */ }
+    }
     // ---------------------------------------------------------------------
     // 4) DOM 注入：MutationObserver + 幂等追加/更新 dt/dd
     // ---------------------------------------------------------------------
@@ -713,8 +1126,8 @@ window.__ModuleLoader__.load({
       const lang = (parsed && parsed.lang) || currentLang();
       const strings = (lang && lang.startsWith('en')) ? {
         label: 'Cost', unknown: 'Unknown', loading: 'Calculating…',
-        subagent: 'Subagent usage',
-      } : { label: '花费', unknown: '未知', loading: '计算中…', subagent: '子 agent 用量' };
+        subagent: 'Subagent usage', lang: lang || 'zh',
+      } : { label: '花费', unknown: '未知', loading: '计算中…', subagent: '子 agent 用量', lang: lang || 'zh' };
       return strings;
     }
 
@@ -739,6 +1152,7 @@ window.__ModuleLoader__.load({
         return {
           label: 'Usage', title: 'Session usage', empty: 'No token usage data yet',
           cost: 'Cost', unknown: 'Unknown', loading: 'Calculating…',
+          lang: 'en',
           mainUsage: 'Session usage (main)',
           subagentUsage: (count) => 'Subagent usage (' + count + ' sub-session' + (count === 1 ? '' : 's') + ')',
           subagentEstimate: 'Estimated at default price (subagent model unknown)',
@@ -749,6 +1163,7 @@ window.__ModuleLoader__.load({
       return {
         label: '用量', title: '会话用量', empty: '暂无 token 用量数据',
         cost: '花费', unknown: '未知', loading: '计算中…',
+        lang: 'zh',
         mainUsage: '会话用量（主会话）',
         subagentUsage: (count) => '子 agent 用量（' + count + ' 个子会话）',
         subagentEstimate: '按默认单价估算（子会话模型未知）',
@@ -843,10 +1258,16 @@ window.__ModuleLoader__.load({
         let turnEmpty = false;
         if (prices && parsed.hasAnyBucket) {
           const quoted = quoteParsedUsage(parsed, prices);
-          if (quoted.text !== null) {
-            display = quoted.text;
-            title = quoted.title || '';
+          let snapshot = null;
+          try {
+            snapshot = readSessionUsage(sessionsRef);
+          } catch {
+            snapshot = null;
           }
+          const subSummary = summarizeSubagentUsage(snapshot, prices, texts.lang);
+          const composed = composeCostQuote(quoted, subSummary, prices, texts);
+          display = composed.text;
+          title = composed.title || '';
         } else if (pricesState.status === 'loading') {
           display = texts.loading;
         } else {
@@ -959,7 +1380,7 @@ window.__ModuleLoader__.load({
         }
         const label0 = labelOf();
         const subTotal0 = subagents.reduce((acc, item) => acc + bucketTotal(item.usage), 0);
-        const text0 = label0 + '：' + subTotal0.toLocaleString('en-US') + ' tok（' + subagents.length + ' 个子会话）';
+        const text0 = formatSubagentLineValue(subagents.length, subTotal0, turnLang);
         if (dt.textContent !== label0) dt.textContent = label0;
         if (dd.textContent !== text0) dd.textContent = text0;
         return;
@@ -984,9 +1405,22 @@ window.__ModuleLoader__.load({
       }
       const label = labelOf();
       const subTotal = subagents.reduce((acc, item) => acc + bucketTotal(item.usage), 0);
-      const text = label + '：' + subTotal.toLocaleString('en-US') + ' tok（' + subagents.length + ' 个子会话）';
+      const text = formatSubagentLineValue(subagents.length, subTotal, turnLang);
       if (dt.textContent !== label) dt.textContent = label;
       if (dd.textContent !== text) dd.textContent = text;
+    }
+
+    /**
+     * 「子 agent 用量」行的 dd 文本：dt 已经是 label，dd 只显示数量文本，避免视觉重复。
+     * 中文：600 tok（2 个子会话）；英文：600 tok（2 subagent sessions）。
+     */
+    function formatSubagentLineValue(count, tokenTotal, lang) {
+      const en = String(lang || '').toLowerCase().startsWith('en');
+      const totalText = tokenTotal.toLocaleString('en-US') + ' tok';
+      if (en) {
+        return totalText + '（' + count + ' subagent session' + (count === 1 ? '' : 's') + '）';
+      }
+      return totalText + '（' + count + ' 个子会话）';
     }
     /** 扫描整个文档里所有目标 dl 并注入。 */
     function injectAll(rootDocument) {
@@ -1008,6 +1442,10 @@ window.__ModuleLoader__.load({
           // 单个弹层解析失败不影响其他弹层
         }
       }
+      // 会话面板 subagents 分栏底部合计行（与弹层扫描同一次注入，幂等）
+      try {
+        applySubagentTotal(rootDocument);
+      } catch { /* ignore */ }
     }
 
     /** 尝试加载价格表；成功后重新注入所有当前弹层。 */
@@ -1120,6 +1558,7 @@ window.__ModuleLoader__.load({
               const node = remaining[i];
               if (node.parentNode) node.parentNode.removeChild(node);
             }
+            removeSubagentTotal(rootDocument);
           } catch {
             // 忽略
           }
@@ -1314,7 +1753,9 @@ window.__ModuleLoader__.load({
         addRow(strings.cacheWrite, exact(parsed.usage.cacheWriteTokens));
         addRow(strings.output, exact(parsed.usage.outputTokens));
         const quoted = prices ? quoteParsedUsage(parsed, prices) : null;
-        addRow(strings.cost, costText(quoted), quoted ? quoted.title : '');
+        const subSummary = summarizeSubagentUsage(snapshot, prices, strings.lang);
+        const composed = composeCostQuote(quoted, subSummary, prices, strings);
+        addRow(strings.cost, composed.text, composed.title || '');
         const summary = summarizeSessionUsage(snapshot, prices);
         if (summary && summary.subagentCount > 0) {
           addSection(strings.subagentUsage(summary.subagentCount), '子会话 token 用量合计');
@@ -1341,27 +1782,12 @@ window.__ModuleLoader__.load({
       addRow(strings.cacheRead, exact(main.cacheReadTokens !== undefined ? main.cacheReadTokens : (main.cache ? main.cache : 0)));
       addRow(strings.cacheWrite, exact(main.cacheWriteTokens !== undefined ? main.cacheWriteTokens : 0));
       addRow(strings.output, exact(main.outputTokens !== undefined ? main.outputTokens : 0));
-      let costValue = strings.unknown;
-      let costTitle = '';
-      if (prices) {
-        // 主会话无模型信息 → 按 default 回退价；子会话模型未知 → 同样按 default 估算
-        const mainCost = computeCost(main, price);
-        const mainQuoted = quoteParsedUsage({ routes: [], usage: main, hasAnyBucket: true }, prices);
-        const estimate = subagents.length > 0;
-        let total = mainCost || 0;
-        for (const item of subagents) {
-          const c = computeCost(item.usage, price);
-          if (c !== null) total += c;
-        }
-        costValue = formatCny(total) || strings.unknown;
-        costTitle = mainQuoted.title || '';
-        if (estimate) {
-          costTitle = (costTitle ? costTitle + '；' : '') + strings.subagentEstimate;
-        }
-      } else if (pricesState.status === 'loading') {
-        costValue = strings.loading;
-      }
-      addRow(strings.cost, costValue, costTitle);
+      // 主会话沿用原报价逻辑；子会话通过 summarizeSubagentUsage 按各自 model/单价计费，
+      // 不再统一套用主会话 price。
+      const mainQuoted = prices ? quoteParsedUsage({ routes: [], usage: main, hasAnyBucket: true }, prices) : null;
+      const subSummary = summarizeSubagentUsage(snapshot, prices, strings.lang);
+      const composed = composeCostQuote(mainQuoted, subSummary, prices, strings);
+      addRow(strings.cost, composed.text, composed.title || '');
     }
 
     /** 兜底胶囊按钮文本：有会话数据时显示「用量 139K tok」，否则「用量」/「Usage」。 */
@@ -1621,10 +2047,13 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------------
 
     return {
-      inject: [],
+      // Cordis 客户端运行时按模块导出的 inject 服务名列表做访问门禁：
+      // 未声明的服务读 ctx.sessions 会抛 cannot get property "sessions" without inject
+      // （官方 ui-subagent 同样声明了 sessions）。只列出本插件实际需要的服务。
+      inject: ['sessions'],
       apply(ctx) {
         if (injector) return; // 幂等
-        // 会话用量数据源：ctx.sessions（旧环境/旧测试可能没有，空安全）
+        // 会话用量数据源：ctx.sessions（已在上方 inject 声明；服务缺失/访问抛错时仍安全降级）
         try {
           sessionsRef = (ctx && ctx.sessions) || null;
         } catch {
@@ -1698,6 +2127,17 @@ window.__ModuleLoader__.load({
         fallbackButtonText,
         renderPanelRows,
         applySubagentLineToDl,
+        // 子 agent 汇总与面板合计行
+        splitModelRef,
+        resolveSubagentPrice,
+        summarizeSubagentUsage,
+        composeCostQuote,
+        subagentTotalContent,
+        applySubagentTotal,
+        removeSubagentTotal,
+        SUBAGENT_TOTAL_MARK,
+        SUBAGENT_TOTAL_STYLE_ID,
+        SUBAGENT_TOTAL_ACTIVITIES_SELECTOR,
       },
     };
   },

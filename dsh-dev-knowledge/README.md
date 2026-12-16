@@ -98,6 +98,8 @@ Restart DSH once after installing; the 「中枢苏达」 entry appears in the l
 
 The first time you open a workspace, a base called 「怎么用这个知识库」 is seeded with everything the panel can do. It upgrades with each release, and nodes you edited are never overwritten.
 
+Verified against DSH `0.3.0-rc.2`: workspace resolution prefers the `workingDirectory` service and falls back to `header.cwd`; the panel follows the 0.3 `ready`/`change` stream frames (old `changed` still accepted); the `/dsh-dev-knowledge` route declares `auth: 'required'`; and tools are registered inside `ctx.effect`. Details and the 0.3 contract table are in [COMPATIBILITY.md](COMPATIBILITY.md).
+
 ## Model tools
 
 | Tool | What it does |
@@ -164,7 +166,7 @@ Diaries open as a notebook with a monthly catalog, page navigation and revision 
 
 ### For contributors
 
-- `npm run check:all` runs the static checks (client loading, scope, action cross-check, identifiers, TDZ, props, promise, duplicate keys, placement), the public-tree check, and every test script (`test-store`, `test-brain`, `test-tools`, notebook, diary, canvas, cold-session, mixed-injection, state-locks, subtrees, bundle-install, panel-listing; the count is what the run prints). Design and verification standards live in [DESIGNER.md](DESIGNER.md).
+- `npm run check:all` runs the static checks (client loading, scope, action cross-check, identifiers, TDZ, props, promise, duplicate keys, placement), the public-tree check, and every test script (`test-store`, `test-brain`, `test-tools`, notebook, diary, canvas, cold-session, mixed-injection, state-locks, subtrees, left-entry, bundle-install, panel-listing, panel-route, demo-seed, and `test-compat-03`; the count is what the run prints). `test-compat-03` is the DSH 0.3 regression suite and pairs every key check with a deliberately broken sample. Design and verification standards live in [DESIGNER.md](DESIGNER.md).
 - **Change a gesture, change the tutorial line that describes it** (`lib/seed.js`, the table at the top), or the tutorial describes something that does not exist.
 - The tutorial is recognised **by content** (whichever base shares most of the seed's node ids), not by file name — that rule came from three workspaces keeping it under three different names.
 
@@ -173,7 +175,7 @@ Diaries open as a notebook with a monthly catalog, page navigation and revision 
 ```bash
 npm run check:all     # static checks + public tree + every test
 npm run check         # static checks only
-npm test              # tests only (including test-brain / test-tools)
+npm test              # tests only (including test-brain / test-tools / test-compat-03)
 node scripts/prepublish-check.mjs   # publish preconditions
 ```
 

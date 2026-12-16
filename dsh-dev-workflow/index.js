@@ -3,6 +3,7 @@ import { registerTools } from './lib/tools.js'
 import { registerGuards } from './lib/guards.js'
 import { registerTokenGuard } from './lib/token-guard.js'
 import { registerSubagentHideRpc } from './lib/subagent-hide-rpc.js'
+import { handleWorkflowRpc } from './lib/workflow-rpc.js'
 
 export const name = 'dsh-dev-workflow'
 // 不要声明 compaction：compaction-basic 只挂载在各 agent preset 平面（presets/*.patch.yml 的
@@ -34,13 +35,32 @@ export function apply(ctx, config) {
   ctx.on('subagent/end', (info) => manager.onSubagentEnd(info))
   // 子agent token 守护：2M(2000000) 触发上下文压缩，2.5M(2500000) 立即 interrupt 终止
   registerTokenGuard(ctx, config || {})
-  // 子智能体隐藏集合：只在有 connection 服务的宿主上注册 RPC（无监听器、不破坏 listeners 断言）
-  try {
-    const store = manager.getSubagentHideStore()
-    if (store) {
-      manager.subagentHideRpc = registerSubagentHideRpc(ctx, store, manager.subagentHideConfig)
+  // 子智能体隐藏集合：只在有 connection 服务的宿主上注册 RPC（无监听器、不破坏 listeners 断言）。
+  // 0.3.0-rc.2：HostConnectionService.rpc.handle 注册 channel 时要求 owner 已注入 webServer，
+  // 否则抛 'connection: RPC channels require a WebServer'；插件 apply 通常早于 webServer 激活，
+  // 因此用 ctx.inject 等 connection 与 webServer 都就绪后再注册。
+  const mountSubagentHideRpc = (targetCtx) => {
+    try {
+      const store = manager.getSubagentHideStore()
+      if (store) {
+        // 同一个 /dsh-dev-workflow channel 承载 subagent-hide/* 与 workflow/summary：
+        // workflowHandler 未命中（返回 null）时继续走原有的 subagent-hide 路由。
+        const registered = registerSubagentHideRpc(targetCtx, store, {
+          ...manager.subagentHideConfig,
+          workflowHandler: (endpoint, payload) => handleWorkflowRpc(manager, endpoint, payload),
+        })
+        if (registered) manager.subagentHideRpc = registered
+      }
+    } catch (error) {
+      manager.log('warn', `subagent-hide RPC 挂载失败：${error instanceof Error ? error.message : String(error)}`)
     }
-  } catch (error) {
-    manager.log('warn', `subagent-hide RPC 挂载失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection', 'webServer'], (readyCtx) => {
+      mountSubagentHideRpc(readyCtx || ctx)
+    })
+  } else {
+    // 测试/非 cordis 宿主没有 inject：保持同步注册路径。
+    mountSubagentHideRpc(ctx)
   }
 }

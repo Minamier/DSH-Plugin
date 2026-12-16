@@ -1,6 +1,6 @@
 # dsh-dev-workflow
 
-DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分发前独立评估、预估/实测空转指标、独立测试与审核（最多 3 轮）、代码改动硬拦截、子agent token 守护、隐藏已结束子智能体。
+DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分发前独立评估、预估/实测任务合理率与空转指标、独立测试与审核（最多 3 轮）、代码改动硬拦截、子agent token 守护、隐藏已结束子智能体、会话面板「任务合理率」区块。
 
 纯问答、只读查询不触发流程；任何修改代码或项目配置的开发任务都会被流程守卫拦截，直到主 agent 调用 `dev_plan` 建立流程。
 
@@ -25,16 +25,16 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 安装冒烟检查：安装或重载后新开一个会话，确认 `dev_plan` / `dev_update` / `dev_status` 三个工具已注册且工具 schema 合法（无 `Invalid schema for function 'dev_plan'` 类报错），并调用一次 `dev_status` 确认可返回「当前没有开发流程」类状态。
 
-> 注意：本插件目前通过单元测试（8 个测试文件共 126 个用例），但**流程编排、评估、审核的真实 DSH 会话端到端链路**（评估子agent、Team 任务、独立审核、token 守护）尚未完成实测。隐藏子智能体的客户端修复（`inject: ['slots']`）已落入代码并有真实日志证据（修复后 4 次重启 `dsh-dev-workflow: failed` 为 0 条，见 `docs/diagnose-findings.md` 第 8 节）；但**运行态 DOM 与点击验证未完成**（无可用 CDP 端口、`GET /` 401，无法确认按钮/已隐藏 N 实际出现在页面上，见第 8.3 节），尚无目标 UI 的真实截图。下次验证的操作步骤见 `docs/diagnose-findings.md` 第 9 节。详见「已知限制」。
+> 注意：本插件已通过单元测试（12 个 `test/*.test.mjs` 测试文件共 189 个用例，含 DSH 0.3 兼容回归 20 个与 `test/gui-metrics-verify.test.mjs` 10 个任务合理率契约检查），并已在 DSH 0.3.0-rc.2 的真实运行宿主与 GUI 上完成 0.3 适配与任务合理率面板验证（`plugin_manager` 重载后任务栏显示/展开、子智能体面板隐藏/恢复、「已隐藏 N」入口、会话面板「任务合理率」区块显示 `预估 25.0%` / `空转比例 75.0% · 4 个工作包` / `实测任务合理率 待计算`、RPC 与 token-guard 告警消失；截图与日志证据见 `test-artifacts/gui-01-session.png` 至 `gui-07-task-reasonableness.png`、`gui-07-task-reasonableness-panel.png`、`gui-reload-evidence.txt`、`gui-reload-evidence-2.txt`）。但**流程编排、评估、审核的真实 DSH 会话端到端链路**（评估子agent、Team 任务认领、独立审核、token 守护真实触发压缩/终止）尚未完成实测。详见「已知限制」。
 
 > 排查记录：客户端工厂 export 的 inject 必须声明 slots（inject: ['slots']）。apply(ctx) 里访问 ctx.slots 注册槽位，若 inject 为空，Cordis 会抛 cannot get property "slots" without inject，整个客户端插件 apply 失败、不激活（桌面日志里表现为 dsh-dev-workflow: failed: Error: cannot get property "slots" without inject）。test/subagent-hide.test.mjs 有回归断言防再次退化为 inject: []。
 
 ## 流程总览
 
 1. **规划与评估**：开发任务开始时主 agent 调用 `dev_plan`，给出原始模块清单（每项写明 `writeScopes`、`dependsOn`，可选 `estimatedMinutes`）。插件自动启动**独立评估子agent**（`subagent` 之外单独的一次 `spawn`，label 为 `任务评估`），由它按项目复杂度给出自适应阈值、把大模块拆成更小的包、把无冲突的小模块合并成一个工作包，并给出每个最终工作包的预计工时与复杂度。插件对评估结果做**强校验**，任何校验失败都 **fail-closed**：不创建团队任务、不写入流程状态、不写任务栏，并返回明确的中文错误。
-2. **建立任务**：评估通过后，最终工作包作为 `flow.items`，插件自动开启 Team、为每个最终工作包创建团队任务（`blockedBy` 对应依赖）、写入内置任务栏，并计算**预估空转比例**。插件**不做运行期自动派单**：主 agent 按最终工作包自己用 `subagent`/`subagent_fork` 委派队友。
+2. **建立任务**：评估通过后，最终工作包作为 `flow.items`，插件自动开启 Team、为每个最终工作包创建团队任务（`blockedBy` 对应依赖）、写入内置任务栏，并计算**预估任务合理率与空转比例**。插件**不做运行期自动派单**：主 agent 按最终工作包自己用 `subagent`/`subagent_fork` 委派队友。
 3. **实现**：主 agent 委派子agent 认领并完成团队任务、修改代码、运行测试。Team 开启时 lead 的直接代码写入和测试/构建/安装命令会被拦截。
-4. **更新**：主 agent 在子agent完成后调用 `dev_update`：模块标为 `completed` 必须附带全部通过的测试记录；UI 任务必须提供至少一张真实截图（PNG/JPG/GIF/WebP/BMP，校验文件头）；每个模块必须在 Team 任务板上由非 lead 的所有者标记完成。**最后一个模块完成时冻结实测空转比例**。
+4. **更新**：主 agent 在子agent完成后调用 `dev_update`：模块标为 `completed` 必须附带全部通过的测试记录；UI 任务必须提供至少一张真实截图（PNG/JPG/GIF/WebP/BMP，校验文件头）；每个模块必须在 Team 任务板上由非 lead 的所有者标记完成。**最后一个模块完成时冻结实测任务合理率与空转比例**，`dev_update` 摘要与 `dev_status` 同时输出预估/实测任务合理率与空转比例。
 5. **独立审核**：全部模块完成后结束本轮，`agent/turn-stopping` 触发独立审核子agent（`spawn`，结构化输出）。审核员重新运行测试、检查改动与截图，返回 `pass`/`fail` 和阻断问题。
 6. **修复与上限**：`fail` 时把阻断问题通过 `steer` 交回主 agent 修复，下一轮审核前必须通过 `dev_update` 改变 revision；同一 revision 未改动直接停轮会终止流程，防止空转。连续 3 轮未通过则终止并如实汇报。`pass` 后流程结束。
 7. **token 守护**：流程运行期间按会话累计 token，子agent 达到 `compressAt` 自动压缩上下文、达到 `killAt` 立即 interrupt 终止（见下节）。
@@ -56,11 +56,11 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 会话面板「子智能体」区块过长的活动列表里，可以把**已结束**的子智能体行隐藏起来，需要时再一键恢复。
 
-- **只隐藏已结束的行**：状态为 `running` / `starting` / `pending` 的行**永远不可隐藏**，即使其 id 被误写进隐藏集合也不会被过滤掉。已结束行（`done`、`failed`、`canceled` 等非运行中状态）在行内操作区渲染「隐藏」眼睛按钮，点一下隐藏。
+- **只隐藏已结束的行**：状态为 `running` / `starting` / `pending` / `attention` / `waiting` 的行**永远不可隐藏**，即使其 id 被误写进隐藏集合也不会被过滤掉。已结束行（`done`、`failed`、`canceled`、`inactive` 等非运行中状态）在行内操作区渲染「隐藏」眼睛按钮，点一下隐藏。
 - **恢复入口**：区块标题右侧在隐藏数 > 0 时显示「已隐藏 N」按钮，点击恢复该父会话下全部已隐藏的行；恢复后按钮消失（渲染隐藏占位保持挂载）。
-- **纯前端视图过滤**：只决定「展示哪些行」，**不删除任何会话日志、不改 `subagentCatalog`、不改 DSH 自身源码**。行本体通过 `data-dsh-dw-hidden` 属性 + 注入的 CSS（`display:none`）视觉隐藏，驱动组件用 `MutationObserver` 在列表变化时重扫。
+- **纯前端视图过滤**：只决定「展示哪些行」，**不删除任何会话日志、不改 `subagentCatalog`、不改 DSH 自身源码**。行本体通过 `data-dsh-dw-hidden` 属性 + 注入的 CSS（`display:none`）视觉隐藏，驱动组件用 `MutationObserver` 在列表与属性变化时重扫；0.3 用属性前缀 `[data-activity-item]`/`[data-activity-row]` 定位并读取 `data-activity-status`。
 - **按父会话存储**：隐藏集合按当前会话（父会话）`sessionId` 维度保存，互不干扰。
-- **持久化**：优先走宿主 RPC（`ctx.connection.rpc` channel `/dsh-dev-workflow`，端点 `subagent-hide/list|hide|unhide|set`），宿主存到 `<stateDir>/subagent-hide.json`（默认 `<插件目录>/.state/subagent-hide.json`，**拒绝 C 盘路径**，坏 JSON/结构不对时恢复为空表）；无 connection 服务（纯 CLI/headless）时自动降级到浏览器 `localStorage`，键 `dsh-dev-workflow:subagent-hide:<parentId>`。写时两边都写，刷新时以宿主 `list` 返回值为准覆盖本地。当前桌面构建（Desktop 2.0.28-next，无 WebServer 时）宿主 RPC 注册失败（`connection: RPC channels require a WebServer`），会降级 `localStorage`，隐藏集合只落在本浏览器本地（见「已知限制」）。
+- **持久化**：优先走宿主 RPC（`ctx.connection.rpc` channel `/dsh-dev-workflow`，端点 `subagent-hide/list|hide|unhide|set`），宿主存到 `<stateDir>/subagent-hide.json`（默认 `<插件目录>/.state/subagent-hide.json`，**拒绝 C 盘路径**，坏 JSON/结构不对时恢复为空表）；无 connection 服务（纯 CLI/headless）时自动降级到浏览器 `localStorage`，键 `dsh-dev-workflow:subagent-hide:<parentId>`。写时两边都写，刷新时以宿主 `list` 返回值为准覆盖本地。0.3 下 `index.js` 用 `ctx.inject(['connection','webServer'], ...)` 延迟注册，取得 `webServer` 后 RPC 注册成功；若宿主缺 `webServer` 或 channel 被占用，仍降级 `localStorage`（见「已知限制」）。
 
 配置入口：`cordis.patch.yml` 的 `config.subagentHide` 段（`enabled: true`、`file: subagent-hide.json`），完整键见下表。
 
@@ -76,15 +76,24 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
   - 最终包 `writeScopes` 两两不重叠（含 glob 的保守判断）、不超出其原模块范围、并覆盖每个原模块的全部范围；依赖只引用最终包 id、不能自依赖、不能成环；包数 1..`maxItems`。
 - 插件对评估结果做**强校验**（`lib/evaluate.js`），包括覆盖性、作用域重叠/越界、依赖环、阈值一致性、ID/路径合法性等；评估子agent 未正常结束、没有结构化输出或校验失败都按失败处理（fail-closed）。详见 `docs/DETAIL.md`。
 
-## 空转指标（预估 + 实测双口径）
+## 任务合理率与空转指标（预估 + 实测双口径）
 
-用于后续算法迭代（对比预估与实际偏差），由 `dev_status` 展示。
+**任务合理率 = 100% - 空转比例**（`reasonableRatio = 1 - idleRatio`，指标与 RPC 同时给出 `reasonableRatio` 与 `idleRatio`，固定一位小数展示；旧流程持久化指标缺 `reasonableRatio` 时按 `1 - idleRatio` 回退推导），用于后续算法迭代（对比预估与实际偏差），由 `dev_plan` / `dev_update` / `dev_status` 文案与会话面板「任务合理率」区块展示。空转比例越低、任务合理率越高，说明并行窗口被有效利用得越充分。
 
 - **预估空转**：规划时按最终工作包计算。公式 `idle = (n * makespan - sum(est)) / (n * makespan)`，其中 `n = 工作包数`，`makespan` 是依赖 DAG 的关键路径工时（分钟），`est` 为各包预计工时。无依赖任务 `makespan = max(est)`。缺合法 `estimatedMinutes` / 依赖信息时显示「暂无可用数据」，不编造比例。
 - **实测空转**：只针对**执行最终工作包的子agent**，用 `subagent/start`、`subagent/end` 事件按子agent树根归属到对应流程，并在**最后一个模块完成时冻结**。公式 `idle = 1 - sum(busy) / (n * makespanMs)`，`n` 为去重后的执行子agent数，`makespanMs = max(end) - min(start)`，`busy` 为各执行子agent运行时长之和（同一 agent 多次运行累加，中间空档计为空转）。
 - **排除项**：评估子agent（在流程创建之前运行）与独立审核子agent（在全部模块完成、实测冻结之后运行）都**不计入**实测。
 - **缺失数据不伪造**：缺少 start/end、运行未正常结束（`complete:false`）、时间为非数字/负数/`end < start` 时，实测标记 `complete:false` 且不给出比例；`makespan` 为 0 时 `idleRatio` 为 `null` 并附说明；没有观察到执行子agent 时显示「暂无可用数据」。
 - 旧流程状态（无 `evaluation` / `metrics` 字段）仍可正常 `dev_update` 与 `dev_status`，指标区显示「暂无」或「旧流程」，不会报错。
+
+## 会话面板「任务合理率」区块
+
+- 位置：DSH Web GUI 右上角会话面板（与「环境」「子智能体」「共享任务」同处；由会话标题栏右侧的「子智能体 N」胶囊按钮弹出）。区块 `id = 'dsh-dev-workflow-metrics'`、`label = '任务合理率'`、`order = 150`，注册在公开 slot `conversation.session.panel.section`；同 id 在 `conversation.session.panel.section.actions` 注册紧凑值（如 `预估 25.0%`）。
+- 两行文案：
+  - `预估任务合理率 25.0%`，副文案 `空转比例 75.0% · 4 个工作包`（`predicted` 缺失时显示 `预估任务合理率 —` / `暂无可用预估数据`，紧凑值 `预估 —`）；
+  - `实测任务合理率 待计算`，副文案 `待全部模块完成后计算`（未冻结 `actual = null`）；已冻结但未观察到执行子agent 时显示 `实测任务合理率 —` / `暂无可用数据（未观察到执行子agent）`；可用时显示 `实测任务合理率 <值>` / `空转比例 <空转> · <N> 个执行 agent`。
+- 数据来源：宿主 RPC channel `/dsh-dev-workflow` 的 `workflow/summary` 端点，payload `{ sessionId }`，返回 `{ ok: true, value: summary }`；`summary` 字段：`hasFlow, sessionId, rootId, goal, status, revision, itemStats{total,completed,inProgress,pending}, predicted|null{reasonableRatio,idleRatio,reasonablePercent,idlePercent,agentCount,packageCount,makespanMinutes,busyMinutes,totalWindowMinutes}, actual|null{frozen,available,reasonableRatio,idleRatio,reasonablePercent,idlePercent,agentCount,complete,reason}, updatedAt`。`actual = null` 表示实测未冻结；`hasFlow = false`（无流程/未知会话）时客户端不渲染。客户端每 1500ms 轮询一次，请求失败保留上次成功数据。
+- 真实截图（2026-12-17，0.3.0-rc.2，`plugin_manager` 重载后）：`test-artifacts/gui-07-task-reasonableness.png`（截图可见 `任务合理率`、`预估 25.0%`、`预估任务合理率 25.0%`、`空转比例 75.0% · 4 个工作包`、`实测任务合理率 待计算`、`待全部模块完成后计算`）与同图裁剪 `test-artifacts/gui-07-task-reasonableness-panel.png`；重载日志 `test-artifacts/gui-reload-evidence-2.txt`。
 
 ## 工具
 
@@ -110,7 +119,7 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 ### `dev_status`
 
-查看当前流程状态、进度、每个模块的测试与团队任务、任务评估（原模块数→最终包数、阈值、拆分/合并理由、每包预计工时/复杂度）、预估与实测空转比例（含样本数、耗时、是否完整）、Team 开关、最近审核结论。无参数，兼容旧流程状态。
+查看当前流程状态、进度、每个模块的测试与团队任务、任务评估（原模块数→最终包数、阈值、拆分/合并理由、每包预计工时/复杂度）、任务合理率与空转比例双口径（预估与实测的合理率、空转比例、样本数、耗时、是否完整；实测未冻结显示「待计算」）、Team 开关、最近审核结论。无参数，兼容旧流程状态。
 
 ## 配置
 
@@ -151,9 +160,11 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 ## 已知限制
 
-- **流程编排/评估/审核链路尚未在真实 DSH 会话中完成端到端验证**：目前只有单元测试（8 个文件、126 个用例）通过；真实评估子agent调用、Team 任务、`subagent/start`/`subagent/end` 事件归属、独立审核以及 token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路尚未在真实 DSH 会话中实测。（隐藏子智能体功能：客户端修复已落入代码，修复后重启日志 0 失败；运行态 DOM/点击验证未完成，详见 `docs/diagnose-findings.md` 第 8 节。）
-- **隐藏子智能体的客户端 UI 运行态 DOM/点击验证未完成**：`client.js` 的 slot 渲染、`MutationObserver` 与注入样式关键逻辑只在 vm 中验证过 `__logic`；目前没有可用的 CDP 调试端口（GUI `GET /` 401，两次带 `--remote-debugging-port=9333` 的启动尝试均未生效），无法确认「隐藏」眼睛按钮、`[data-dsh-dw-hidden]`、「已隐藏 N」是否出现在真实页面，也没有目标 UI 的真实截图——现有 `test-artifacts/` 截图均未展开「子智能体」区块或不含本插件按钮。**此项尚未验证 / 待工程确认**；下次按 `docs/diagnose-findings.md` 第 9 节步骤执行。隐藏只影响视图，不删日志。
-- **隐藏集合持久化的已知限制**：本机宿主 `subagent-hide` RPC 因 `connection: RPC channels require a WebServer` 注册失败（修复后的 12:00/12:01/12:17/12:34 启动日志中仍出现，见 `docs/diagnose-findings.md` 第 8.5 节），隐藏集合目前只落浏览器 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`）；刷新/换设备或清本地数据后会丢失；宿主 `<stateDir>/subagent-hide.json` 持久化只有在有 WebServer 的宿主上才会生效。
+- **流程编排/评估/审核链路尚未在真实 DSH 会话中完成端到端验证**：目前单元测试（12 个 `test/*.test.mjs` 文件、189 个用例，含 `test/gui-metrics-verify.test.mjs` 10 个契约检查）通过；真实评估子agent调用、Team 任务、`subagent/start`/`subagent/end` 事件归属、独立审核以及 token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路尚未在真实 DSH 会话中实测。任务合理率面板已在真实 GUI 显示，但当前 active 流程的实测值仍为「待计算」。
+- **DSH 0.3 适配已在运行宿主与真实 GUI 上验证**（0.3.0-rc.2，`http://127.0.0.1:61366`）：通过 `plugin_manager` 重载 `include:dsh-dev-workflow` 后，任务栏显示与展开（7 项任务）、子智能体面板隐藏按钮→「已隐藏 1」→点击恢复、重载后 `token-guard`/`subagent-hide RPC` 告警消失均已实测，截图与日志证据见 `test-artifacts/gui-01-session.png` 至 `gui-06-subagent-restored-list.png`、`gui-reload-evidence.txt`。隐藏只影响视图，不删日志。
+- **隐藏集合持久化**：在 0.3 宿主上 RPC 已成功注册；若部署环境缺少 `webServer`/`connection.rpc` 或 channel 被占用，仍会降级为仅浏览器 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`），刷新/换设备或清本地数据后会丢失。
+- **任务合理率面板/RPC**：面板通过公开 slot `conversation.session.panel.section` / `conversation.session.panel.section.actions` 注入，`workflow/summary` 与 `subagent-hide/*` 共用 channel `/dsh-dev-workflow` 的单个 handler；slot 契约（id/label/order、sessionId 获取）按 0.3.0-rc.2 验证，后续 DSH 升级若改契约需重新核对；channel 被占用时面板取不到摘要而不渲染。旧流程指标缺 `reasonableRatio` 时按 `1 - idleRatio` 回退，`idleRatio` 非法则显示 `—` / `待计算`，不伪造。
+- **客户端 DOM/slot 契约**：`client.js` 依赖 `[data-activity-item]`/`[data-activity-row]` 属性前缀、`useSessions` props、`subagentCatalog` 与 `slots` 注入，按 0.3.0-rc.2 验证；后续 DSH 升级若改动客户端契约需重新核对。
 - 开发任务识别基于“工具调用是否修改代码/项目配置/执行写命令”的模式匹配；纯 Markdown 等非代码文档写操作放行。
 - 拦截依赖工具名与参数形状（`write`/`edit`/`apply_patch`、`pwsh`/`bash` 等）；未列入的自定义工具或未知写命令按保守规则处理（`apply_patch` 无路径解析时视为代码写）。
 - 自动审核只在主会话本轮结束时触发；未全部完成或有未补齐证据时不会发起审核（首次证据不足提醒一次，再次停轮即终止并如实汇报）。
@@ -171,6 +182,15 @@ Node.js v24 下用内置 test runner 执行：
 node --test "dsh-dev-workflow/test/*.test.mjs"
 ```
 
-或在插件目录 `cd F:\DeepseekHarness\dsh-dev-workflow; node --test test/*.test.mjs`，也可 `npm test --prefix "F:\DeepseekHarness\dsh-dev-workflow"`（等价于 `package.json` 的 `scripts.test`）。单独跑部分文件：`node --test test/token-guard.test.mjs test/plugin.test.mjs`。
+或在插件目录 `cd F:\DeepseekHarness\dsh-dev-workflow; node --test test/*.test.mjs`，也可 `npm test --prefix "F:\DeepseekHarness\dsh-dev-workflow"`（等价于 `package.json` 的 `scripts.test`）。单独跑部分文件：`node --test test/compat-0.3.test.mjs test/token-guard.test.mjs`。
 
-当前用例数合计 126 个：shell 4、guards 9、evaluate 38、metrics 16、workflow 17、plugin 3、token-guard 21、subagent-hide 18（Node v24.22.3 实测 `tests 126 / pass 126 / fail 0`）。
+测试临时目录默认使用插件内 `test-artifacts/.tmp/tests`（`test/helpers.mjs` 的 `testTmpBase()` 从 `os.tmpdir()` 不可靠的历史默认改为插件内派生），**无需设置 `DSH_DEV_WORKFLOW_TEST_TMP`**；如需覆盖可设置该环境变量指向已存在的可写目录。
+
+当前 `test/*.test.mjs` 用例数合计 189 个：shell 4、guards 9、evaluate 38、metrics 18、workflow 19、plugin 3、token-guard 26、subagent-hide 18、compat-0.3 20、workflow-rpc 11、client-metrics-ui 13、gui-metrics-verify 10（Node v24.22.3 实测 `tests 189 / pass 189 / fail 0`，完整输出存档 `test-artifacts/test-run-full.txt`）。其中 `test/gui-metrics-verify.test.mjs` 为任务合理率契约自动核对（10 个用例：客户端注册、文案口径、`formatReasonablePercent`、`workflow/summary` 契约、locale、文档关键章节、8 个故意违规样本自检；失败输出归档 `test-artifacts/gui-metrics-badsamples.txt`），随 `node --test test/*.test.mjs` / `npm test` 自动运行。
+
+## DSH 0.3 兼容适配（0.3.0-rc.2）
+
+- **宿主 RPC 延迟注册**：`index.js` 不再在 `apply` 中同步注册 channel，改为 `ctx.inject(['connection','webServer'], ...)` 等待 webServer 就绪（0.3 要求 RPC channel owner 已注入 webServer）；注册失败只 `logger.warn`，不中断插件加载。
+- **token-guard compaction 解析**：`lib/token-guard.js` 优先通过 `agentPresets.serviceFor(agent, 'compaction')` 取压缩服务（0.3 的 preset 作用域），无结果或抛错时回退 `agent.ctx` 的 compaction；仍缺席时 2.5M 只告警不 kill。
+- **客户端**：`status` 集合补充 `attention`/`waiting`；`subagentModeFromSessions` 从 `state.projectionsBySession[*].values.subagentCatalog` 解析 mode；`subagentChildAddress(parent, child, mode)` 统一生成子会话地址；行内操作组件改用标准 props `useSessions`；DOM 选择器改用 `[data-activity-item]`/`[data-activity-row]` 属性前缀，`statusOfNode` 从后代 row 读取 `data-activity-status`，`MutationObserver` 监听属性变化；`connection` 改为惰性 getter 并在缺失/抛错时降级 `localStorage`。
+- 回归测试见 `test/compat-0.3.test.mjs`（20 个：宿主注入/延迟注册/告警降级、token-guard preset 解析与回退、客户端 slots 注入、DOM 选择器与状态属性变化、`subagentCatalog` mode 解析、`useSessions` props、惰性 connection 降级、坏样本自检）。

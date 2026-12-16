@@ -103,6 +103,14 @@ try {
   for (const needed of ['index.js', 'client.js', 'lib/office.js', 'lib/seed.js', 'MANUAL.md', 'CHANGELOG.md']) {
     if (!shipped.has(needed)) problems.push(`the package would not include ${needed} — check files[] in package.json`)
   }
+  for (const needed of ['.dsh-dev-knowledge/welcome.json', '.dsh-dev-knowledge/rules.json', '.dsh-dev-knowledge/solutions.json', '.dsh-dev-knowledge/apps.json', '.dsh-dev-knowledge/selection.json']) {
+    if (!shipped.has(needed)) problems.push(`the package would not include bundled data ${needed} — check files[] in package.json`)
+  }
+  for (const shippedPath of shipped) {
+    if (shippedPath.startsWith('.dsh-dev-knowledge/') && !/\.json$/.test(shippedPath)) {
+      problems.push(`the package would ship runtime data ${shippedPath} — only default JSON bases belong in the tarball`)
+    }
+  }
 } catch (error) {
   problems.push('npm pack --dry-run failed: ' + (error && error.message ? error.message : error))
 }

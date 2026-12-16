@@ -16,7 +16,14 @@ _临时/
 # Local tool state
 .dsh-project-memory/
 # Knowledge base data written by the plugin for this workspace (local only)
-.dsh-dev-knowledge/
+/.dsh-dev-knowledge/
+# The plugin ships its own default bases; runtime artifacts stay out of git.
+dsh-dev-knowledge/.dsh-dev-knowledge/*
+!dsh-dev-knowledge/.dsh-dev-knowledge/welcome.json
+!dsh-dev-knowledge/.dsh-dev-knowledge/rules.json
+!dsh-dev-knowledge/.dsh-dev-knowledge/solutions.json
+!dsh-dev-knowledge/.dsh-dev-knowledge/apps.json
+!dsh-dev-knowledge/.dsh-dev-knowledge/selection.json
 
 # Local scratch / tool dumps
 _asar_tmp/

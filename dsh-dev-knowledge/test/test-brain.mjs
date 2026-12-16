@@ -4,10 +4,12 @@
 //
 // 运行：node test/test-brain.mjs
 
-import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { newBase, pathFor, saveBase, loadBase, listBases } from '../lib/store.js'
+import { createHandler } from '../lib/routes.js'
+import { isolateProcess } from './test-support.mjs'
 import {
   buildKeywordLayers,
   normalizeLayer,
@@ -39,7 +41,10 @@ function check(name, ok, detail) {
   }
 }
 
+const isolation = isolateProcess('brain')
 const cwd = mkdtempSync(join(tmpdir(), 'devkb-brain-'))
+process.env.DSH_DEV_KNOWLEDGE_ROOT = cwd
+const otherWorkspace = mkdtempSync(join(tmpdir(), 'devkb-brain-other-'))
 console.log('workspace: ' + cwd + '\n')
 
 // --- 分类与逐层关键词 -----------------------------------------------------------
@@ -221,9 +226,47 @@ writeFileSync(eventPath, original, 'utf8')
 const restored = await verifyKnowledge(cwd)
 check('还原事件后链校验恢复', restored.ok === true)
 
+// --- 全局语义：不同工作区会话的 /state 与 /workspaces 指向同一份全局知识 --------------------
+console.log('\nglobal routes')
+const routeEvents = []
+const handle = createHandler({
+  sessions: { get: (id) => id === 'brain-a' ? { header: { id, cwd } } : id === 'brain-b' ? { header: { id, cwd: otherWorkspace } } : undefined },
+  get: (service) => service === 'sessionPersistence' ? {
+    open: async () => { routeEvents.push('open'); throw new Error('persistence must not be opened for global routes') },
+  } : undefined,
+})
+async function routeCall(method, action, payload) {
+  const req = { method, url: '/dsh-dev-knowledge/' + action, headers: payload === undefined ? {} : { 'content-type': 'application/json' },
+    on(type, listener) { if (type === 'data' && payload !== undefined) listener(Buffer.from(JSON.stringify(payload))); if (type === 'end') listener(); return this } }
+  let status, body
+  await handle(req, { writeHead(code) { status = code }, setHeader() {}, end(chunk) { body = JSON.parse(String(chunk)) } })
+  return { status, ...body }
+}
+const stateA = await routeCall('GET', 'state?session=brain-a')
+const stateB = await routeCall('GET', 'state?session=brain-b')
+check('不同工作区会话 /state 读取同一全局库', stateA.ok === true && stateB.ok === true
+  && stateA.bases.includes('notes') && stateB.bases.includes('notes')
+  && JSON.stringify(stateA.bases) === JSON.stringify(stateB.bases),
+  JSON.stringify({ a: stateA.bases, b: stateB.bases }))
+const wsA = await routeCall('GET', 'workspaces?session=brain-a')
+const wsB = await routeCall('GET', 'workspaces?session=brain-b')
+check('两个工作区会话 /workspaces 都只返回单一全局条目', wsA.workspaces && wsA.workspaces.length === 1
+  && wsB.workspaces && wsB.workspaces.length === 1 && wsA.workspaces[0].global === true && wsB.workspaces[0].global === true
+  && wsA.workspaces[0].scope === 'global' && wsA.workspaces[0].dataDir === wsA.dataDir
+  && wsA.dataDir === cwd && wsB.dataDir === cwd,
+  JSON.stringify({ a: wsA.workspaces, b: wsB.workspaces }))
+const written = await routeCall('PUT', 'layout', { session: 'brain-b', workspace: otherWorkspace, base: 'notes', positions: { n1: { x: 7, y: 9 } } })
+check('另一工作区会话的写请求落到全局根', written.ok === true && (await routeCall('GET', 'state?session=brain-a')).positions?.notes?.n1?.x === 7,
+  JSON.stringify(written))
+check('全局路由不访问 sessionPersistence', routeEvents.length === 0, JSON.stringify(routeEvents))
+const crossBase = await loadBase(cwd, 'notes')
+check('全局根包含另一工作区写入的节点', crossBase.base.nodes.some((node) => node.title === '发布前必须跑检查'))
+
 // pending.json 不能被当成知识库列出。
 const bases = await listBases(cwd)
 check('pending.json 不被列为知识库', bases.every((base) => base.id !== 'pending'), JSON.stringify(bases.map((base) => base.id)))
 
+rmSync(otherWorkspace, { recursive: true, force: true })
+rmSync(cwd, { recursive: true, force: true })
 console.log('\n' + passed + ' passed, ' + failed + ' failed')
 process.exit(failed ? 1 : 0)

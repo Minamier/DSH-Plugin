@@ -2,12 +2,13 @@
  * Host half of the dev-knowledge bundle: the tools the model uses to build and edit a
  * knowledge base, and the prompt section that puts the enabled bases in front of it.
  *
- * The bases are ordinary files under `<workspace>/.dsh-dev-knowledge/`, which is what makes the
- * whole thing reviewable: the user can open them, diff them, version them with git, or fix
- * them by hand when the model gets something wrong. The Client half reads the same files
- * through the workspace-files remote, which is also read-only — so the only writer in the
- * system is this plugin's tools, and every write goes through `lib/store.js`, which is where
- * the review marker is set.
+ * The bases are ordinary files under the plugin's own `<plugin-root>/.dsh-dev-knowledge/`
+ * (`knowledgeRoot()` in `lib/home.js`; `DSH_DEV_KNOWLEDGE_ROOT` overrides the root for tests),
+ * shared by every DSH session rather than kept per workspace. Being ordinary files is what makes
+ * the whole thing reviewable: the user can open them, diff them, version them with git, or fix
+ * them by hand when the model gets something wrong. The Client half reads the same files, so the
+ * only writer in the system is this plugin's tools, and every write goes through `lib/store.js`,
+ * which is where the review marker is set.
  *
  * Design notes worth keeping:
  * - A node is never really deleted. It is marked `removed` and drawn greyed out, because a
@@ -30,10 +31,11 @@ import { sessionIdOf } from './lib/session.js'
 import { seedIfFirstTime, upgradeTutorial } from './lib/seed.js'
 import { PREFIX, createHandler } from './lib/routes.js'
 import { diaryBaseFor, readDiary } from './lib/state.js'
+import { knowledgeRoot } from './lib/home.js'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { LOG_PATH, describeError, log } from './lib/log.js'
-import { describeArgs, noteFor, notesDisabled, ruleFor, workspaceOf } from './lib/inject.js'
+import { describeArgs, noteFor, notesDisabled, ruleFor } from './lib/inject.js'
 
 /** Cordis plugin name; matches the `id` of this bundle's `cordis.patch.yml` row. */
 export const name = 'dsh-dev-knowledge'
@@ -52,9 +54,9 @@ export const inject = ['tools', 'systemPrompt', 'webServer', 'sessions']
  * Empty when there is no outline to act on: a protocol for reading a base that does not exist is noise.
  */
 const PROTOCOL = [
-  '关于这个工作区的知识库：',
+  '关于全局知识库：',
   '',
-  '**做任何事之前，先看下面的大纲里有没有讲过这件事。** 用户的偏好、这个项目的约定、',
+  '**做任何事之前，先看下面的大纲里有没有讲过这件事。** 用户的偏好、项目的约定、',
   '踩过的坑，都可能在里面 —— 而漏掉它的代价，是你会把已经解决过的问题重新解决一遍。',
   '',
   '协议：',
@@ -90,32 +92,32 @@ export function apply(ctx) {
   const warmed = new Set()
 
   /**
-   * Kick a rebuild for one session's view of one workspace, reporting the source the first time it
-   * happens.
+   * Kick a rebuild for one session's view of the global knowledge base, reporting the source the
+   * first time it happens.
    *
-   * The session id is not decoration: the outline cache is keyed by workspace *and* session, because two
-   * sessions can now read different bases. A warmer that builds the no-session entry while the provider
-   * asks for a session's entry leaves the first assembly of every session with an empty outline — which is
-   * exactly what happened, and what the service probe showed as `chars=0`.
+   * The session id is not decoration: the outline cache is keyed by knowledge root *and* session, because
+   * sessions can have different enabled bases and diaries. A warmer that builds the no-session entry while
+   * the provider asks for a session's entry leaves the first assembly of every session with an empty outline
+   * — which is exactly what happened, and what the service probe showed as `chars=0`.
    */
-  const warmFor = (cwd, sessionId, source) => {
-    if (typeof cwd !== 'string' || cwd.length === 0) return
+  const warmFor = (root, sessionId, source) => {
+    if (typeof root !== 'string' || root.length === 0) return
     if (!warmed.has(source)) {
       warmed.add(source)
-      log(`warmer(${source}) fired for ${cwd}`)
+      log(`warmer(${source}) fired for ${root}`)
     }
-    // A first-time workspace gets its welcome base before anything reads the outline, because the outline
-    // is where that base is explained to the model. Idempotent, and a no-op for every workspace that has
-    // ever been used.
+    // The global knowledge store gets its welcome base the first time it is used, before anything reads the
+    // outline, because the outline is where that base is explained to the model. Idempotent, and a no-op once
+    // the data directory exists.
     //
     // The upgrade is the second half of the same idea, and it is not optional: a tutorial that never changes
-    // means every workspace that already ran the plugin keeps a description of the features it did not have —
+    // means every installed copy of the plugin keeps a description of the features it did not have —
     // and since the outline is what the model reads, it keeps believing that description. Creation stays
     // narrow (only when the directory is absent); the upgrade only touches nodes whose text is still ours.
-    void seedIfFirstTime(cwd)
-      .then(() => upgradeTutorial(cwd))
+    void seedIfFirstTime(root)
+      .then(() => upgradeTutorial(root))
       .then(() => {
-        if (needsRefresh(cwd, sessionId)) return refresh(cwd, sessionId)
+        if (needsRefresh(root, sessionId)) return refresh(root, sessionId)
         return undefined
       })
   }
@@ -126,7 +128,7 @@ export function apply(ctx) {
     let registered = 0
     for (const tool of TOOLS) {
       try {
-        ctx.tools.register({
+        ctx.effect(() => ctx.tools.register({
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
@@ -140,7 +142,7 @@ export function apply(ctx) {
           // These mutate files, so two of them must not run at once.
           isConcurrencySafe: () => false,
           execute: (args, exec) => tool.execute(args, exec),
-        })
+        }), `dev-knowledge: tool ${tool.name}`)
         registered += 1
         log(`registered ${tool.name}`)
       } catch (error) {
@@ -192,11 +194,11 @@ export function apply(ctx) {
       // Let the rest of the chain run first: the note belongs after whatever the tool itself reported.
       const downstream = typeof next === 'function' ? await next() : result
       try {
-        const hit = ruleFor(describeArgs([exec]))
+        const hit = ruleFor(describeArgs([exec?.name, exec?.arguments]))
         if (!hit) return downstream
         // The switch for comparing two runs that differ in exactly one thing. Checked per call, so dropping
         // the sentinel file changes the next call rather than the next boot.
-        if (notesDisabled(workspaceOf(hit.path))) {
+        if (notesDisabled(knowledgeRoot())) {
           log('inject: suppressed by the sentinel for ' + hit.path)
           return downstream
         }
@@ -222,30 +224,30 @@ export function apply(ctx) {
     log('inject: tools/post-execute registered')
   }
 
-  /** The node texts for a rule, read once per workspace and cached briefly. */
+  /** The node texts for a rule, read once from the global knowledge root and cached briefly. */
   const noteForRule = (hit) => {
-    const workspace = workspaceOf(hit.path)
-    if (!workspace) return ''
-    let cache = noteCache.get(workspace)
+    const root = knowledgeRoot()
+    if (!root) return ''
+    let cache = noteCache.get(root)
     if (!cache || Date.now() - cache.at > 5000) {
-      cache = { at: Date.now(), texts: readNodeTexts(workspace) }
-      noteCache.set(workspace, cache)
+      cache = { at: Date.now(), texts: readNodeTexts(root) }
+      noteCache.set(root, cache)
     }
     return noteFor(hit.rule, cache.texts)
   }
 
   /**
-   * Title and first line of the named nodes, from every base in the workspace.
+   * Title and first line of the named nodes, from every base in the global knowledge store.
    *
    * Deliberately short. The note is read in passing, next to a tool result — a full body would be a wall of
    * text in the one place that has to stay legible, and the model can call `devkb_read` for the rest.
    */
-  function readNodeTexts(workspace) {
+  function readNodeTexts(root) {
     const texts = {}
-    const dir = join(workspace, '.dsh-dev-knowledge')
+    const dir = join(root, '.dsh-dev-knowledge')
     let names = []
     try {
-      // Exclude workspace preferences, just as lib/store.js does (pending.json is the review queue, not a base).
+      // Exclude preferences, just as lib/store.js does (pending.json is the review queue, not a base).
       names = readdirSync(dir).filter((name) => name.endsWith('.json')
         && name !== 'selection.json' && name !== 'layout.json' && name !== '.attachment-settings.json'
         && name !== 'pending.json')
@@ -279,6 +281,9 @@ export function apply(ctx) {
       ctx.effect(() => ctx.webServer.register({
         kind: 'prefix',
         path: PREFIX,
+        // DSH 0.3 defaults a WebRoute to 'required' auth; state the intent so the write path
+        // keeps demanding the same-origin session cookie after the default lands.
+        auth: 'required',
         handler: createHandler(ctx),
       }), 'dev-knowledge: panel write routes')
       log(`registered the panel write route at ${PREFIX}`)
@@ -307,20 +312,20 @@ export function apply(ctx) {
   // turn reaches a model. The step hook stays for later staleness.
   try {
     ctx.effect(() => ctx.on('session/created', (session) => {
-      warmFor(session?.header?.cwd, sessionIdOf({ session }), 'session/created')
+      warmFor(knowledgeRoot(), sessionIdOf({ session }), 'session/created')
     }), 'dev-knowledge: warm on session/created')
 
     ctx.effect(() => ctx.on('agent/created', (payload) => {
       const agent = payload?.agent ?? payload
-      warmFor(agent?.session?.header?.cwd, sessionIdOf(agent), 'agent/created')
+      warmFor(knowledgeRoot(), sessionIdOf(agent), 'agent/created')
     }), 'dev-knowledge: warm on agent/created')
 
     ctx.effect(() => ctx.on('agent/pre-step', async (payload, next) => {
       const agent = payload?.agent
-      const cwd = agent?.session?.header?.cwd
-      warmFor(cwd, sessionIdOf(agent), 'agent/pre-step')
-      void warmDiary(cwd, sessionIdOf(agent))
-      if (needsRefresh(cwd, sessionIdOf(agent))) await refresh(cwd, sessionIdOf(agent))
+      const root = knowledgeRoot()
+      warmFor(root, sessionIdOf(agent), 'agent/pre-step')
+      void warmDiary(root, sessionIdOf(agent))
+      if (needsRefresh(root, sessionIdOf(agent))) await refresh(root, sessionIdOf(agent))
       return next()
     }), 'dev-knowledge: warm before the step')
 
@@ -332,17 +337,17 @@ export function apply(ctx) {
   // Diary mode: a cache, because the provider below is synchronous.
   //
   // The switch is per session — turning it on in one conversation must not make every other conversation start
-  // writing. `diaryCache` holds the last answer per (cwd, session); it is refreshed on `agent/pre-step`, which fires
-  // before each step and therefore before each assembly.
+  // writing. `diaryCache` holds the last answer per (knowledge root, session); it is refreshed on
+  // `agent/pre-step`, which fires before each step and therefore before each assembly.
   const diaryCache = new Map()
-  const diaryKey = (cwd, sessionId) => String(cwd || '') + '\u0000' + String(sessionId || '')
-  async function warmDiary(cwd, sessionId) {
-    if (!cwd) return
+  const diaryKey = (root, sessionId) => String(root || '') + '\u0000' + String(sessionId || '')
+  async function warmDiary(root, sessionId) {
+    if (!root) return
     try {
       // The name of this conversation's own diary goes in the cache too: the prompt has to tell the model which base to
       // write to, and a model that guesses `diary` will be refused by the tools.
-      const keeping = await readDiary(cwd, sessionId)
-      diaryCache.set(diaryKey(cwd, sessionId), keeping ? diaryBaseFor(sessionId) : null)
+      const keeping = await readDiary(root, sessionId)
+      diaryCache.set(diaryKey(root, sessionId), keeping ? diaryBaseFor(sessionId) : null)
     } catch (error) {
       log('FAIL reading the diary switch: ' + describeError(error))
     }
@@ -362,7 +367,7 @@ export function apply(ctx) {
     '- 写完继续正常对话，不要专门宣告"我去写日记了"',
     '- 口吻用你平时说话的样子 —— 不要写成工作报告',
     '',
-    '写到哪：这个工作区里名为 `{base}` 的库（就只有这一个名字，别自己另起）。没有就先建一个',
+    '写到哪：全局知识库里名为 `{base}` 的库（就只有这一个名字，别自己另起）。没有就先建一个',
   '（`devkb_create_base`，id 用 `{base}`），根节点写清楚"按月分组"',
     '—— 每个月一个节点，日记挂在它下面，这样大纲里不会长出几百行。',
   ].join('\n')
@@ -374,10 +379,10 @@ export function apply(ctx) {
       // protocol that decides whether any of this is read at all.
       order: 9500,
       text: ({ agent }) => {
-        const cwd = agent?.session?.header?.cwd
+        const root = knowledgeRoot()
         // The cached value is this conversation's diary base name, or null when it keeps none — the name is part of
         // the text because a model that has to guess it writes to a base the tools will refuse.
-        const base = diaryCache.get(diaryKey(cwd, sessionIdOf(agent)))
+        const base = diaryCache.get(diaryKey(root, sessionIdOf(agent)))
         return base ? DIARY.split('{base}').join(base) : ''
       },
     }), 'dev-knowledge: the diary conventions')
@@ -405,7 +410,7 @@ export function apply(ctx) {
       name: 'dev-knowledge.protocol',
       // Early: before first-party guidance, because this is an instruction rather than reference.
       order: 200,
-      text: ({ agent }) => (outlineFor(agent?.session?.header?.cwd, sessionIdOf(agent)) ? PROTOCOL : ''),
+      text: ({ agent }) => (outlineFor(knowledgeRoot(), sessionIdOf(agent)) ? PROTOCOL : ''),
     }), 'dev-knowledge: the protocol')
 
     ctx.effect(() => ctx.systemPrompt.context({
@@ -416,8 +421,8 @@ export function apply(ctx) {
       // A provider rather than a fixed string, so the outline is read at each assembly. It is
       // synchronous, which is why lib/outline.js caches instead of reading files here.
       text: ({ agent }) => {
-        const cwd = agent?.session?.header?.cwd
-        return outlineFor(cwd, sessionIdOf(agent))
+        const root = knowledgeRoot()
+        return outlineFor(root, sessionIdOf(agent))
       },
     }), 'dev-knowledge: runtime context')
     log('registered the dev-knowledge context')

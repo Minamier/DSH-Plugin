@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from 'node:fs'
+import { writeFileSync, mkdirSync, rmSync, realpathSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execSync, execFileSync } from 'node:child_process'
 import { readBundleContract, validateBundleContract } from '../scripts/bundle-contract.mjs'
+import { isolateProcess, TEST_TMP_BASE } from './test-support.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
+// 必须在任何 mkdtemp/npm 调用之前把临时目录与 npm cache 隔离到 F: 盘插件根的 test-artifacts/tmp。
+const isolation = isolateProcess('bundle-install')
 const { pkg, patch, client, problems } = readBundleContract(root)
 assert.deepEqual(problems, [])
 // The exact two 0.4.1 defects must fail independently, before another release.
@@ -18,9 +21,16 @@ assert.match(validateBundleContract(duplicate, patch).join('\n'), /duplicate fac
 // a factory under the package graph ID, and retries a missing ID as a standalone script.
 assert.match(validateBundleContract(pkg, patch, client.replace("id: 'dsh-dev-knowledge'", "id: 'some-other-package'")).join('\n'), /client factory.*published package/)
 
-const temp = mkdtempSync(join(tmpdir(), 'devkb-install-'))
+const temp = isolation.tempDir('devkb-install-')
 try {
-  const env = { ...process.env, npm_config_cache: join(temp, 'cache'), npm_config_update_notifier: 'false' }
+  const env = {
+    ...process.env,
+    TMP: TEST_TMP_BASE,
+    TEMP: TEST_TMP_BASE,
+    TMPDIR: TEST_TMP_BASE,
+    npm_config_cache: join(temp, 'cache'),
+    npm_config_update_notifier: 'false',
+  }
   // npm 11 forwards its script allowlist through lifecycle env, then rejects that same env as a CLI
   // option in a nested project install. This fixture always ignores scripts; leave user config intact.
   for (const key of Object.keys(env)) if (key.toLowerCase() === 'npm_config_allow_scripts') delete env[key]
@@ -33,7 +43,23 @@ try {
   assert.deepEqual(readBundleContract(installed).problems, [])
   const shipped = new Set(packed.files.map((f) => f.path))
   for (const needed of ['index.js', 'client.js', 'cordis.patch.yml', 'lib/routes.js', 'lib/store.js', 'lib/office.js', 'lib/seed.js']) assert.ok(shipped.has(needed), needed)
+  // Plugin-owned default knowledge data ships with the package and stays clean of runtime artifacts.
+  for (const needed of ['.dsh-dev-knowledge/welcome.json', '.dsh-dev-knowledge/rules.json', '.dsh-dev-knowledge/solutions.json', '.dsh-dev-knowledge/apps.json', '.dsh-dev-knowledge/selection.json']) assert.ok(shipped.has(needed), needed)
+  for (const runtime of ['.dsh-dev-knowledge/activity.log', '.dsh-dev-knowledge/events.jsonl', '.dsh-dev-knowledge/pending.json']) assert.ok(!shipped.has(runtime), runtime)
   for (const stale of ['lib/client.js', 'lib/index.js', 'lib/patch.js', 'routes.js', 'tools.js']) assert.ok(!shipped.has(stale), stale)
+  // Installed data files must be present and readable, not merely listed in the tarball manifest.
+  const dataDir = join(installed, '.dsh-dev-knowledge')
+  for (const id of ['welcome', 'rules', 'solutions', 'apps']) {
+    const file = join(dataDir, id + '.json')
+    assert.ok(existsSync(file), id + '.json must be installed')
+    const base = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(base.id, id, id + '.json id')
+    assert.ok(Array.isArray(base.nodes) && base.nodes.length > 0, id + '.json nodes')
+  }
+  const selection = JSON.parse(readFileSync(join(dataDir, 'selection.json'), 'utf8'))
+  assert.ok(Array.isArray(selection.enabled), 'selection.json enabled must be an array')
+  for (const id of ['rules', 'solutions', 'apps']) assert.ok(selection.enabled.includes(id), 'selection.json must enable ' + id)
+  assert.ok(!existsSync(join(dataDir, 'activity.log')), 'activity.log must not be installed')
   // Resolve by the package name from an otherwise empty profile, not via a development-tree file import.
   const probe = `import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -68,7 +94,9 @@ console.log('packed host import and single client factory registration passed');
   execFileSync(process.execPath, [probePath], { cwd: fixture, stdio: 'pipe' })
   console.log(`bundle install: resolver, eager-loading and factory-name regressions rejected; clean offline npm tarball install, published-name host/client imports, single factory and runtime file coverage passed (${packed.entryCount} files)`)
 } finally {
-  assert.equal(dirname(realpathSync(temp)), realpathSync(tmpdir()))
+  const tempReal = realpathSync(temp)
+  assert.equal(dirname(tempReal), realpathSync(TEST_TMP_BASE))
+  assert.equal(realpathSync(tmpdir()), realpathSync(TEST_TMP_BASE))
   assert.ok(basename(temp).startsWith('devkb-install-'))
   rmSync(temp, { recursive: true, force: true })
 }

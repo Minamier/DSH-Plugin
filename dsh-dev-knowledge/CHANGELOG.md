@@ -1,5 +1,28 @@
 # 版本变更记录 / Changelog
 
+## 未发布 — 2026-12-16（DSH 0.3.0-rc.2 兼容）
+
+### 新增
+
+- `lib/session.js` 新增 `sessionWorkspace(subject, ctx)`：优先读 DSH 0.3 的 `ctx.get('workingDirectory').get(session)`（用户在会话中切换工作区根目录后以实时目录为准），无该服务、调用抛错或返回空串时回退 `session.header.cwd`。
+- 新增 `test/test-compat-03.mjs` 并加入 `npm test`：覆盖 `workingDirectory` 优先与 `header.cwd` 回退、宿主 routes/tools/index 接线、13 个工具在 `ctx.effect` 内注册、webServer 路由显式 `auth: 'required'`、post-execute 读取 `exec.name`/`exec.arguments`、`ctx.sessions` 只用 `get/list`、客户端 changes 流 `ready`/`change`/旧 `changed` 兼容与 `$stream` 拒绝回退、`unwrap` 对 `ok:false` 抛错、三个 slots 与主面板会话选择；每项关键检查都配一个故意造出的坏样本断言会失败（共 10 个，内存变异、不落盘）。运行输出：`compat-03: 26 checks passed, 10 deliberately broken sample(s) rejected and restored`。
+- 新增开发辅助 `scripts/gui-verify.ps1`（真实窗口最大化/截图/点击/输入，仅本机验证用，不进入发布包）。
+
+### 变更
+
+- 工具：`index.js` 的 13 个 `ctx.tools.register` 全部包进 `ctx.effect(() => ..., 'dev-knowledge: tool <name>')`，插件卸载/重载时随 effect 释放；`tools/post-execute` 监听改为 `describeArgs([exec?.name, exec?.arguments])`（0.2 的 `[exec]` 形状在 0.3 不再匹配）。
+- 路由：`webServer.register` 的 `/dsh-dev-knowledge` 前缀路由显式声明 `auth: 'required'`，与 0.3 的 WebRoute 默认鉴权保持一致并纳入回归断言。
+- 宿主所有工作区解析（`lib/tools.js` 的 `cwdOf`、`lib/routes.js` 的 `listWorkspaces`/`workspaceOf`/`workspaceForWrite`、`index.js` 的 warmer 与 `systemPrompt` provider）统一改用 `sessionWorkspace`。
+- 客户端：changes 流同时接受 0.3 的 `{kind:'change', change:{absolutePath, version|absent:true}}` 与旧的 `{kind:'changed'}`，忽略 `ready` 和未知帧；250ms 合并后 `setTick`；目录 watch 不按 `version` 去重；优先 `remote.$stream({ name, open, ended })` 监督重连，不可用或同步抛错时回退直接迭代 `changes()`；`unwrap` 显式处理 `RemoteResult` 的 `ok:false` 抛错并保留旧返回格式。
+- 兼容事实：`ctx.sessions` 在 0.3 是只提供 `get(id)`/`list()` 的 SessionStore（无 `create/resume/fork`，插件未使用）；slots `sidebar.panellist` / `main` / `settings.section` 与 `useSessions`、`workspaceFiles` 签名未变；`cordis.patch.yml` 未改。
+- 文档：DESIGNER、COMPATIBILITY、README、README.zh、MANUAL 同步记录 0.3 适配点、测试方法与 2026-12-16 验证结果；修复 DESIGNER 中 MainPanel 仍然描述为挂载 `GuardedBody` 的过时内容。
+
+### 验证
+
+- `npm run check:all` 退出 0（10 个 `check/*.mjs` + 16 个 `test/*.mjs`）。
+- 真实 GUI（DSH 0.3.0-rc.2，`http://127.0.0.1:61366`）：左侧「中枢苏达」入口、主面板打开、`devkb_create_base` 建库 → `devkb_read` 读回 → 面板卡片与根节点展示均验证通过；截图存 `dsh-dev-knowledge/test-artifacts/gui-verify/`（关键：`07-base-open.png`）。验证库已移除并清理。
+- 已知限制（非缺陷）：slot 里的 `/panel` iframe 只在挂载时加载一次，知识文件变化不会自动重挂（切走再切回或刷新宿主页面后更新）；该页是只读展示页，编辑仅改页面内存，真实写入走宿主路由或 `devkb_*` 工具；子代理调用 `devkb_write` 受子代理守卫拒绝，需主会话写入。
+
 ## 0.2.0 — 2026-12-15
 
 入口迁移到左侧栏「中枢苏达」，并按 LeapAvid 设计风格库 / Minimalism & Swiss Style 重做面板框架。

@@ -181,6 +181,18 @@ export function createTokenGuard(options = {}) {
   /** 从目标 agent 的 scoped context（agent.ctx）解析 compaction 服务；不同 agent 可能各有实例，不写回全局缓存。 */
   function compactionFromAgent(agent) {
     if (!agent || typeof agent !== 'object') return undefined
+    // 0.3.0-rc.2：preset 服务提供方（compaction-basic）运行在隔离 realm 中，
+    // agent.ctx 的普通查找仍落在 Host realm，取不到 compaction；必须通过
+    // agentPresets.serviceFor(agent, 'compaction') 显式查保留的 preset 组合。
+    const presets = serviceFrom(ctx, 'agentPresets')
+    if (presets && typeof presets.serviceFor === 'function') {
+      try {
+        const found = presets.serviceFor(agent, 'compaction')
+        if (found) return found
+      } catch {
+        // ignore
+      }
+    }
     const scoped = agent.ctx
     if (!scoped || typeof scoped !== 'object') return undefined
     // 与 serviceFrom 同理：先走显式 ctx.get，再 try/catch 读属性
@@ -242,10 +254,19 @@ export function createTokenGuard(options = {}) {
   }
 
   if (config.enabled) {
-    if (!compactionService) {
-      warnOnce('missing-compaction', 'token-guard: 未找到 compaction 服务（ctx.get("compaction") 为空），2M 压缩将无法生效')
-    } else if (!hasCompactionMethod(compactionService)) {
-      warnOnce('missing-compaction-methods', 'token-guard: compaction 服务没有可用的 compactIfNeeded/compactNow 方法')
+    // 0.3.0-rc.2：compaction-basic 只在 agent preset 隔离 realm 里提供，
+    // host 平面 ctx.get('compaction') 本来就可能为空；此时若 agentPresets.serviceFor
+    // 可用，压缩可在评估时按目标 agent 解析，不应在 apply 阶段误报警告。
+    const presetCompactionAvailable = (() => {
+      const presets = serviceFrom(ctx, 'agentPresets')
+      return !!(presets && typeof presets.serviceFor === 'function')
+    })()
+    if (!hasCompactionMethod(compactionService) && !presetCompactionAvailable) {
+      if (!compactionService) {
+        warnOnce('missing-compaction', 'token-guard: 未找到 compaction 服务（ctx.get("compaction") 为空），2M 压缩将无法生效')
+      } else {
+        warnOnce('missing-compaction-methods', 'token-guard: compaction 服务没有可用的 compactIfNeeded/compactNow 方法')
+      }
     }
     if (!subagentsService || typeof subagentsService.interrupt !== 'function') {
       warnOnce('missing-subagents', 'token-guard: 未找到 subagents.interrupt（ctx.get("subagents") 为空或无 interrupt），2.5M 终止将无法生效')
