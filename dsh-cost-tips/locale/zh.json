@@ -1,0 +1,15 @@
+{
+  "meta": {
+    "title": "计费显示",
+    "description": "在 token 用量详情弹层里追加一行人民币花费估算（按本地可配置的单价表计算，纯本地、无网络请求）。"
+  },
+  "costLine": {
+    "label": "花费",
+    "unknown": "未知",
+    "loading": "计算中…",
+    "noteMultipleModels": "多模型合计，按第一个模型的单价估算",
+    "noteDefaultPrice": "按默认价格估算",
+    "notePlaceholderPrice": "占位价，请按实际账单核对",
+    "noteUnknownModel": "未标明模型"
+  }
+}

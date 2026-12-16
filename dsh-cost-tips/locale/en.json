@@ -1,0 +1,15 @@
+{
+  "meta": {
+    "title": "Cost display",
+    "description": "Adds a CNY cost estimate row to the token usage detail popovers (computed locally from a configurable price table, no network requests)."
+  },
+  "costLine": {
+    "label": "Cost",
+    "unknown": "Unknown",
+    "loading": "Calculating…",
+    "noteMultipleModels": "Multiple models combined, estimated at the first model's price",
+    "noteDefaultPrice": "Estimated with the default price",
+    "notePlaceholderPrice": "Placeholder price; verify against your actual bill",
+    "noteUnknownModel": "Model not specified"
+  }
+}

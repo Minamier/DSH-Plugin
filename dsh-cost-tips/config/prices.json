@@ -1,0 +1,45 @@
+{
+  "$comment": "dsh-cost-tips 人民币（CNY）模型单价表。单位：元 / 百万 tokens。键为 'provider/model'（与 DSH 会话里 AssistantMessage.source 的 provider、model 一致，如 codebuddy-native/deepseek-v4.1-flash）。查找顺序：完整键 → 通配键（provider 通配 '*'/'?', 可写 'provider/*' 或 '*/model'）→ 默认条目 default。费用 = 未缓存输入×input + 缓存写入×cacheWrite + 缓存读取×cacheRead + 输出×output（各桶 token 数 ÷ 1e6 再乘单价）。修改本文件后无需重启即可生效（路由每次请求都重新读取）。价格是估算参考，请按实际账单修改。",
+  "currency": "CNY",
+  "unit": "per 1M tokens",
+  "updatedAt": "2026-12-16",
+  "prices": {
+    "deepseek/deepseek-flash": {
+      "input": 2.0,
+      "cacheRead": 0.04,
+      "cacheWrite": 2.0,
+      "output": 8.0,
+      "source": "DeepSeek 官方 API 定价（2026-12-16）：DeepSeek-V4.1-Flash-1214 高峰时段价。高峰=北京时间周一至周五 09:00-12:00、14:00-18:00；空闲时段价为一半（input 1.0 / cacheRead 0.02 / output 4.0）。DeepSeek 硬盘缓存不单独收写入费，cacheWrite 按 input 计。"
+    },
+    "deepseek/deepseek-v4-pro": {
+      "input": 9.0,
+      "cacheRead": 0.30,
+      "cacheWrite": 9.0,
+      "output": 27.0,
+      "source": "DeepSeek 官方 API 定价（2026-12-16）：DeepSeek-V4-Pro-0813 高峰时段价。空闲时段价为一半（input 4.5 / cacheRead 0.15 / output 13.5）。cacheWrite 按 input 计。"
+    },
+    "codebuddy-native/deepseek-v4.1-flash": {
+      "input": 2.0,
+      "cacheRead": 0.04,
+      "cacheWrite": 2.0,
+      "output": 8.0,
+      "source": "【需用户按实际账单核实】codebuddy-native 是第三方 CodeBuddy 渠道，没有公开的官方单价；这里按 DeepSeek 官方 deepseek-flash（V4.1-Flash-1214）高峰时段价占位，不代表 CodeBuddy 实际计费。请按你的 CodeBuddy 账单/套餐修改。"
+    },
+    "codebuddy-native/*": {
+      "input": 2.0,
+      "cacheRead": 0.04,
+      "cacheWrite": 2.0,
+      "output": 8.0,
+      "source": "【需用户按实际账单核实】codebuddy-native 渠道其他模型的占位价：按 DeepSeek flash 高峰时段价估算；provider/* 通配键，按你的 CodeBuddy 账单修改。",
+      "placeholder": true
+    },
+    "default": {
+      "input": 2.0,
+      "cacheRead": 0.04,
+      "cacheWrite": 2.0,
+      "output": 8.0,
+      "source": "【需用户按实际账单核实】未知模型/未配置模型的最后回退：按 DeepSeek deepseek-flash 高峰时段价估算，仅用于避免到处显示「未知费用」。如果你希望未知模型显示「未知」，把本项改成 null 或删除。",
+      "placeholder": true
+    }
+  }
+}

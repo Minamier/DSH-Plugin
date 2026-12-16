@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-cost-tips
+      name: dsh-cost-tips
+      config: {}

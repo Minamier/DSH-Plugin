@@ -1,0 +1,40 @@
+{
+  "name": "dsh-cost-tips",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH 插件：在 token 用量详情弹层里追加显示当前模型的人民币费用估算（可配置的单价表，纯本地计算，无网络请求）。",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "config/",
+    "src/",
+    "locale/*.json",
+    "icon.svg",
+    "DESIGNER.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
