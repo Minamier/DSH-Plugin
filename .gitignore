@@ -1,4 +1,4 @@
-﻿# Dependencies
+# Dependencies
 node_modules/
 
 # Build output
@@ -21,3 +21,6 @@ _临时/
 # Local scratch / tool dumps
 _asar_tmp/
 test-results/
+
+# dsh-dev-workflow 运行态状态文件（不应提交）
+dsh-dev-workflow/.state/
