@@ -12,6 +12,70 @@
 - `lib/state.js`：`WorkflowStore`，按根会话 id 写 JSON 文件（临时文件 + rename 原子写）。
 - `lib/util.js`：校验（id、writeScopes、截图文件头、C 盘路径、前端范围识别）、`todo`/消息结构等工具函数。
 - `lib/tools.js`：三个工具的注册与参数校验包装。
+- `lib/subagent-hide.js`：隐藏视图过滤纯函数（无副作用、无 DSH 依赖，可单测）。
+- `lib/subagent-hide-store.js`：宿主侧隐藏集合持久化存储（按父会话存 `<stateDir>/subagent-hide.json`）。
+- `lib/subagent-hide-rpc.js`：宿主 RPC 适配（channel `/dsh-dev-workflow`）。
+- `client.js`：web 客户端插件入口（`package.json` 的 `dsh.client` 声明 `platform: "web"`，`inject` 依赖 `@deepseek-ai/dsh-client-ui-session-panel` 与 `@deepseek-ai/dsh-client-ui-subagent`）。
+
+## 隐藏已结束的子智能体（subagent-hide）
+
+### 语义与约束
+
+- **纯前端视图过滤**：只决定「展示哪些行」，不删除会话日志、不改 `subagentCatalog`、不改 DSH 自身源码。
+- **可隐藏状态**：`running`/`starting`/`pending` 为运行中（不可隐藏，即使 id 被误写进隐藏集合也**不会**被过滤掉）；其余状态（`done`/`failed`/`canceled`/`cancelled`/`inactive`/`completed`/`error` 及未知值）视为已结束、可隐藏。
+- **按父会话存储**：隐藏集合以当前会话 `sessionId`（父会话）为键，`Map<parentId, Set<childId>>`；子智能体行 id 为子会话 id。
+- **未知 id 忽略**：隐藏集合里不存在于当前 items 的 id 不报错、不产生幽灵行。
+- **行 id 兼容**：`itemIdOf` 依次取 `id` / `itemId` / `key`（非空字符串）。
+
+### 纯函数（`lib/subagent-hide.js`）
+
+| 导出 | 作用 |
+|---|---|
+| `SUBAGENT_RUNNING_STATUSES` / `SUBAGENT_ENDED_STATUSES` | 运行中与已结束状态集合（常量） |
+| `isSubagentRunning(item)` / `isSubagentItemHideable(item)` | 行/状态是否运行中、是否可隐藏 |
+| `itemIdOf(item)` | 取行 id |
+| `filterHiddenSubagents(items, hiddenIds)` | 返回新数组：已隐藏且已结束的行移除，running 保留，顺序保持，不改入参 |
+| `countHiddenSubagents(items, hiddenIds)` | 当前 items 中已隐藏且可隐藏的行数（「已隐藏 N」用） |
+| `splitHiddenSubagents(items, hiddenIds)` | `{ items, hidden }`：拆出已隐藏的已结束行及其 id 列表 |
+| `toHiddenSet(hiddenIds)` | 归一化 Set/数组/可迭代对象/普通对象 → `Set<string>` |
+| `normalizeHideRequest(parentId, childId)` | 规范化 `{ parentId, childId }`（trim，非法给空串） |
+| `hiddenStorageKey(parentId)` | `dsh-dev-workflow:subagent-hide:<parentId>`（空 parent 为 `unknown`） |
+| `isValidSubagentId(id)` | 严格 id 校验：`^[A-Za-z0-9][A-Za-z0-9_.:-]*$`，长度 <= 128 |
+
+### 宿主持久化（`lib/subagent-hide-store.js`）
+
+- 文件：`<stateDir>/<file>`，默认 `<插件目录>/.state/subagent-hide.json`（`stateDir` 优先级：`config.subagentHide.stateDir` → `config.subagentHideDir` → `config.stateDir` → 环境变量 `DSH_DEV_WORKFLOW_STATE_DIR` → `<插件目录>/.state`；`file` 默认 `subagent-hide.json`，可给相对 `stateDir` 的名字或绝对路径）。
+- 文件格式（version 1）：
+  ```json
+  { "version": 1, "updatedAt": "...", "hidden": { "<parentId>": ["<childId>"] } }
+  ```
+- **C 盘拒绝**：`assertNonCDrivePath` 对原始字符串与 `path.resolve` 结果都做 `isCDrivePath` 检查，落在 C 盘直接抛 `WorkflowError`（不静默回退）。
+- **坏数据恢复**：缺文件、坏 JSON、`version` 不匹配、`hidden` 不是对象、父键含控制字符/`/`/`\`、子项不是字符串或含非法字符 → 该部分被清洗/整体恢复为空表；不会抛错，load 阶段也不写盘。
+- **写入**：每次写先重读磁盘，保留本模块不认识/内存里没有的其它 `parentId` 键；写临时文件 `${filePath}.${pid}.${Date.now()}.tmp` 再 `rename` 原子替换；空集合不写空键。
+- **API**：`createSubagentHideStore({ stateDir, file })` 返回 `{ stateDir, file, load, reload, listHidden, hide, unhide, isHidden, setHidden, snapshot }`；`hide`/`setHidden` 对 parentId/childId 做 `normalizeSessionId` 校验（非空、<=128、安全字符、以字母数字开头），非法即抛 `WorkflowError`；`unhide` 对不存在的 parent 返回 `[]`。
+- `resolveSubagentHideConfig(config)` 接受插件根配置（含 `subagentHide` 段）或该段本身，返回 `{ enabled, stateDir, file }`；`enabled` 默认 `true`。
+
+### 宿主 RPC（`lib/subagent-hide-rpc.js`）
+
+- channel：`/dsh-dev-workflow`；注册调用 `ctx.connection.rpc.handle(channel, handler)`（`connection` 通过 `ctx.get('connection')` 或 `ctx.connection` 获取）。
+- 端点（`SUBAGENT_HIDE_ENDPOINTS`）：`list`、`hide`、`unhide`、`set`；也接受带前缀的 `subagent-hide/list|hide|unhide|set`。
+- 请求 payload：`{ parentId, childId }`（`parentSessionId` / `sessionId` / `id` 也可作为 parentId 兼容字段）或 `{ parentId, childIds: [] }`；`set` 缺 `childIds` 视为清空。
+- 响应：成功 `{ ok: true, value: { parentId, hidden: string[] } }`；失败 `{ ok: false, error: { code, message, details: {} } }`，`code` 为 `invalid-request`（缺 parentId、非法 id、存储抛错）或 `not-found`（未知端点）。
+- 注册行为：`registerSubagentHideRpc(ctx, store, { enabled })` 在 `enabled === false` 或无 `connection.rpc.handle` 时返回 `null`（静默跳过，不破坏 listeners）；`rpc.handle` 抛错只记 `logger.warn` 并返回 `null`，不抛到插件 `apply`。`index.js` 在 `apply` 中经 `manager.getSubagentHideStore()` 拿 store 后尝试注册，异常只记日志。
+- `handleSubagentHideRpc(store, endpoint, payload)` 可直接单测。
+
+### 客户端（`client.js`）
+
+- 格式：`window.__ModuleLoader__.load({ id: 'dsh-dev-workflow', factory(require) { return { name, inject: ['slots'], apply(ctx), __logic } } })`；浏览器脚本不能直接 import ESM，因此内联了一份与宿主纯函数语义一致的过滤逻辑，导出在 `__logic` 供 vm 测试。
+- **slot 挂载点**：
+  1. 行内操作 `conversation.session.panel.activity.item.actions`（key `subagents`，`priority: -10` 遮蔽内置 ui-subagent 的侧栏箭头）：已结束行渲染眼睛按钮（`data-dsh-dw-subagent-hide="hide|undo"`），点击 `hideStore.hide/unhide(sessionId, itemId)`；运行中行渲染 `data-dsh-dw-subagent-open` 箭头（`uiWorkspace.openSession({ parentSessionId, childSessionId, mode: 'one-shot' })`）。
+  2. 区块标题右侧 `conversation.session.panel.section.actions`（key `subagents`）：隐藏数 > 0 时渲染「已隐藏 N」按钮（`data-dsh-dw-subagent-show-all`，`title` 为恢复提示），点击 `hideStore.clear(sessionId)` 恢复全部；为 0 时渲染隐藏占位 `span[data-dsh-dw-subagent-hidden-count="0"]` 保持挂载。
+  3. 常驻驱动 `conversation.session.header.utilities`（id `dsh-dev-workflow-hide-driver`，`order: 100`）：随 `sessionId` 调 `hideStore.refresh(sessionId)`，并把隐藏集合同步给 `domHider.update(sessionId, set)`。
+  4. 卸载清理 effect：`domHider.dispose()` 断开观察器、移除注入样式。
+- **DOM 视觉隐藏**：注入 `<style id="dsh-dev-workflow-subagent-hide-style">`，规则 `li[data-activity-item][data-dsh-dw-hidden]` / `div[data-activity-row][data-dsh-dw-hidden]` → `display:none!important`。`MutationObserver`（`doc.body`，`childList + subtree`）在列表变化时重扫，按 `data-activity-item`/`data-activity-row` 取 id、`data-activity-status` 取状态；仅对「id 在隐藏集合里 **且** 状态非运行中」的节点打 `data-dsh-dw-hidden="1"`，其余移除该属性。
+- **响应式**：`createHideStore(connection, fallback)` 暴露 `version/subscribe/snapshot/refresh/hide/unhide/clear`；组件用 `useSyncExternalStore`（不存在时退回 `useState + useEffect`）。
+- **持久化降级**：无 connection 或 RPC 返回非 `ok` / 抛错时返回 `null`，写操作只写 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`，JSON 字符串数组）；`refresh()` 以宿主 `list` 返回值覆盖本地缓存并回写 localStorage；写时两边都写，本地立即生效。
+- 行内按钮处于「已隐藏」状态时行本身已被 `display:none`，恢复统一通过区块标题右侧「已隐藏 N」入口完成。
 
 ## 工具参数 schema（禁止手写畸形 schema）
 
@@ -210,7 +274,7 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
 
 ## 测试
 
-全部用例直接 `node test/<file>.mjs` 运行，**不能用 `node --test`**（本机沙箱禁止 test runner 启动子进程）。当前合计 85 个：
+在插件目录用 `node --test test/*.test.mjs` 运行（Node v24.22.3，`package.json` 的 `scripts.test` 等价）。当前合计 126 个：
 
 | 文件 | 用例数 | 覆盖 |
 |---|---|---|
@@ -219,10 +283,14 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
 | `test/evaluate.test.mjs` | 38 | 评估 schema 子集、基线/拆分/合并/保持、自适应阈值、JSON 字符串、覆盖/重叠/越界/阈值/依赖环/非法 ID 与 scope 等拒绝用例、提示词、转换、归一化 |
 | `test/metrics.test.mjs` | 16 | 预估公式（并行/链式/单任务/多路径/空/非法/依赖错误）、实测公式（多 agent/同 agent 多 run/单 agent/缺失/非法/零 makespan）、空输入、百分比与摘要 |
 | `test/workflow.test.mjs` | 17 | Team 任务/任务栏、非法计划、C 盘拒绝、更新与证据、截图与一次提醒、审核通过/失败/3 轮/不改进终止/审核子agent失败、评估工作包接入、`dev_status` 双指标、评估失败 fail-closed、事件归属与冻结、缺失不伪造、旧流程兼容、预估按需重算 |
-| `test/plugin.test.mjs` | 1 | 注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法 |
+| `test/plugin.test.mjs` | 3 | 注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法；subagent-hide RPC 有 connection 时注册、无 connection 静默跳过、监听器数量不变 |
+| `test/token-guard.test.mjs` | 21 | token 守护各场景（详见 DESIGNER.md 通过标准） |
+| `test/subagent-hide.test.mjs` | 18 | 过滤纯函数、status 判定、`toHiddenSet`、`countHiddenSubagents`/`splitHiddenSubagents`、宿主存储读写/重启恢复/坏 JSON 恢复/非法 id/C 盘拒绝、RPC 端点与错误映射、坏样本（隐藏集合混入 running）、vm 加载 `client.js` 的 `__logic` 与 localStorage 降级/RPC 优先、客户端工厂 inject 声明 slots 回归 |
 
 ## 验证与限制
 
-- 单元测试：在 `F:\DeepseekHarness\dsh-dev-workflow` 逐个执行上述 6 个文件，全部通过（退出码 0）。
+- 单元测试：在 `F:\DeepseekHarness\dsh-dev-workflow` 执行 `node --test test/*.test.mjs`，实测 `tests 126 / pass 126 / fail 0`（退出码 0）。
 - 安装冒烟：通过 `plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev-workflow" })` 安装/重载后，在新会话确认 `dev_plan`、`dev_update`、`dev_status` 注册成功且 schema 合法，并调用 `dev_status` 无报错。
-- **尚未在真实 DSH 会话中完成端到端验证**：评估子agent真实调用、Team 任务认领、`subagent/start`/`subagent/end` 事件归属与独立审核的完整运行链路仍待实测，文档不宣称已端到端通过。
+- **流程编排/评估/审核链路尚未在真实 DSH 会话中完成端到端验证**：评估子agent真实调用、Team 任务认领、`subagent/start`/`subagent/end` 事件归属与独立审核的完整运行链路仍待实测，文档不宣称已端到端通过。
+- **隐藏子智能体功能**：客户端修复（`inject` 声明含 `slots`）已落入代码；修复后重启日志证据见 `docs/diagnose-findings.md` 第 8 节，但**运行态 DOM/点击验证未完成**（第 8.3 节，无 CDP 端口、`GET /` 401），无含目标 UI 的真实截图（第 8.4 节）——**尚未验证 / 待工程确认**；下次按第 9 节步骤执行。
+- **隐藏集合持久化限制**：本机宿主 `subagent-hide` RPC 因 `connection: RPC channels require a WebServer` 注册失败，隐藏集合目前只落浏览器 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`），刷新/换设备或清本地数据后会丢失；宿主 `<stateDir>/subagent-hide.json` 持久化在有 WebServer 的宿主上才会生效。

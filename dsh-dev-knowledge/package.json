@@ -33,7 +33,7 @@
     }
   },
   "scripts": {
-    "test": "node test/test-store.mjs && node test/test-brain.mjs && node test/test-tools.mjs && node test/test-notebook.mjs && node test/test-diary-replies.mjs && node test/test-canvas-performance.mjs && node test/test-cold-session-routes.mjs && node test/test-mixed-injection.mjs && node test/test-state-locks.mjs && node test/test-subtrees.mjs && node test/test-left-entry.mjs && node test/test-bundle-install.mjs && node test/test-panel-listing.mjs",
+    "test": "node test/test-store.mjs && node test/test-brain.mjs && node test/test-tools.mjs && node test/test-notebook.mjs && node test/test-diary-replies.mjs && node test/test-canvas-performance.mjs && node test/test-cold-session-routes.mjs && node test/test-mixed-injection.mjs && node test/test-state-locks.mjs && node test/test-subtrees.mjs && node test/test-left-entry.mjs && node test/test-bundle-install.mjs && node test/test-panel-listing.mjs && node test/test-panel-route.mjs && node test/test-demo-seed.mjs",
     "check": "node check/check-client-loads.mjs && node check/check-scope.mjs && node check/check-actions.mjs && node check/check-identifiers.mjs && node check/check-tdz.mjs && node check/check-props.mjs && node check/check-promise.mjs && node check/check-duplicate-keys.mjs && node check/check-placement.mjs && node check/check-public.mjs",
     "check:all": "npm run check && npm test",
     "prepublishOnly": "npm run check:all && node scripts/prepublish-check.mjs",

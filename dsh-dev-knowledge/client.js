@@ -7190,7 +7190,15 @@ function estimateBox(node) {
         ? useSessions(pickMainSession)
         : null;
       if (!sessionId) return h(NoSession);
-      return h(GuardedBody, { sessionId, fullscreen: true });
+      // The panel is demo.html served by the host with this workspace's data injected into
+      // #demo-data. A same-origin iframe keeps demo.html untouched and reuses its UI as-is.
+      return h('div', { style: { width: '100%', height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } },
+        h('iframe', {
+          src: PREFIX + '/panel?session=' + encodeURIComponent(sessionId),
+          title: '中枢苏达',
+          style: { border: 0, width: '100%', height: '100%', display: 'block', flex: 1, minHeight: 0 },
+        }),
+      );
     }
 
     /**

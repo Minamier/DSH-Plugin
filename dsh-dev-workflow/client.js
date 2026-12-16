@@ -1,32 +1,50 @@
 /**
- * dsh-dev-workflow — 客户端入口（由 DSH Client Loader 以 `window.__ModuleLoader__.load`
+ * dsh-dev-workflow —— 客户端入口（DSH Client Loader 以 `window.__ModuleLoader__.load`
  * 形式加载：浏览器端脚本，工厂函数返回 Cordis 客户端插件对象）。
  *
- * 功能：在会话面板「子智能体」区块提供隐藏已结束子智能体行的能力。纯前端视图过滤：
- * 不删除会话日志、不改 subagentCatalog、不改 DSH 源码。
+ * 功能：在会话面板「子智能体」区块提供「隐藏已结束的子智能体行」的能力。
+ * 纯前端视图过滤：不删除会话日志、不改 subagentCatalog、不改 DSH 自身源码。
  *
- * 实现要点（均基于 DSH 客户端公开扩展点，见 ui-session-panel README）：
- *   1. 行内操作：`conversation.session.panel.activity.item.actions` 的 key=`subagents`
- *      已被内置 ui-subagent 占用（打开侧栏箭头）。slot 的选举规则是「同 cell 取 priority
- *      最低的 entry」，所以用 priority=-10 遮蔽内置项，渲染「隐藏」按钮；running 行渲染
- *      会真正调用 props.openChildAside 的打开箭头，保留原有行为。
- *   2. 视觉隐藏：给已结束行在 `<li data-activity-item="<id>">` 上打 `hidden` 属性 + 注入
- *      一条本插件自己的样式（`li[data-activity-item][data-dsh-dw-hidden] { display: none }`）。
- *      只写自己标记的属性，不读别的插件的 DOM/样式，不匹配别的插件的 class。
- *      计数徽章由内置组件渲染，无法改数字，属已知限制。
- *   3. 管理入口：`conversation.session.panel.activity.item.actions` 的 key=`__hidden` 槽位
- *      若被占用则由其渲染「已隐藏 N」；同时也注册 `conversation.session.panel.activity.icon`
- *      的 key=`__hidden` 作为区块标题图标（暴露隐藏计数），两者都是空闲 key，不冲突。
+ * 扩展点（均基于 DSH 客户端公开 slot，见 ui-session-panel README 与各 ui-* 包文档）：
+ *   1. 行内操作：`conversation.session.panel.activity.item.actions`，key=`subagents`。
+ *      内置 ui-subagent 以同一 key 注册了「在侧栏打开」箭头（priority 默认 0）。本插件以
+ *      priority=-10 注册，按「同 key 取 priority 最小者」规则遮蔽内置项（内置项被
+ *      shadow，不渲染、也不因重复注册报错）。owner props 只有 `{itemId,status,dismissOverlay}`；
+ *      标准 props 提供 `sessionId`、`useSessions` 等。已结束行（status 非 running/pending）
+ *      渲染眼睛按钮：点击隐藏；running 行渲染调用 uiWorkspace.openSession(address) 的箭头
+ *      （打开子会话，替代被遮蔽的内置箭头）。
+ *   2. 隐藏后的呈现（不依赖内置渲染源码）：
+ *      - 行本体：给 `li[data-activity-item="<id>"]` / `[data-activity-row="<id>"]` 打
+ *        隐藏属性由本插件负责——在 `conversation.session.header.utilities` 里登记一个常驻
+ *        组件，按 props.sessionId 拉取隐藏集合，MutationObserver 给「已结束且隐藏」的行打
+ *        `data-dsh-dw-hidden` 属性，并注入只匹配该属性的 CSS（display:none）。
+ *      - 管理/恢复入口：同一常驻组件右侧在隐藏数 > 0 时渲染「已隐藏 N」，点击全部恢复。
+ *      - 行内按钮：已隐藏的已结束行本身被 display:none 隐藏，按钮也在一同消失；
+ *        恢复通过区块标题右侧入口完成，避免用户无法找回被隐藏的行。
+ *   3. 区块标题右侧入口 `conversation.session.panel.section.actions`（keyed, key=`subagents`）：
+ *      内置无人注册（只有 change-requests），所以不冲突。显示「已隐藏 N · 显示」；无隐藏项时
+ *      显示一个隐藏占位 span（保持挂载、不占位，也不干扰标题行 hover 时的手柄）。
  *
  * 持久化：
- *   - 优先宿主 RPC：`ctx.get('connection').rpc.call('/dsh-dev-workflow', 'subagent-hide/list' | 'hide'
- *     | 'unhide' | 'set', payload)`（宿主实现见 lib/subagent-hide-rpc.js），结果 `{ ok, value, error }`。
- *   - connection 不可用或 RPC 未注册（返回 non-ok / reject）时降级到 localStorage，
+ *   - 优先宿主 RPC：`ctx.get('connection').rpc.call('/dsh-dev-workflow', 'subagent-hide/list' |
+ *     'hide' | 'unhide' | 'set', payload)`（宿主实现见 lib/subagent-hide-rpc.js），
+ *     返回 `{ ok:true, value }` / `{ ok:false, error }`。
+ *   - connection 不可用 / 未注册 RPC（调用 throw 或返回 non-ok/reject）时降级到 localStorage，
  *     键 `dsh-dev-workflow:subagent-hide:<parentId>`（JSON 字符串数组）。
- *   - 两者同时写：本地缓存立即生效，RPC 异步落盘；refresh() 时以宿主为准覆盖本地。
+ *   - 写时两边都写（本地立即生效，RPC 异步落盘）；refresh() 以宿主 list 为准覆盖本地。
+ *   - 隐藏集合按「父会话（当前会话）sessionId」为键；子智能体行 id 为子会话 id。
  *
- * 过滤纯逻辑与宿主 `lib/subagent-hide.js` 保持一致（该文件是 ESM 模块，浏览器 bundle 不能
- * 直接 import；这里内联一份等价实现，`__logic` 导出便于单测）。
+ * 纯逻辑导出在 `__logic`（供测试）；与宿主 `lib/subagent-hide.js` 的纯函数语义一致
+ * （该文件是 ESM，浏览器脚本不能直接 require，这里内联等价实现）。
+ *
+ * 客户端入口格式（与 DSH 内置已发布客户端包一致）：
+ *   window.__ModuleLoader__.load({ id: 'dsh-dev-workflow', factory(require) { ... } })
+ *   factory 返回的模块对象导出 `inject`（Cordis 客户端服务名列表，如 'slots'、'locale'；
+ *   未 inject 的服务通过 ctx.xxx 访问会被 Cordis 抛 `cannot get property "<name>" without inject`，
+ *   导致整个插件 apply 失败不激活）与 `apply(ctx)`。
+ *   UI 字节包依赖走 `dsh.client.inject`（包名）；服务依赖走模块对象的 `inject`（服务名）。
+ *   `dsh.client` 里只需 { platform: 'web', inject: ['@deepseek-ai/dsh-client-ui-session-panel',
+ *   '@deepseek-ai/dsh-client-ui-subagent'] }；`immediately` 可省略（依赖 ui 包会在它们之后加载）。
  */
 
 'use strict'
@@ -40,7 +58,7 @@ var MAX_ID_LENGTH = 128
 var HIDDEN_ATTR = 'data-dsh-dw-hidden'
 var STYLE_ID = 'dsh-dev-workflow-subagent-hide-style'
 
-/* ----------------------------- 纯逻辑（可单测） ----------------------------- */
+/* ------------------------- 纯逻辑（可单测） ------------------------- */
 
 function isRunningStatus(status) {
   return typeof status === 'string' && RUNNING_STATUSES.indexOf(status) !== -1
@@ -110,19 +128,11 @@ function countHiddenInSet(hiddenIds) {
   return toHiddenSet(hiddenIds).size
 }
 
-/**
- * 子会话地址构造。内置 ui-subagent 的 openChildAside 会调用
- * `subagentChatAddress({ parentSessionId, subagentSessionId })` 并交给
- * `ctx.sidebarRight.openResource(address, { kind: 'subagentchat', preferNewPane: true })`。
- * 遮蔽内置 row actions 后拿不到内置 inject 面，这里按同样形状自建地址。
- */
 function subagentChildAddress(parentSessionId, childSessionId) {
   if (!isValidId(parentSessionId) || !isValidId(childSessionId)) return null
-  return {
-    kind: 'subagentchat',
-    parentSessionId: parentSessionId,
-    subagentSessionId: childSessionId,
-  }
+  // UiWorkspace.openSession 接受 SubagentAddress：{ parentSessionId, childSessionId, mode }。
+  // 一次性子智能体（terminal one-shot）mode = 'one-shot'（ui-subagent 的 goto 行即传 entry.mode）。
+  return { parentSessionId: parentSessionId, childSessionId: childSessionId, mode: 'one-shot' }
 }
 
 function hiddenStorageKey(parentId) {
@@ -166,11 +176,6 @@ function createLocalHiddenStorage(win) {
 
 /* ------------------------------ 响应式 hide store ---------------------------- */
 
-/**
- * 父会话 → 隐藏 id 集合：内存 Set + 订阅者；React 端用 useSyncExternalStore 订阅。
- * @param {{ rpc?: { call: Function } } | null | undefined} connection 客户端 connection 服务
- * @param {ReturnType<typeof createLocalHiddenStorage>} fallback
- */
 function createHideStore(connection, fallback) {
   var cache = new Map()
   var inflight = new Map()
@@ -193,10 +198,11 @@ function createHideStore(connection, fallback) {
   }
 
   function ensure(parentId) {
-    var set = cache.get(parentId)
+    var key = parentId || 'unknown'
+    var set = cache.get(key)
     if (!set) {
-      set = new Set(fallback.read(parentId))
-      cache.set(parentId, set)
+      set = new Set(fallback.read(key))
+      cache.set(key, set)
     }
     return set
   }
@@ -229,6 +235,16 @@ function createHideStore(connection, fallback) {
     return same
   }
 
+  // 用宿主返回的隐藏集合覆盖本地缓存；与本地不一致时广播变更。
+  function syncFromRemote(parentId, hiddenIds) {
+    var remote = toHiddenSet(hiddenIds)
+    var local = ensure(parentId)
+    if (sameSet(remote, local)) return
+    cache.set(parentId, remote)
+    fallback.write(parentId, remote)
+    notify()
+  }
+
   return {
     version: function () {
       return version
@@ -239,11 +255,9 @@ function createHideStore(connection, fallback) {
         listeners.delete(fn)
       }
     },
-    /** 同步快照（首次来自 localStorage）。 */
     snapshot: function (parentId) {
-      return ensure(parentId || 'unknown')
+      return ensure(parentId)
     },
-    /** 从宿主拉取该会话隐藏集合（去重；失败保留本地）。 */
     refresh: function (parentId) {
       if (!isValidId(parentId)) return Promise.resolve(ensure('unknown'))
       var pending = inflight.get(parentId)
@@ -277,7 +291,9 @@ function createHideStore(connection, fallback) {
       set.add(childId)
       fallback.write(parentId, set)
       notify()
-      return rpcCall('hide', { parentId: parentId, childId: childId }).then(function () {
+      return rpcCall('hide', { parentId: parentId, childId: childId }).then(function (value) {
+        if (!value) return false
+        if (Array.isArray(value.hidden)) syncFromRemote(parentId, value.hidden)
         return true
       })
     },
@@ -288,7 +304,9 @@ function createHideStore(connection, fallback) {
       set.delete(childId)
       fallback.write(parentId, set)
       notify()
-      return rpcCall('unhide', { parentId: parentId, childId: childId }).then(function () {
+      return rpcCall('unhide', { parentId: parentId, childId: childId }).then(function (value) {
+        if (!value) return false
+        if (Array.isArray(value.hidden)) syncFromRemote(parentId, value.hidden)
         return true
       })
     },
@@ -299,7 +317,9 @@ function createHideStore(connection, fallback) {
       set.clear()
       fallback.write(parentId, set)
       notify()
-      return rpcCall('set', { parentId: parentId, childIds: [] }).then(function () {
+      return rpcCall('set', { parentId: parentId, childIds: [] }).then(function (value) {
+        if (!value) return false
+        if (Array.isArray(value.hidden)) syncFromRemote(parentId, value.hidden)
         return true
       })
     },
@@ -308,66 +328,70 @@ function createHideStore(connection, fallback) {
 
 /* ----------------------------- DOM 视觉隐藏辅助 ----------------------------- */
 
-function ensureStyle(doc) {
-  if (!doc || !doc.head) return function () {}
-  if (doc.getElementById(STYLE_ID)) return function () {}
-  var style = doc.createElement('style')
-  style.id = STYLE_ID
-  style.textContent =
-    'li[data-activity-item][' + HIDDEN_ATTR + ']{display:none!important}' +
-    'div[data-activity-row][' + HIDDEN_ATTR + ']{display:none!important}'
-  doc.head.appendChild(style)
-  return function () {
-    var node = doc.getElementById(STYLE_ID)
-    if (node && node.parentNode) node.parentNode.removeChild(node)
-  }
-}
-
-/**
- * 只在本插件注册的 `li[data-activity-item]` / `div[data-activity-row]" 上打属性。
- * 这是对内置渲染结果的纯视觉隐藏；不读内置组件源码、不依赖 class 名。
- */
 function createDomHider() {
   var doc = typeof document !== 'undefined' ? document : null
   var currentParentId = null
   var currentHidden = new Set()
-
-  var removeStyle = ensureStyle(doc)
   var observer = null
-  if (doc && typeof MutationObserver === 'function') {
-    observer = new MutationObserver(function () {
-      apply()
-    })
-    observer.observe(doc.documentElement || doc.body, { childList: true, subtree: true })
+  var styleEl = null
+
+  function ensureStyle() {
+    if (!doc || !doc.head || styleEl) return
+    styleEl = doc.getElementById(STYLE_ID)
+    if (!styleEl) {
+      styleEl = doc.createElement('style')
+      styleEl.id = STYLE_ID
+      styleEl.textContent =
+        'li[data-activity-item][' + HIDDEN_ATTR + ']{display:none!important}' +
+        'div[data-activity-row][' + HIDDEN_ATTR + ']{display:none!important}'
+      doc.head.appendChild(styleEl)
+    }
   }
 
   function apply() {
-    if (!doc) return
-    var hidden = currentHidden
+    if (!doc || !doc.querySelectorAll) return
     var nodes = doc.querySelectorAll('li[data-activity-item], div[data-activity-row]')
     for (var i = 0; i < nodes.length; i++) {
       var node = nodes[i]
       var id = node.getAttribute('data-activity-item') || node.getAttribute('data-activity-row')
-      var mark = !!(id && hidden.has(id) && isHideableStatus(node.getAttribute('data-activity-status') || undefined))
-      if (mark) node.setAttribute(HIDDEN_ATTR, '1')
-      else if (node.hasAttribute(HIDDEN_ATTR)) node.removeAttribute(HIDDEN_ATTR)
+      var status = node.getAttribute('data-activity-status') || undefined
+      var shouldHide = !!(
+        id &&
+        currentHidden.has(id) &&
+        isHideableStatus(status) &&
+        (node.hasAttribute('data-activity-item') || node.hasAttribute('data-activity-row'))
+      )
+      if (shouldHide) {
+        if (!node.hasAttribute(HIDDEN_ATTR)) node.setAttribute(HIDDEN_ATTR, '1')
+      } else if (node.hasAttribute(HIDDEN_ATTR)) {
+        node.removeAttribute(HIDDEN_ATTR)
+      }
     }
   }
 
+  if (doc && typeof MutationObserver === 'function') {
+    observer = new MutationObserver(function () {
+      apply()
+    })
+    var root = doc.body || doc.documentElement
+    if (root) observer.observe(root, { childList: true, subtree: true })
+  }
+
   return {
-    /** 当前会话/隐藏集合变化时调用。 */
     update: function (parentId, hiddenSet) {
-      currentParentId = parentId || null
+      if (parentId) currentParentId = parentId
       currentHidden = hiddenSet instanceof Set ? hiddenSet : toHiddenSet(hiddenSet)
+      ensureStyle()
       apply()
     },
-    /** 手动重扫（例如面板重新挂载后）。 */
     rescan: apply,
     dispose: function () {
       if (observer) observer.disconnect()
-      removeStyle()
+      observer = null
       currentHidden = new Set()
       apply()
+      if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl)
+      styleEl = null
     },
   }
 }
@@ -376,8 +400,7 @@ function createDomHider() {
 
 function useStoreVersion(React, store) {
   if (typeof React.useSyncExternalStore === 'function') {
-    React.useSyncExternalStore(store.subscribe, store.version, store.version)
-    return
+    return React.useSyncExternalStore(store.subscribe, store.version, store.version)
   }
   var pair = React.useState(0)
   var force = pair[1]
@@ -388,6 +411,7 @@ function useStoreVersion(React, store) {
       })
     })
   }, [])
+  return pair[0]
 }
 
 function iconButtonStyle() {
@@ -406,8 +430,21 @@ function iconButtonStyle() {
   }
 }
 
+function textButtonStyle() {
+  return {
+    border: '0',
+    background: 'transparent',
+    color: 'inherit',
+    cursor: 'pointer',
+    padding: '0 4px',
+    fontSize: '12px',
+    lineHeight: '20px',
+  }
+}
+
 function createIcons(React) {
-  function svg(children) {
+  var stroke = { stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }
+  function svg(d) {
     return React.createElement(
       'svg',
       {
@@ -419,35 +456,25 @@ function createIcons(React) {
         focusable: 'false',
         style: { display: 'block' },
       },
-      children,
+      React.createElement('path', Object.assign({ d: d }, stroke)),
     )
   }
-  var stroke = { stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }
   return {
     eyeOff: function () {
       return svg(
-        React.createElement('path', Object.assign({
-          d: 'M2 2l12 12M6.5 6.6a2 2 0 002.9 2.9M4.2 4.4C2.9 5.3 2 6.8 2 8c1.4 3 4 4.5 6 4.5 1 0 2-.3 2.9-.8M7 3.6c.3 0 .7-.1 1-.1 2 0 4.6 1.5 6 4.5-.4.9-1 1.7-1.7 2.4',
-        }, stroke)),
+        'M2 2l12 12M6.5 6.6a2 2 0 002.9 2.9M4.2 4.4C2.9 5.3 2 6.8 2 8c1.4 3 4 4.5 6 4.5 1 0 2-.3 2.9-.8M7 3.6c.3 0 .7-.1 1-.1 2 0 4.6 1.5 6 4.5-.4.9-1 1.7-1.7 2.4',
       )
     },
     eye: function () {
-      return svg(
-        React.createElement('path', Object.assign({
-          d: 'M1.5 8C3 5 5.5 3.5 8 3.5S13 5 14.5 8c-1.5 3-4 4.5-6.5 4.5S3 11 1.5 8zM8 6.2a1.8 1.8 0 100 3.6 1.8 1.8 0 000-3.6z',
-        }, stroke)),
-      )
+      return svg('M1.5 8C3 5 5.5 3.5 8 3.5S13 5 14.5 8c-1.5 3-4 4.5-6.5 4.5S3 11 1.5 8zM8 6.2a1.8 1.8 0 100 3.6 1.8 1.8 0 000-3.6z')
     },
     chevron: function () {
-      return svg(React.createElement('path', Object.assign({ d: 'M6 3.5L10.5 8 6 12.5' }, stroke)))
+      return svg('M6 3.5L10.5 8 6 12.5')
     },
   }
 }
 
-/**
- * 行内操作组件（key=`subagents`，priority=-10 遮蔽内置行箭头）。
- * owner props：{ itemId, status, dismissOverlay }；标准 props：sessionId、openChildAside、...
- */
+/** 行内操作组件（key=`subagents`，priority=-10 遮蔽内置 ui-subagent 的侧栏箭头）。 props 来自 slot 运行时：itemId、status、dismissOverlay、sessionId、useSessions、t… */
 function createRowActions(React, hideStore, icons, ctx) {
   return function SubagentRowActions(props) {
     var itemId = props.itemId
@@ -463,31 +490,27 @@ function createRowActions(React, hideStore, icons, ctx) {
     )
 
     if (isRunningStatus(status)) {
-      // 运行中：不可隐藏。保留内置的「打开侧栏」箭头。
-      // 内置实现（ui-subagent 的 rowActions.openChildAside）只存在于内置 entry 的 inject 面里，
-      // 遮蔽该 key 后拿不到它；这里退回指向 uiWorkspace.openSession 等价入口的地址构造。
-      // 若拿不到，返回 null 让该列留空（行主体点击仍会打开子会话）。
-      var childAddress = subagentChildAddress(sessionId, itemId)
-      var open = null
-      var workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined
-      if (childAddress && workspace && typeof workspace.openSession === 'function') {
-        open = function () {
-          return workspace.openSession(childAddress)
-        }
-      }
-      if (typeof open !== 'function' && typeof props.openChildAside === 'function') open = props.openChildAside
-      if (typeof open !== 'function') return null
+      // 运行中：不可隐藏。渲染一个打开子会话的箭头（替代被遮蔽的内置箭头）。
+      var address = subagentChildAddress(sessionId, itemId)
       return React.createElement(
         'button',
         {
           type: 'button',
-          'aria-label': '在侧栏打开',
+          'aria-label': '打开子智能体会话',
+          title: '打开子智能体会话',
           'data-dsh-dw-subagent-open': '',
           onClick: function (event) {
             event.stopPropagation()
             event.preventDefault()
-            var opened = open()
-            if (opened !== false && typeof props.dismissOverlay === 'function') props.dismissOverlay()
+            var workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined
+            if (address && workspace && typeof workspace.openSession === 'function') {
+              try {
+                workspace.openSession(address)
+              } catch (err) {
+                /* 打开失败不阻塞 UI */
+              }
+            }
+            if (typeof props.dismissOverlay === 'function') props.dismissOverlay()
           },
           style: iconButtonStyle(),
         },
@@ -501,8 +524,8 @@ function createRowActions(React, hideStore, icons, ctx) {
       'button',
       {
         type: 'button',
-        'aria-label': isHidden ? '取消隐藏' : '隐藏已结束的子智能体',
-        title: isHidden ? '取消隐藏' : '隐藏已结束的子智能体',
+        'aria-label': isHidden ? '取消隐藏' : '隐藏这条已结束的子智能体',
+        title: isHidden ? '取消隐藏' : '隐藏这条已结束的子智能体',
         'data-dsh-dw-subagent-hide': isHidden ? 'undo' : 'hide',
         onClick: function (event) {
           event.stopPropagation()
@@ -518,12 +541,9 @@ function createRowActions(React, hideStore, icons, ctx) {
   }
 }
 
-/**
- * 管理组件（活动区标题图标 slot key=`__hidden`，空闲 key）。
- * 无隐藏项时返回 null（不占位）；有隐藏项时显示「已隐藏 N · 显示」，点击全部恢复。
- */
-function createHiddenIndicator(React, hideStore) {
-  return function SubagentHiddenIndicator(props) {
+/** 管理入口（`conversation.session.panel.section.actions`，key=`subagents`）。无隐藏项时渲染一个隐藏占位 span（保持挂载、不占位、不干扰标题行拖拽手柄）；有隐藏项时渲染「已隐藏 N」按钮，点击恢复全部。 */
+function createSectionActions(React, hideStore) {
+  return function SubagentSectionActions(props) {
     var sessionId = props.sessionId
     useStoreVersion(React, hideStore)
     React.useEffect(
@@ -532,73 +552,71 @@ function createHiddenIndicator(React, hideStore) {
       },
       [sessionId],
     )
-    var hidden = sessionId ? hideStore.snapshot(sessionId) : null
-    var n = hidden ? countHiddenInSet(hidden) : 0
-    if (!sessionId || n === 0) return null
+    var n = sessionId ? countHiddenInSet(hideStore.snapshot(sessionId)) : 0
+    if (n === 0) {
+      return React.createElement('span', { 'data-dsh-dw-subagent-hidden-count': '0', style: { display: 'none' } })
+    }
     return React.createElement(
       'button',
       {
         type: 'button',
-        title: '显示已隐藏的子智能体（' + n + '）',
-        'aria-label': '显示已隐藏的子智能体，共 ' + n + ' 个',
+        title: '恢复已隐藏的子智能体（' + n + '）',
+        'aria-label': '恢复已隐藏的子智能体，共 ' + n + ' 个',
         'data-dsh-dw-subagent-show-all': '',
         onClick: function (event) {
           event.stopPropagation()
           event.preventDefault()
-          hideStore.clear(sessionId)
+          if (sessionId) hideStore.clear(sessionId)
         },
-        style: {
-          border: 0,
-          background: 'transparent',
-          color: 'inherit',
-          cursor: 'pointer',
-          padding: '0 4px',
-          fontSize: '12px',
-        },
+        style: textButtonStyle(),
       },
-      '已隐藏 ' + n + ' · 显示',
+      '已隐藏 ' + n,
     )
+  }
+}
+
+/**
+ * 常驻驱动组件（`conversation.session.header.utilities`，id=`dsh-dev-workflow-hide-driver`，order 大）。
+ * 负责：随 sessionId 拉取隐藏集合、订阅 store 变化、调用 domHider 重扫。
+ */
+function createHideDriver(React, hideStore, domHider) {
+  return function SubagentHideDriver(props) {
+    var sessionId = props.sessionId
+    var virtualVersion = useStoreVersion(React, hideStore)
+    React.useEffect(
+      function () {
+        if (!sessionId) return undefined
+        hideStore.refresh(sessionId)
+        return undefined
+      },
+      [sessionId, hideStore],
+    )
+    React.useEffect(
+      function () {
+        if (!sessionId) return undefined
+        domHider.update(sessionId, hideStore.snapshot(sessionId))
+        return undefined
+      },
+      [sessionId, virtualVersion],
+    )
+    return React.createElement('span', { 'data-dsh-dw-subagent-hide-driver': sessionId || '', style: { display: 'none' } })
   }
 }
 
 /* ---------------------------------- 插件入口 -------------------------------- */
 
-function apply(ctx, req) {
+function apply(ctx, req, moduleLogic) {
   var React = req('react')
   var connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
   var fallback = createLocalHiddenStorage(typeof window !== 'undefined' ? window : undefined)
-  var hideStore = createHideStore(connection, fallback)
-  var icons = createIcons(React)
+  var hideStore = moduleLogic.createHideStore(connection, fallback)
+  var icons = moduleLogic.createIcons(React)
+  var domHider = moduleLogic.createDomHider()
 
-  // 1) 视觉隐藏：订阅 store，给已结束行打 hidden 属性（纯前端）。
-  var domHider = createDomHider()
-  var hiderSession = null
-  var lastHiddenVersion = -1
-  function syncDom(sessionId) {
-    var id = sessionId || hiderSession
-    if (!id) return
-    hiderSession = id
-    if (lastHiddenVersion === hideStore.version()) return
-    lastHiddenVersion = hideStore.version()
-    domHider.update(id, hideStore.snapshot(id))
-  }
-  hideStore.subscribe(function () {
-    syncDom(hiderSession)
-  })
-
-  // 每个会话首次见到时向宿主拉一次隐藏集合（组件挂载时触发）。
-  function touch(parentId) {
-    if (!parentId) return
-    Promise.resolve(hideStore.refresh(parentId)).then(function () {
-      syncDom(parentId)
-    })
-  }
-
-  // 2) 行内操作 slot：遮蔽内置 key='subagents' 的箭头。
-  //    slot 选举取 priority 最低者；priority=-10 让本插件优先于内置（priority 0）。
-  var RowActions = createRowActions(React, hideStore, icons, ctx)
-  function registerRowActions() {
-    ctx.slots.inject('conversation.session.panel.activity.item.actions', function () {
+  // 1) 行内操作：遮蔽内置 key='subagents' 的箭头；已结束行 -> 眼睛隐藏按钮。
+  var RowActions = moduleLogic.createRowActions(React, hideStore, icons, ctx)
+  ctx.effect(function () {
+    return ctx.slots.inject('conversation.session.panel.activity.item.actions', function () {
       return ctx.slots.register(
         {
           name: 'conversation.session.panel.activity.item.actions',
@@ -611,59 +629,86 @@ function apply(ctx, req) {
         RowActions,
       )
     })
-  }
-  ctx.effect(registerRowActions, 'dsh-dev-workflow: subagent row hide action')
+  }, 'dsh-dev-workflow: subagent row hide action')
 
-  // 3) 管理入口：活动标题图标 slot 的空闲 key，显示「已隐藏 N · 显示」。
-  var Indicator = createHiddenIndicator(React, hideStore)
+  // 2) 区块标题右侧：「已隐藏 N」，点击恢复全部。
+  var SectionActions = moduleLogic.createSectionActions(React, hideStore)
   ctx.effect(function () {
-    return ctx.slots.inject('conversation.session.panel.activity.icon', function () {
+    return ctx.slots.inject('conversation.session.panel.section.actions', function () {
       return ctx.slots.register(
         {
-          name: 'conversation.session.panel.activity.icon',
-          key: '__hidden',
+          name: 'conversation.session.panel.section.actions',
+          key: 'subagents',
           inject: function () {
             return { hideStore: hideStore }
           },
         },
-        Indicator,
+        SectionActions,
       )
     })
   }, 'dsh-dev-workflow: subagent hidden indicator')
 
-  // 4) 活动区标题图标 slot 缺少 sessionId（见 createHiddenIndicator 的组件内 touch）：
-  //    用未注入了 sessionId 时通过标准 prop 的 sessionId 触发 touch。
-  // 5) 兜底清理：
+  // 3) 常驻驱动：随会话刷新隐藏集合 + 重扫 DOM 打标记（视觉隐藏）。
+  var HideDriver = moduleLogic.createHideDriver(React, hideStore, domHider)
+  ctx.effect(function () {
+    return ctx.slots.inject('conversation.session.header.utilities', function () {
+      return ctx.slots.register(
+        {
+          name: 'conversation.session.header.utilities',
+          id: 'dsh-dev-workflow-hide-driver',
+          order: 100,
+          inject: function () {
+            return { hideStore: hideStore, domHider: domHider }
+          },
+        },
+        HideDriver,
+      )
+    })
+  }, 'dsh-dev-workflow: subagent hide driver')
+
+  // 4) 清理：插件卸载/热更新时移除样式与观察器。
   ctx.effect(function () {
     return function () {
       domHider.dispose()
     }
-  }, 'dsh-dev-workflow: subagent hide dom cleanup')
+  }, 'dsh-dev-workflow: subagent hide cleanup')
 }
 
 /* ---------------------------------- 导出 ----------------------------------- */
 
-window.__ModuleLoader__.load({
-  id: 'dsh-dev-workflow',
-  factory: function (require) {
-    var plugin = {
-      name: 'dsh-dev-workflow',
-      inject: [],
-      apply: function (ctx) {
-        return apply(ctx, require)
-      },
-      __logic: {
-        isRunningStatus: isRunningStatus,
-        isHideableStatus: isHideableStatus,
-        isValidId: isValidId,
-        toHiddenSet: toHiddenSet,
-        filterHiddenSubagents: filterHiddenSubagents,
-        countHiddenSubagents: countHiddenSubagents,
-        hiddenStorageKey: hiddenStorageKey,
-        createLocalHiddenStorage: createLocalHiddenStorage,
-        createHideStore: createHideStore,
-      },
-    }
-    return plugin
-  },
-})
+(function () {
+  var logic = {
+    isRunningStatus: isRunningStatus,
+    isHideableStatus: isHideableStatus,
+    isValidId: isValidId,
+    toHiddenSet: toHiddenSet,
+    filterHiddenSubagents: filterHiddenSubagents,
+    countHiddenSubagents: countHiddenSubagents,
+    countHiddenInSet: countHiddenInSet,
+    subagentChildAddress: subagentChildAddress,
+    hiddenStorageKey: hiddenStorageKey,
+    createLocalHiddenStorage: createLocalHiddenStorage,
+    createHideStore: createHideStore,
+    createIcons: createIcons,
+    createDomHider: createDomHider,
+    createRowActions: createRowActions,
+    createSectionActions: createSectionActions,
+    createHideDriver: createHideDriver,
+    useStoreVersion: useStoreVersion,
+  }
+  window.__ModuleLoader__.load({
+    id: 'dsh-dev-workflow',
+    factory: function (require) {
+      return {
+        name: 'dsh-dev-workflow',
+        // Cordis 客户端服务名：apply 内通过 ctx.slots 注册槽位；其余（connection/uiWorkspace）
+        // 只用 ctx.get(...) 读可选服务（reflect.get，不要求 inject）。
+        inject: ['slots'],
+        apply: function (ctx) {
+          return apply(ctx, require, logic)
+        },
+        __logic: logic,
+      }
+    },
+  })
+})()

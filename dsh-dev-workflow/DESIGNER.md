@@ -18,6 +18,7 @@ DSH 开发任务固定流程插件，为“修改代码/项目配置”的开发
    - `authority` 优先 `{kind:'ancestor', agent}`（`agent` 必须是目标会话的 exact live ancestor，即真实祖先 agent）：依次从 `subagent/start` 的 `parentAgent`/`rootAgent`/`ancestors[0]` → 缓存父级 → session 的 `parentAgent`/`rootAgent` → `agents.get(parentSessionId)` → `subagents.rootOf(selfAgent)` 解析，绝不传子agent自身；拿不到安全祖先时回退 `{kind:'user'}`。事件推进中如果窗口先达到 `killAt`，也会立即终止（已 `killed` 的会话不再重复 interrupt）。
    - 计数口径是**当前累计窗口**，不是未压缩累计：例：2M 压缩 `shadowedTokenCount=600000` → 窗口 1.4M，再消耗 0.5M 到 1.9M 不会被 2.5M 终止，再消耗 0.6M 到 2.5M 才终止；`entry.uncompressedTokens` 仅作只增审计字段。
    - 依赖服务（`compaction`/`subagents`/`agents`/`tokenMeter`）通过 `ctx.get` 可选获取，缺失时相应缺失项告警一次（`warnOnce`）并降级运行，不影响主流程；`tokenMeter` 可用时其上下文 token 读数大于窗口时取更大值参与累计。
+8. **隐藏已结束子智能体**：会话面板「子智能体」活动列表里，用户可隐藏**已结束**的子智能体行（纯前端视图过滤，不删日志、不改 `subagentCatalog`）。状态 `running`/`starting`/`pending` 的行永远不可隐藏、也不会被过滤。客户端 `client.js` 通过 DSH 客户端 slot 注入行内「隐藏」按钮、区块标题右侧「已隐藏 N」恢复入口与常驻驱动组件；隐藏集合按**父会话**持久化到宿主 `<stateDir>/subagent-hide.json`（经 RPC channel `/dsh-dev-workflow`，端点 `subagent-hide/list|hide|unhide|set`），无 connection 服务时降级到 `localStorage` 键 `dsh-dev-workflow:subagent-hide:<parentId>`。
 
 完成标准：**测试通过 + UI 有真实截图证据 + 审核无阻断意见**。
 
@@ -35,7 +36,7 @@ DSH 开发任务固定流程插件，为“修改代码/项目配置”的开发
 
 ### 安装
 
-本插件为 host-only bundle，无第三方依赖，源码固定位于 `F:\DeepseekHarness\dsh-dev-workflow`。通过插件管理器安装本地目录：
+本插件为 bundle（宿主插件 + web 客户端插件），无第三方依赖，源码固定位于 `F:\DeepseekHarness\dsh-dev-workflow`。通过插件管理器安装本地目录：
 
 ```js
 plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev-workflow" })
@@ -50,6 +51,13 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 3. 每个模块完成，主 agent 立即 `dev_update`：`status: "completed"` + 全部通过的 `tests`；UI 模块附真实截图路径。
 4. 全部完成后结束本轮，自动进入独立审核；`fail` 时按阻断意见修复并再次 `dev_update`（必须改变 revision），最多 3 轮。
 5. 随时可用 `dev_status` 查看评估、双口径空转指标、任务与审核状态。
+
+### 隐藏已结束的子智能体
+
+- 会话面板「子智能体」区块：已结束的行（非 `running`/`starting`/`pending`）行内出现「隐藏」眼睛按钮，点击隐藏该行；运行中的行不显示隐藏按钮（保留打开子会话箭头）。
+- 区块标题右侧在隐藏数 > 0 时显示「已隐藏 N」，点击恢复该父会话下全部已隐藏的行。
+- 隐藏只是视图过滤：会话日志、`subagentCatalog` 均不改动，删除隐藏集合或点「已隐藏 N」即可恢复。
+- 隐藏集合按当前会话（父会话）id 持久化到宿主 `<stateDir>/subagent-hide.json`（默认 `<插件目录>/.state`，**拒绝 C 盘**）；没有 Web connection 时自动降级到浏览器 `localStorage`（当前桌面构建因宿主 RPC `connection: RPC channels require a WebServer` 注册失败即走此降级，见已知限制）。
 
 ### 配置
 
@@ -68,18 +76,25 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 | `tokenGuard.compactionTrigger` | `"pressure"` | 传给 `compactIfNeeded` 的 trigger；仅 `"context-overflow"` 生效，其余值回退 `"pressure"` |
 | `tokenGuard.maxCompressRetries` | `1` | 压缩失败后最多自动重试次数，`0` 表示不重试 |
 | `tokenGuard.compactMinIntervalEvents` | `1` | 压缩失败后至少间隔多少个 `session/event` 再重试（最小 1，防抖） |
+| `subagentHide.enabled` | `true` | 是否启用隐藏子智能体（宿主 RPC 注册与客户端隐藏功能） |
+| `subagentHide.stateDir` | 环境变量 `DSH_DEV_WORKFLOW_STATE_DIR` 或 `<插件目录>/.state` | 隐藏集合持久化目录；解析后位于 C 盘会抛错拒绝，不静默回退 |
+| `subagentHide.file` | `"subagent-hide.json"` | 隐藏集合文件名（相对 `stateDir` 或绝对路径，同样拒绝 C 盘） |
 
-`tokenGuard` 下的键也兼容根上的扁平键：`tokenGuardEnabled` / `tokenCompressAt` / `tokenKillAt` / `tokenGuardTrackRoot` / `tokenGuardMaxCompressRetries` / `tokenGuardCompactMinIntervalEvents`（嵌套 `config.tokenGuard.*` 优先）；`compactionTrigger` 仅支持嵌套写法。
+`tokenGuard` 下的键也兼容根上的扁平键：`tokenGuardEnabled` / `tokenCompressAt` / `tokenKillAt` / `tokenGuardTrackRoot` / `tokenGuardMaxCompressRetries` / `tokenGuardCompactMinIntervalEvents`（嵌套 `config.tokenGuard.*` 优先）；`compactionTrigger` 仅支持嵌套写法。`subagentHide` 下的键兼容根上的扁平键 `subagentHideDir` / `subagentHideFile`（嵌套优先）。
 
 ### 代码结构
 
-- `index.js`：注册工具/守卫/系统提示段落，`apply` 中调用 `registerTokenGuard` 挂载 token 守护；监听 `agent/turn-stopping`、`subagent/start`、`subagent/end`（turn-stopping/start/end 在前，token 守护追加 start/end/session/event，共 6 个，`test/plugin.test.mjs` 校验顺序）。
+- `index.js`：注册工具/守卫/系统提示段落，`apply` 中调用 `registerTokenGuard` 挂载 token 守护，并在存在 `connection` 服务时用 `registerSubagentHideRpc` 注册 subagent-hide RPC channel；监听 `agent/turn-stopping`、`subagent/start`、`subagent/end`（turn-stopping/start/end 在前，token 守护追加 start/end/session/event，共 6 个，`test/plugin.test.mjs` 校验顺序）。
 - `lib/token-guard.js`：子agent token 守护（`createTokenGuard`、`normalizeTokenGuardConfig`、`registerTokenGuard`、`tokenDeltaOfEvent`）。
-- `lib/workflow.js`：`DevWorkflowManager` 状态机与工具实现。
+- `lib/workflow.js`：`DevWorkflowManager` 状态机与工具实现（含 `getSubagentHideStore()` / `subagentHideConfig`）。
 - `lib/evaluate.js`：评估 schema/提示词/强校验/转换。
 - `lib/metrics.js`：预估/实测空转公式、完整性判定、格式化。
 - `lib/review.js`：审核 schema/提示词/归一化。
 - `lib/guards.js`、`lib/shell.js`：工具守卫、shell 命令分类、C 盘检测。
+- `lib/subagent-hide.js`：隐藏视图过滤纯函数（`filterHiddenSubagents`、`countHiddenSubagents`、`splitHiddenSubagents`、`isSubagentRunning`、`isSubagentItemHideable`、`itemIdOf`、`toHiddenSet`、`hiddenStorageKey`、`isValidSubagentId`、`normalizeHideRequest`）。
+- `lib/subagent-hide-store.js`：宿主侧隐藏集合持久化存储（`createSubagentHideStore`、`resolveSubagentHideConfig`、`assertNonCDrivePath`、`normalizeSessionId`），支持坏 JSON 恢复与 C 盘路径拒绝。
+- `lib/subagent-hide-rpc.js`：宿主 RPC 适配（`registerSubagentHideRpc`、`handleSubagentHideRpc`、`SUBAGENT_HIDE_ENDPOINTS`）。
+- `client.js`：web 客户端插件入口（`window.__ModuleLoader__.load`，`dsh.client.platform = "web"`）；通过 slot 注册行内隐藏按钮、区块标题「已隐藏 N」与常驻驱动组件（`data-dsh-dw-hidden` 标记 + 注入 CSS），并导出 `__logic` 供测试。
 - `lib/state.js`：按根会话 id 原子写 JSON 状态；`lib/util.js`：校验工具函数；`lib/tools.js`：工具注册。
 
 更细的实现说明见 `docs/DETAIL.md`。
@@ -105,33 +120,39 @@ node --test test/*.test.mjs
 
 ### 通过标准
 
-1. 7 个测试文件全部通过，无失败用例；当前实测合计 106 个用例（`node --test test/*.test.mjs` 输出 `tests 106 / pass 106 / fail 0`）：
+1. 8 个测试文件全部通过，无失败用例；当前实测合计 126 个用例（`node --test test/*.test.mjs` 输出 `tests 126 / pass 126 / fail 0`）：
    - `test/shell.test.mjs` 4 个：shell 命令分类（只读/验证/写入/空）；
    - `test/guards.test.mjs` 9 个：apply_patch 路径提取、写工具分类、C 盘写入检测、无流程/Team lead/流程结束拦截、C 盘 root 与 subagent 拦截；
    - `test/evaluate.test.mjs` 38 个：评估 schema 子集、基线/拆分/合并/保持、自适应阈值、JSON 字符串、覆盖/重叠/越界/阈值/依赖环/非法 ID 与 scope 等拒绝用例、提示词、转换、归一化；
    - `test/metrics.test.mjs` 16 个：预估公式（并行/链式/单任务/多路径/空/非法/依赖错误）、实测公式（多 agent/同 agent 多 run/单 agent/缺失/非法/零 makespan）、空输入、百分比与摘要；
    - `test/workflow.test.mjs` 17 个：Team 任务/任务栏、非法计划、C 盘拒绝、更新与证据、截图与一次提醒、审核通过/失败/3 轮/不改进终止/审核子agent失败、评估工作包接入、`dev_status` 双指标、评估失败 fail-closed、事件归属与冻结、缺失不伪造、旧流程兼容、预估按需重算；
-   - `test/plugin.test.mjs` 1 个：注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法；
+   - `test/plugin.test.mjs` 3 个：注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法；`apply` 在有 `connection.rpc` 时注册 `/dsh-dev-workflow` channel、无 connection 时静默跳过且不新增监听器、状态目录拒绝 C 盘；
    - `test/token-guard.test.mjs` 21 个：trackRoot 默认不跟踪、<2M 不动作、2M 触发 `compactIfNeeded(agent, trigger, signal)` 的真实参数形状、压缩后按 `shadowedTokenCount` 回写不重复压缩、2.5M interrupt 与真实祖先 authority / 无祖先回退 `{kind:'user'}`、单次超 2.5M 直接中断、跨事件累计、`subagent/end` 清理、`enabled=false`、嵌套/扁平配置覆盖、非 usage 事件不累计、`compactMinIntervalEvents` 去抖重试与 `maxCompressRetries` 上限、`compactNow` 回退、tokenMeter 读数参与累计。
-   - 分文件复核：`node --test test/token-guard.test.mjs test/plugin.test.mjs` → `tests 22 / pass 22`；其余 5 个文件合计 84 个。
+   - `test/subagent-hide.test.mjs` 18 个：过滤纯函数（隐藏已结束、running 即使 id 在隐藏集合中也不隐藏、未知 id 忽略、顺序保持、不改入参、非法输入容错）、status 判定、`toHiddenSet` 归一化、`countHiddenSubagents`/`splitHiddenSubagents`、`hiddenStorageKey`/`isValidSubagentId`；宿主存储（配置解析、临时目录读写与重启恢复、按父会话隔离、坏 JSON/结构不对恢复为空、非法/空 id 拒绝、C 盘路径拒绝、写入保留其它 parent 键）；RPC 端点与错误映射、无 connection 静默跳过；坏样本（隐藏集合混入 running 不隐藏 running 行）；vm 加载 `client.js` 验证 `__logic` 过滤与 localStorage 降级/RPC 优先（2 个：纯逻辑等价 + 降级/RPC），以及客户端工厂 `inject` 必须声明 `slots`（回归断言，防止 Cordis 抛 `cannot get property "slots" without inject`）。
 2. 每个关键检查都配有**故意违规的坏样本**（负向用例），确认校验会失败：
    - 评估：漏覆盖原模块、包作用域重叠/越界、合并 package 作用域冲突、依赖环/自依赖、阈值倒置、超 `maxPackageMinutes`/`complexitySplitAt`、非法 ID/`writeScopes`（含 C 盘路径）；
    - 指标：未知依赖/自依赖/环、缺失事件或 `complete:false` 不给数值、非法时间、零 makespan；
    - 守卫：无流程写入、Team 下 lead 直接写入/验证、C 盘写入（含 subagent 与无流程）；
    - 工作流：非法计划、C 盘工作区、评估失败无副作用、未改 revision 停止空转、旧流程兼容；
-   - token 守护：`enabled=false` 不动作、压缩失败不置已压缩且按去抖重试、拿不到安全祖先回退 `{kind:'user'}`。
-3. 插件注册测试通过：工具参数是合法 JSON Schema（递归校验），注册 1 个守卫、1 个系统提示段落、3 个原有监听器 + token 守护的 `subagent/start`/`subagent/end`/`session/event` 监听（共 6 个监听器）。
-4. 安装冒烟：通过 `plugin_manager` 安装/重载后，新会话中 `dev_plan`/`dev_update`/`dev_status` 已注册且 schema 合法（无 `Invalid schema ...` 报错），`dev_status` 可正常返回状态。
+   - token 守护：`enabled=false` 不动作、压缩失败不置已压缩且按去抖重试、拿不到安全祖先回退 `{kind:'user'}`；
+   - 隐藏子智能体：隐藏集合里混入 running id 时 running 行仍被保留；空 id / 非法字符 id 被 `hide`/`setHidden` 拒绝；坏 JSON 恢复为空表；C 盘 stateDir/file 被拒绝；缺少 `parentId`/未知端点返回 `ok:false` 错误。
+3. 插件注册测试通过：工具参数是合法 JSON Schema（递归校验），注册 1 个守卫、1 个系统提示段落、3 个原有监听器 + token 守护的 `subagent/start`/`subagent/end`/`session/event` 监听（共 6 个监听器）；subagent-hide RPC 仅在存在 `connection.rpc` 时注册 channel，不改变监听器数量。
+4. 安装冒烟：通过 `plugin_manager` 安装/重载后，新会话中 `dev_plan`/`dev_update`/`dev_status` 已注册且 schema 合法（无 `Invalid schema ...` 报错），`dev_status` 可正常返回状态；Web 端 `client.js` 正常加载（slot 注入见 DETAIL.md）。
 5. 失败时必须给出具体差异（哪个文件/用例/字段），不能只给 0/1 或“通过”。
 
 ### 当前验证状态
 
-- 单元测试：7 个文件、106 个用例，Node v24.22.3 下 `node --test test/*.test.mjs`（及 `npm test`）实测 `tests 106 / pass 106 / fail 0`。
-- **尚未完成真实 DSH 会话端到端验证**：评估子agent真实调用、Team 任务流、`subagent/start`/`subagent/end` 归属与审核联动、token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路仍需在真实会话中实测；在完成前不得宣称端到端已通过。
+- 单元测试：8 个文件、126 个用例，Node v24.22.3 下 `node --test test/*.test.mjs`（及 `npm test`）实测 `tests 126 / pass 126 / fail 0`（`test/subagent-hide.test.mjs` 18 个，含新增 1 个 `client.js` 工厂 inject 声明 slots 的 vm 回归用例；plugin 含 2 个 subagent-hide 注册/RPC 断言）。
+- **流程编排/评估/审核链路尚未完成真实 DSH 会话端到端验证**：评估子agent真实调用、Team 任务流、`subagent/start`/`subagent/end` 归属与审核联动、token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路仍需在真实会话中实测；在完成前不得宣称端到端已通过。
+- **隐藏子智能体功能**：客户端修复（`inject` 声明含 `slots`）已落入代码；修复后重启日志证据见 `docs/diagnose-findings.md` 第 8 节（修复后 4 次重启 `dsh-dev-workflow: failed` 0 条、`web boot` 告警 0 条），但**运行态 DOM/点击验证未完成**（无 CDP 端口、`GET /` 401，见第 8.3 节），现有截图不含目标 UI（第 8.4 节）——**尚未验证 / 待工程确认**，操作步骤见第 9 节。
 
 ## 已知限制
 
-- 尚未完成真实 DSH 会话端到端验证（见上）。
+- 流程编排/评估/审核链路尚未完成真实 DSH 会话端到端验证（见上）。
+- **隐藏子智能体的客户端 UI 运行态 DOM/点击验证未完成（尚未验证 / 待工程确认）**：`client.js` 依赖的客户端 slot（`conversation.session.panel.activity.item.actions`、`conversation.session.panel.section.actions`、`conversation.session.header.utilities`）与 DOM 观察器/注入样式只在 vm 里验证过 `__logic`；本机无可用 CDP 端口（GUI `GET /` 401、两次带 `--remote-debugging-port=9333` 启动尝试未生效），无法确认「隐藏」眼睛按钮、`[data-dsh-dw-hidden]`、「已隐藏 N」在真实页面出现，也没有含目标 UI 的真实截图（见 `docs/diagnose-findings.md` 第 8.3/8.4 节）。下次按该文件第 9 节步骤执行。slot 名称/owner props 以 DSH 客户端包文档为准，若 DSH 升级改动 slot 契约需要重新核对。
+- **隐藏集合持久化已知限制**：本机宿主 `subagent-hide` RPC 因 `connection: RPC channels require a WebServer` 注册失败（修复后重启日志中仍出现，见 `docs/diagnose-findings.md` 第 8.5 节），隐藏集合目前只落浏览器 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`）；刷新/换设备或清本地数据后会丢失。宿主 `<stateDir>/subagent-hide.json` 持久化在有 WebServer 的宿主上才会生效。
+- 隐藏只影响视图，不删除会话日志、不改 `subagentCatalog`；`localStorage` 降级模式在浏览器/本地数据清理后会丢失隐藏集合（宿主文件仍为准）。
+- `client.js` 内联了与 `lib/subagent-hide.js` 等价的纯逻辑（浏览器脚本不能直接 import ESM），两边需要同步维护（测试校验两边过滤结果一致）。
 - token 守护按事件 `usage` 累加估算窗口，依赖 `subagent/start` 注册与 `session/event` 携带 usage；`compaction`/`subagents.interrupt` 服务缺失时降级（告警一次，压缩或终止不生效），真实服务的调用签名已按 `compactIfNeeded(agent, trigger, signal)` / `compactNow(agent, signal, sourceCommandId?)` / `interrupt(sessionId, authority)` 对齐但尚待真实会话验证。
 - 开发任务识别基于工具调用模式匹配；纯文档写操作放行；未知自定义工具/写命令按保守规则处理。
 - `apply_patch` 无法提取路径时按代码写处理。
@@ -140,4 +161,4 @@ node --test test/*.test.mjs
 - 独立评估/审核子agent只读，不自动修改代码；插件无独立 UI 面板（使用内置任务栏与 Team 任务面板）。
 - 实测空转依赖插件进程内观察到的子agent事件；插件重载/漏事件/非正常结束时标记不完整，不伪造比例。
 - 旧流程（无 `evaluation`/`metrics` 字段）可继续 `dev_update` 与 `dev_status`，但不补算评估，指标显示暂无/旧流程。
-- 插件状态默认写在 `<插件目录>/.state`（F 盘），不写 C 盘。
+- 插件状态默认写在 `<插件目录>/.state`（F 盘），不写 C 盘；`subagentHide.stateDir` 解析后位于 C 盘会直接抛错拒绝。

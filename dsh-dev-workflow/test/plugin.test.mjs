@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply, inject, name } from '../index.js'
-import { makeWorld } from './helpers.mjs'
+import { makeWorld, makeTmp } from './helpers.mjs'
 
 function assertValidSchema(node, pathName) {
   if (!node || typeof node !== 'object') return
@@ -42,6 +42,7 @@ test('plugin registers tools, guard, prompt section and turn-stopping listener',
   const world = makeWorld(t)
   apply(world.ctx, {})
   assert.equal(name, 'dsh-dev-workflow')
+  // compaction 只挂在 agent preset 平面，host 平面没有该 provider；声明 inject 会让插件永久 pending
   assert.deepEqual(inject, ['tools', 'systemPrompt', 'subagents', 'agentTeams'])
   assert.deepEqual(world.tools.map((tool) => tool.name), ['dev_plan', 'dev_update', 'dev_status'])
   for (const tool of world.tools) {
@@ -87,4 +88,39 @@ test('plugin registers tools, guard, prompt section and turn-stopping listener',
     'subagent/end',
     'session/event',
   ])
+})
+
+test('plugin apply wires subagent-hide store (non-C-drive stateDir) and skips RPC without connection', (t) => {
+  const world = makeWorld(t)
+  const stateDir = makeTmp(t, 'dsh-dev-workflow-hide-state-')
+  assert.ok(!/^C:/i.test(stateDir))
+  apply(world.ctx, { stateDir, subagentHide: { enabled: true, stateDir, file: 'subagent-hide.json' } })
+  // 无 connection 服务：不注册 RPC channel、不抛错、不新增监听器
+  assert.equal(world.listeners.length, 6)
+  assert.equal(world.logs.filter((line) => /subagent-hide RPC 挂载失败/.test(line)).length, 0)
+})
+
+test('plugin apply registers subagent-hide RPC channel when connection.rpc is available', (t) => {
+  const world = makeWorld(t)
+  const stateDir = makeTmp(t, 'dsh-dev-workflow-hide-rpc-')
+  const channels = []
+  world.ctx.get = ((original) => (name) => {
+    if (name === 'connection') {
+      return {
+        rpc: {
+          handle(channel, handler) {
+            channels.push({ channel, handler })
+            return async () => {}
+          },
+        },
+      }
+    }
+    return original(name)
+  })(world.ctx.get)
+  apply(world.ctx, { stateDir, subagentHide: { enabled: true, stateDir, file: 'subagent-hide.json' } })
+  assert.equal(channels.length, 1)
+  assert.equal(channels[0].channel, '/dsh-dev-workflow')
+  assert.equal(typeof channels[0].handler, 'function')
+  // 监听器数量不因 RPC 注册而变化
+  assert.equal(world.listeners.length, 6)
 })

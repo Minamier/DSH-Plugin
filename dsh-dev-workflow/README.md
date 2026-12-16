@@ -1,6 +1,6 @@
 # dsh-dev-workflow
 
-DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分发前独立评估、预估/实测空转指标、独立测试与审核（最多 3 轮）、代码改动硬拦截、子agent token 守护。
+DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分发前独立评估、预估/实测空转指标、独立测试与审核（最多 3 轮）、代码改动硬拦截、子agent token 守护、隐藏已结束子智能体。
 
 纯问答、只读查询不触发流程；任何修改代码或项目配置的开发任务都会被流程守卫拦截，直到主 agent 调用 `dev_plan` 建立流程。
 
@@ -15,7 +15,7 @@ DSH 开发任务固定流程插件：任务栏进度、智能团队协作、分�
 
 ## 安装与使用
 
-本插件是 host-only bundle，无第三方依赖。源码与开发目录固定为 `F:\DeepseekHarness\dsh-dev-workflow`，用插件管理器安装本地目录（使用绝对路径）：
+本插件是 bundle（宿主插件 + web 客户端插件），无第三方依赖。源码与开发目录固定为 `F:\DeepseekHarness\dsh-dev-workflow`，用插件管理器安装本地目录（使用绝对路径）：
 
 ```js
 plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev-workflow" })
@@ -25,7 +25,9 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 安装冒烟检查：安装或重载后新开一个会话，确认 `dev_plan` / `dev_update` / `dev_status` 三个工具已注册且工具 schema 合法（无 `Invalid schema for function 'dev_plan'` 类报错），并调用一次 `dev_status` 确认可返回「当前没有开发流程」类状态。
 
-> 注意：本插件目前通过单元测试（7 个测试文件共 106 个用例），但**尚未在真实 DSH 会话中完成端到端验证**（评估子agent、Team 任务、独立审核、token 守护的真实联动链路仍需实测）。详见「已知限制」。
+> 注意：本插件目前通过单元测试（8 个测试文件共 126 个用例），但**流程编排、评估、审核的真实 DSH 会话端到端链路**（评估子agent、Team 任务、独立审核、token 守护）尚未完成实测。隐藏子智能体的客户端修复（`inject: ['slots']`）已落入代码并有真实日志证据（修复后 4 次重启 `dsh-dev-workflow: failed` 为 0 条，见 `docs/diagnose-findings.md` 第 8 节）；但**运行态 DOM 与点击验证未完成**（无可用 CDP 端口、`GET /` 401，无法确认按钮/已隐藏 N 实际出现在页面上，见第 8.3 节），尚无目标 UI 的真实截图。下次验证的操作步骤见 `docs/diagnose-findings.md` 第 9 节。详见「已知限制」。
+
+> 排查记录：客户端工厂 export 的 inject 必须声明 slots（inject: ['slots']）。apply(ctx) 里访问 ctx.slots 注册槽位，若 inject 为空，Cordis 会抛 cannot get property "slots" without inject，整个客户端插件 apply 失败、不激活（桌面日志里表现为 dsh-dev-workflow: failed: Error: cannot get property "slots" without inject）。test/subagent-hide.test.mjs 有回归断言防再次退化为 inject: []。
 
 ## 流程总览
 
@@ -49,6 +51,18 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 - `subagent/end` 清理该会话计数；`compaction`/`subagents`/`agents` 服务缺失时告警一次并降级运行，不影响主流程。
 
 配置入口：`cordis.patch.yml` 的 `config.tokenGuard` 段（`cordis.patch.yml` 已写入 `enabled`/`compressAt`/`killAt` 默认值），完整键见 DESIGNER.md 配置表；测试脚本入口为 `package.json` 的 `scripts.test`。
+
+## 隐藏已结束的子智能体
+
+会话面板「子智能体」区块过长的活动列表里，可以把**已结束**的子智能体行隐藏起来，需要时再一键恢复。
+
+- **只隐藏已结束的行**：状态为 `running` / `starting` / `pending` 的行**永远不可隐藏**，即使其 id 被误写进隐藏集合也不会被过滤掉。已结束行（`done`、`failed`、`canceled` 等非运行中状态）在行内操作区渲染「隐藏」眼睛按钮，点一下隐藏。
+- **恢复入口**：区块标题右侧在隐藏数 > 0 时显示「已隐藏 N」按钮，点击恢复该父会话下全部已隐藏的行；恢复后按钮消失（渲染隐藏占位保持挂载）。
+- **纯前端视图过滤**：只决定「展示哪些行」，**不删除任何会话日志、不改 `subagentCatalog`、不改 DSH 自身源码**。行本体通过 `data-dsh-dw-hidden` 属性 + 注入的 CSS（`display:none`）视觉隐藏，驱动组件用 `MutationObserver` 在列表变化时重扫。
+- **按父会话存储**：隐藏集合按当前会话（父会话）`sessionId` 维度保存，互不干扰。
+- **持久化**：优先走宿主 RPC（`ctx.connection.rpc` channel `/dsh-dev-workflow`，端点 `subagent-hide/list|hide|unhide|set`），宿主存到 `<stateDir>/subagent-hide.json`（默认 `<插件目录>/.state/subagent-hide.json`，**拒绝 C 盘路径**，坏 JSON/结构不对时恢复为空表）；无 connection 服务（纯 CLI/headless）时自动降级到浏览器 `localStorage`，键 `dsh-dev-workflow:subagent-hide:<parentId>`。写时两边都写，刷新时以宿主 `list` 返回值为准覆盖本地。当前桌面构建（Desktop 2.0.28-next，无 WebServer 时）宿主 RPC 注册失败（`connection: RPC channels require a WebServer`），会降级 `localStorage`，隐藏集合只落在本浏览器本地（见「已知限制」）。
+
+配置入口：`cordis.patch.yml` 的 `config.subagentHide` 段（`enabled: true`、`file: subagent-hide.json`），完整键见下表。
 
 ## 评估子agent
 
@@ -117,10 +131,15 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 | `tokenGuard.compactionTrigger` | `"pressure"` | 传给 `compactIfNeeded` 的 trigger；仅 `"context-overflow"` 生效，其余值回退 `"pressure"` |
 | `tokenGuard.maxCompressRetries` | `1` | 压缩失败后最多自动重试次数，`0` 表示不重试 |
 | `tokenGuard.compactMinIntervalEvents` | `1` | 压缩失败后至少间隔多少个 `session/event` 再重试（最小 1） |
+| `subagentHide.enabled` | `true` | 是否注册 subagent-hide 的宿主 RPC，且客户端是否可用隐藏功能 |
+| `subagentHide.stateDir` | 环境变量 `DSH_DEV_WORKFLOW_STATE_DIR` 或 `<插件目录>/.state` | 隐藏集合持久化目录；解析后位于 C 盘会直接抛错拒绝（不静默回退） |
+| `subagentHide.file` | `"subagent-hide.json"` | 隐藏集合文件名（可拼接在 `stateDir` 下或给出绝对路径，同样拒绝 C 盘） |
+
+`subagentHide` 下的键也兼容根上的扁平键：`subagentHideDir` / `subagentHideFile`（嵌套写法优先）。`config.stateDir` 作为未显式设置 `subagentHide.stateDir` 时的回退。
 
 `tokenGuard` 下的键也兼容根上的扁平键：`tokenGuardEnabled` / `tokenCompressAt` / `tokenKillAt` / `tokenGuardTrackRoot` / `tokenGuardMaxCompressRetries` / `tokenGuardCompactMinIntervalEvents`（嵌套写法优先）；`compactionTrigger` 仅支持嵌套写法。
 
-状态按根会话 id 持久化为 `<stateDir>/<rootId>.json`（文件名 base64url 编码），插件重启/会话恢复后可继续。
+状态按根会话 id 持久化为 `<stateDir>/<rootId>.json`（文件名 base64url 编码），插件重启/会话恢复后可继续；隐藏集合另存 `<stateDir>/subagent-hide.json`（`{ version: 1, updatedAt, hidden: { "<parentId>": ["<childId>"] } }`），写入用临时文件 + rename 原子替换。
 
 ## 流程约束
 
@@ -132,7 +151,9 @@ plugin_manager({ action: "install_bundle", target: "F:\\DeepseekHarness\\dsh-dev
 
 ## 已知限制
 
-- **尚未完成真实 DSH 会话端到端验证**：目前只有单元测试（7 个文件、106 个用例）通过；真实评估子agent 调用、Team 任务、`subagent/start`/`subagent/end` 事件归属、独立审核以及 token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路尚未在真实 DSH 会话中实测。
+- **流程编排/评估/审核链路尚未在真实 DSH 会话中完成端到端验证**：目前只有单元测试（8 个文件、126 个用例）通过；真实评估子agent调用、Team 任务、`subagent/start`/`subagent/end` 事件归属、独立审核以及 token 守护在真实 `compaction`/`subagents.interrupt` 服务上的压缩与终止链路尚未在真实 DSH 会话中实测。（隐藏子智能体功能：客户端修复已落入代码，修复后重启日志 0 失败；运行态 DOM/点击验证未完成，详见 `docs/diagnose-findings.md` 第 8 节。）
+- **隐藏子智能体的客户端 UI 运行态 DOM/点击验证未完成**：`client.js` 的 slot 渲染、`MutationObserver` 与注入样式关键逻辑只在 vm 中验证过 `__logic`；目前没有可用的 CDP 调试端口（GUI `GET /` 401，两次带 `--remote-debugging-port=9333` 的启动尝试均未生效），无法确认「隐藏」眼睛按钮、`[data-dsh-dw-hidden]`、「已隐藏 N」是否出现在真实页面，也没有目标 UI 的真实截图——现有 `test-artifacts/` 截图均未展开「子智能体」区块或不含本插件按钮。**此项尚未验证 / 待工程确认**；下次按 `docs/diagnose-findings.md` 第 9 节步骤执行。隐藏只影响视图，不删日志。
+- **隐藏集合持久化的已知限制**：本机宿主 `subagent-hide` RPC 因 `connection: RPC channels require a WebServer` 注册失败（修复后的 12:00/12:01/12:17/12:34 启动日志中仍出现，见 `docs/diagnose-findings.md` 第 8.5 节），隐藏集合目前只落浏览器 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`）；刷新/换设备或清本地数据后会丢失；宿主 `<stateDir>/subagent-hide.json` 持久化只有在有 WebServer 的宿主上才会生效。
 - 开发任务识别基于“工具调用是否修改代码/项目配置/执行写命令”的模式匹配；纯 Markdown 等非代码文档写操作放行。
 - 拦截依赖工具名与参数形状（`write`/`edit`/`apply_patch`、`pwsh`/`bash` 等）；未列入的自定义工具或未知写命令按保守规则处理（`apply_patch` 无路径解析时视为代码写）。
 - 自动审核只在主会话本轮结束时触发；未全部完成或有未补齐证据时不会发起审核（首次证据不足提醒一次，再次停轮即终止并如实汇报）。
@@ -152,4 +173,4 @@ node --test "dsh-dev-workflow/test/*.test.mjs"
 
 或在插件目录 `cd F:\DeepseekHarness\dsh-dev-workflow; node --test test/*.test.mjs`，也可 `npm test --prefix "F:\DeepseekHarness\dsh-dev-workflow"`（等价于 `package.json` 的 `scripts.test`）。单独跑部分文件：`node --test test/token-guard.test.mjs test/plugin.test.mjs`。
 
-当前用例数合计 106 个：shell 4、guards 9、evaluate 38、metrics 16、workflow 17、plugin 1、token-guard 21（Node v24.22.3 实测 `tests 106 / pass 106 / fail 0`）。
+当前用例数合计 126 个：shell 4、guards 9、evaluate 38、metrics 16、workflow 17、plugin 3、token-guard 21、subagent-hide 18（Node v24.22.3 实测 `tests 126 / pass 126 / fail 0`）。

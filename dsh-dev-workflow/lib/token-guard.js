@@ -8,6 +8,12 @@
  *     并把 compressed 置为 true；之后累计窗口再次增长到 compressAt 才会再次压缩。
  *   - 累计 >= killAt（默认 2500000）：立即 interrupt 终止该会话；authority 优先用真实祖先
  *     （{kind:'ancestor', agent: rootAgent}），拿不到安全祖先时回退 {kind:'user'}。
+ *     **前置条件**：只有 compaction 服务可用（能真正执行 2M 压缩）时才允许 kill；
+ *     compaction 不可用（如宿主启动时尚未就绪、没有 compactIfNeeded/compactNow 方法）时
+ *     压缩无法生效，此时直接 kill 会杀掉正在执行的任务，因此跳过 kill、仅告警一次，
+ *     等后续事件里重新解析到 compaction 服务后再恢复正常 kill 行为。
+ *   - compaction 服务按需解析：createTokenGuard 时可能为空（apply 阶段服务尚未就绪），
+ *     每次 evaluate()/compress() 用到时若仍为空会重新 serviceFrom(ctx,'compaction') 取一次并缓存。
  *
  * 计量口径：
  *   - entry.tokens 表示「当前累计窗口」的 token 数（未压缩累计 - 已压缩掉的部分）。
@@ -142,16 +148,83 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+function hasCompactionMethod(service) {
+  return !!service && (typeof service.compactIfNeeded === 'function' || typeof service.compactNow === 'function')
+}
+
 export function createTokenGuard(options = {}) {
   const ctx = options.ctx
   const config = normalizeTokenGuardConfig(options.config)
   const logger = options.logger || (typeof ctx?.logger === 'function' ? ctx.logger('dsh-dev-workflow') : undefined)
-  const compactionService = serviceFrom(ctx, 'compaction', options.compaction)
-  const subagentsService = serviceFrom(ctx, 'subagents', options.subagents)
+  // compaction 服务不要在 createTokenGuard 时取一次就永久缓存（apply 阶段可能拿到 null/undefined）：
+  // 保留当前值，用到时用 resolveHostCompaction()/resolveCompactionFor() 按需重新解析并赋回。
+  let compactionService = serviceFrom(ctx, 'compaction', options.compaction)
+  let subagentsService = serviceFrom(ctx, 'subagents', options.subagents)
   const agentsService = serviceFrom(ctx, 'agents', options.agents)
   const tokenMeterService = serviceFrom(ctx, 'tokenMeter', options.tokenMeter)
   const state = new Map()
   const warned = new Set()
+
+  /**
+   * 从 host 平面的 ctx 按需解析 compaction 服务：缓存为空时重新 serviceFrom(ctx,'compaction') 取一次并赋回。
+   * 注意：真实宿主里 compaction-basic 只挂在各 agent preset 平面，host 平面通常取不到；
+   * 取不到或无方法时由 resolveCompactionFor() 继续从目标 agent 的 scoped ctx（agent.ctx）解析。
+   */
+  function resolveHostCompaction() {
+    if (!compactionService) {
+      const found = serviceFrom(ctx, 'compaction')
+      if (found) compactionService = found
+    }
+    return compactionService
+  }
+
+  /** 从目标 agent 的 scoped context（agent.ctx）解析 compaction 服务；不同 agent 可能各有实例，不写回全局缓存。 */
+  function compactionFromAgent(agent) {
+    if (!agent || typeof agent !== 'object') return undefined
+    const scoped = agent.ctx
+    if (!scoped || typeof scoped !== 'object') return undefined
+    // 与 serviceFrom 同理：先走显式 ctx.get，再 try/catch 读属性
+    // （cordis 未 inject 时读属性会抛 `cannot get property "compaction" without inject`）。
+    if (typeof scoped.get === 'function') {
+      try {
+        const found = scoped.get('compaction')
+        if (found) return found
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const found = scoped.compaction
+      if (found) return found
+    } catch {
+      // ignore
+    }
+    return undefined
+  }
+
+  /**
+   * 解析 evaluate()/compress() 共用的 compaction 服务：
+   *   1) host 平面缓存/按需 serviceFrom(ctx,'compaction')（兼容旧测试 stub）；
+   *   2) 取不到或无 compactIfNeeded/compactNow 方法时，从目标 agent 的 scoped ctx 取。
+   * agent 来源与 resolveAgentContext 一致：entry.agent ?? resolveAgent(undefined, session)。
+   */
+  function resolveCompactionFor(entry, session) {
+    const host = resolveHostCompaction()
+    if (hasCompactionMethod(host)) return host
+    const agent = entry?.agent ?? resolveAgent(undefined, session)
+    const scoped = compactionFromAgent(agent)
+    if (hasCompactionMethod(scoped)) return scoped
+    return host || scoped
+  }
+
+  /** subagents 同理：apply 阶段可能为空，kill 时若为空则重新解析一次。 */
+  function resolveSubagents() {
+    if (!subagentsService) {
+      const found = serviceFrom(ctx, 'subagents')
+      if (found) subagentsService = found
+    }
+    return subagentsService
+  }
 
   function log(level, message) {
     try {
@@ -171,7 +244,7 @@ export function createTokenGuard(options = {}) {
   if (config.enabled) {
     if (!compactionService) {
       warnOnce('missing-compaction', 'token-guard: 未找到 compaction 服务（ctx.get("compaction") 为空），2M 压缩将无法生效')
-    } else if (typeof compactionService.compactIfNeeded !== 'function' && typeof compactionService.compactNow !== 'function') {
+    } else if (!hasCompactionMethod(compactionService)) {
       warnOnce('missing-compaction-methods', 'token-guard: compaction 服务没有可用的 compactIfNeeded/compactNow 方法')
     }
     if (!subagentsService || typeof subagentsService.interrupt !== 'function') {
@@ -209,12 +282,12 @@ export function createTokenGuard(options = {}) {
   function resolveAgent(info, session) {
     if (info?.agent) return info.agent
     if (session?.agent) return session.agent
-    try {
-      const id = info?.id ?? info?.agentId ?? sessionIdOfSession(session)
-      if (id && agentsService && typeof agentsService.get === 'function') {
-        const agent = agentsService.get(id)
-        if (agent) return agent
-      }
+      try {
+        const id = info?.id ?? info?.agentId ?? sessionIdOfSession(session)
+        if (id && agentsService && typeof agentsService.get === 'function') {
+          const agent = agentsService.get(id)
+          if (agent) return agent
+        }
     } catch {
       // ctx.agents 可选
     }
@@ -375,7 +448,15 @@ export function createTokenGuard(options = {}) {
 
   function evaluate(entry, session, event) {
     if (!entry || entry.killed) return
+    // 每次评估前按需解析 compaction 服务：apply 时拿不到、后续就绪的情况在这里恢复
+    const compaction = resolveCompactionFor(entry, session)
     if (entry.tokens >= config.killAt) {
+      // compaction 不可用时跳过 kill：压缩无法生效时终止会话会直接杀掉正在执行的任务。
+      // 仅在首次告警一次，等后续事件重新解析到 compaction 服务后再恢复正常 kill。
+      if (!hasCompactionMethod(compaction)) {
+        warnOnce('kill-skipped-no-compaction', `token-guard: 会话 ${entry.sessionId} 当前窗口 token ${entry.tokens} 达到终止阈值 ${config.killAt}，但 compaction 服务不可用（压缩无法生效），已跳过本次 interrupt 终止；等 compaction 服务就绪后再执行`)
+        return
+      }
       kill(entry, session, event)
       return
     }
@@ -421,7 +502,8 @@ export function createTokenGuard(options = {}) {
   }
 
   function compress(entry, session, event) {
-    if (!compactionService) {
+    const compaction = resolveCompactionFor(entry, session)
+    if (!compaction) {
       entry.failedAtEventCount = entry.eventCount
       entry.compressRetries += 1
       log('warn', `token-guard: 会话 ${entry.sessionId} 达到压缩阈值 ${config.compressAt}，但 compaction 服务不可用，本次跳过（未标记已压缩）`)
@@ -446,7 +528,7 @@ export function createTokenGuard(options = {}) {
 
     const invoke = (methodName, args) => {
       try {
-        const maybe = compactionService[methodName](...args)
+        const maybe = compaction[methodName](...args)
         if (maybe && typeof maybe.then === 'function') {
           maybe.then(onSuccess, onFailure)
         } else {
@@ -462,10 +544,10 @@ export function createTokenGuard(options = {}) {
     // 真实签名：
     //   compactIfNeeded(agent: {session, options, ...}, trigger: 'pressure'|'context-overflow', signal: AbortSignal)
     //   compactNow(agent: {session, options, runMaintenance}, signal: AbortSignal, sourceCommandId?)
-    if (typeof compactionService.compactIfNeeded === 'function') {
+    if (typeof compaction.compactIfNeeded === 'function') {
       return invoke('compactIfNeeded', [agentCtx, config.compactionTrigger, controller.signal])
     }
-    if (typeof compactionService.compactNow === 'function') {
+    if (typeof compaction.compactNow === 'function') {
       return invoke('compactNow', [agentCtx, controller.signal])
     }
     entry.compressInFlight = false
@@ -511,8 +593,9 @@ export function createTokenGuard(options = {}) {
       ? { kind: 'ancestor', agent: ancestor }
       : { kind: 'user' }
     try {
-      if (subagentsService && typeof subagentsService.interrupt === 'function') {
-        subagentsService.interrupt(target, authority)
+      const subagents = resolveSubagents()
+      if (subagents && typeof subagents.interrupt === 'function') {
+        subagents.interrupt(target, authority)
       } else {
         log('warn', `token-guard: 没有可用的 subagents.interrupt，无法终止会话 ${entry.sessionId}`)
       }

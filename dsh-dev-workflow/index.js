@@ -5,6 +5,10 @@ import { registerTokenGuard } from './lib/token-guard.js'
 import { registerSubagentHideRpc } from './lib/subagent-hide-rpc.js'
 
 export const name = 'dsh-dev-workflow'
+// 不要声明 compaction：compaction-basic 只挂载在各 agent preset 平面（presets/*.patch.yml 的
+// `cordis:group id:compaction`），host 平面没有该 provider。声明 inject: compaction 会让插件在真实宿主中
+// 永久 pending（waiting for service: compaction），整个插件失效。token-guard 改为按需从
+// 目标 agent 的 scoped context（agent.ctx）解析 compaction 服务。
 export const inject = ['tools', 'systemPrompt', 'subagents', 'agentTeams']
 
 const RULES = [

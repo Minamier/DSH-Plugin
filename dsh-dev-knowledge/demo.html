@@ -1476,7 +1476,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 
 </style>
 </head>
-<body>
+<body data-panel="1">
 <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
   <symbol id="i-library" viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></symbol>
   <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
@@ -1873,7 +1873,13 @@ function baseById(id) {
   return state.bases.find(b => b.id === id) || null;
 }
 function categoriesOf() {
-  return state.bases.filter(b => b.kind === 'category');
+  // 首页固定只显示三张类目卡（规则 → 方案 → 应用，用户 2026-12-16 约定）：
+  // 服务端 buildDemoData 已过滤 welcome 并固定顺序；这里再兜一次底 —— 固定三卡按固定顺序，
+  // 非固定 id 的库（如测试里的 base）照常显示在末尾，不吞真实数据。
+  const cats = state.bases.filter(b => b.kind === 'category');
+  const fixed = ['rules', 'solutions', 'apps'].map(id => cats.find(b => b.id === id)).filter(Boolean);
+  const rest = cats.filter(b => !['rules', 'solutions', 'apps'].includes(b.id));
+  return fixed.concat(rest);
 }
 function currentBase() {
   return state.baseId ? baseById(state.baseId) : null;
@@ -4435,9 +4441,11 @@ function bindStaticEvents() {
   state.tocOpen = tryGet('zssd-demo-toc') !== '0';
   const savedTheme = tryGet('zssd-demo-theme');
   applyTheme(savedTheme === 'light' ? 'light' : 'dark');
-  if (!location.hash) {
-    try { history.replaceState(null, '', '#home'); } catch (err) { location.hash = '#home'; }
-  }
+  // 不再用 history.replaceState(null, '', '#home') 把无 hash 的 URL 改写成 #home。
+  // parseHash() 对空 hash 已返回 { page: 'home' }，直接 applyRoute(parseHash()) 就显示首页三大类目卡片。
+  // 在真实宿主的同源 iframe 里 replaceState 改 URL 可能触发 iframe 重新加载回无 hash 地址，
+  // 再进 initDemo 又改一次 → 无限重载，首页卡片永远显示不出来（file:// 下地址栏只停在无 hash 也一样）。
+  // 保留 file:// 默认 #home 页面与其它逻辑；hashchange 监听照旧处理后续路由。
   bindStaticEvents();
   applyRoute(parseHash());
 })();

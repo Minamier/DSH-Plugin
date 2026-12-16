@@ -32,6 +32,23 @@
  *   做法：取第一个 route 计算费用，并在 dd 的 title（悬停提示）里明确写出
  *   「多模型合计，按第一个模型单价估算」；不静默算错。找不到 route（routes 缺失）时同理按
  *   default 回退价，并在 title 说明「未标明模型，按默认价格估算」。
+ *
+ * 兜底胶囊（composer dock，见第 5 节）：
+ *   官方 UsagePill 在 usage===undefined 或 billedInputTokens+outputTokens===0 时 return null，
+ *   此时 dock 里根本没有 [data-composer-stat="usage"]，用户的「花费」行也就无处注入。
+ *   因此扫描时检测 div[data-composer-dock] 内是否已有官方 usage 胶囊：
+ *     - 没有 → 向 dock 插入一个自绘「用量」胶囊（data-cost-tips-pill 标记），点击打开自绘弹层
+ *       （role="dialog"，两列 dl，含 token 明细与「花费」行，复用本文件的 parseUsageDl /
+ *       quoteParsedUsage 与价格表）。数据源有两级：
+ *         1) 官方胶囊弹层里已有的 dl（DOM 解析，首选）；
+ *         2) ctx.sessions（session-controller 的 ISessions）：当官方 UsagePill 因
+ *            usage===undefined 或 billedInputTokens+outputTokens===0 而不渲染时，从
+ *            sessions.list 的主会话（retainedBy.mainView>0）projectionValues.tokenUsage
+ *            直接读取；拿不到再用 projectionsBySession / binding().session.projections
+ *            .faceOf('tokenUsage') / 节流 refreshProjections(id) 补；子会话（subagentCatalog
+ *            中 mode!=='external'，按 id 去重递归）单独汇总成「子 agent 用量」行。
+ *            两者都拿不到时才显示「暂无用量」与「花费 未知」，不强造数字。
+ *     - 已出现（或我们自己插入的胶囊自带弹层 dl）→ 移除我们的兜底胶囊与弹层（幂等）。
  */
 
 window.__ModuleLoader__.load({
@@ -49,6 +66,10 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------------
 
     const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+    /** 运行时元素常量：按属性选择器找元素，测试里可用替代实现驱动同一逻辑。 */
+    let documentRef = typeof document !== 'undefined' ? document : null;
+    let bodyRef = documentRef && documentRef.body ? documentRef.body : null;
 
     /** 把数字或数字字符串解析成有限的非负数；非法返回 null。 */
     function toPrice(value) {
@@ -456,6 +477,215 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------------------------------------------------------------
+    // 3b) 会话用量数据源：ctx.sessions（session-controller 的 ISessions）
+    //     仅在官方 UsagePill 不渲染 / 官方弹层没有数字时作为数据来源，DOM 解析仍是首选。
+    // ---------------------------------------------------------------------
+
+    // 节流次数：不相等即触发 refreshProjections（每个 session 最多一次），防止每轮扫描打 RPC。
+    const projectedRefreshLog = new Map();
+    // 兜底胶囊按钮上显示的总 token 数（数值未变时避免重复写 DOM/触发 MutationObserver）
+    let sessionUsageCache = null;
+
+    /**
+     * 读投影里的 tokenUsage：
+     *   1) list 快照的 byId[id].projectionValues.tokenUsage
+     *   2) projectionsBySession[id].values.tokenUsage（ISessions 上的旁路投影表）
+     * @param {object} sessions
+     * @param {object} [state] list.getSnapshot() 结果（可缺省，缺省时内部再取）
+     * @param {string} id
+     */
+    function usageFromProjection(sessions, id, state) {
+      if (!sessions || !id) return { usage: null, model: '' };
+      try {
+        const snap = state || (sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot() : null);
+        const byId = (snap && snap.byId) || {};
+        const entry = byId[id];
+        const pv = (entry && entry.projectionValues && entry.projectionValues.tokenUsage)
+          || (sessions.projectionsBySession && sessions.projectionsBySession[id]
+            && sessions.projectionsBySession[id].values
+            && sessions.projectionsBySession[id].values.tokenUsage);
+        return { usage: pv || null, model: (entry && entry.model) || '' };
+      } catch {
+        return { usage: null, model: '' };
+      }
+    }
+
+    /** 节流调用 refreshProjections(id)：同一 session 整个生命周期只请求一次（失败后不再重复轰炸）。 */
+    function refreshProjectionsThrottled(sessions, id) {
+      if (!sessions || !id || typeof sessions.refreshProjections !== 'function') return;
+      if (projectedRefreshLog.has(id)) return;
+      projectedRefreshLog.set(id, true);
+      try {
+        const p = sessions.refreshProjections(id);
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch { /* ignore */ }
+    }
+
+    /** 尝试 binding(id).session.projections.faceOf('tokenUsage').getSnapshot()。 */
+    function usageFromBinding(sessions, id) {
+      if (!sessions || !id || typeof sessions.binding !== 'function') return null;
+      try {
+        const binding = sessions.binding(id);
+        const face = binding && binding.session && binding.session.projections
+          && typeof binding.session.projections.faceOf === 'function'
+          ? binding.session.projections.faceOf('tokenUsage') : null;
+        const snapshot = face && typeof face.getSnapshot === 'function' ? face.getSnapshot() : null;
+        return snapshot || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /** 取主会话（retainedBy.mainView > 0）的 projectionValues.subagentCatalog，没有则退回 byId 中带 parentId === mainId 的项。 */
+    function subagentIdsFrom(sessions, mainId) {
+      if (!sessions || !mainId) return [];
+      try {
+        const state = sessions.list.getSnapshot();
+        const byId = (state && state.byId) || {};
+        const mainEntry = byId[mainId];
+        const ids = [];
+        const seen = new Set([mainId]);
+        const push = (child) => {
+          if (!child || !child.id || child.mode === 'external' || seen.has(child.id)) return;
+          seen.add(child.id);
+          ids.push(child.id);
+        };
+        const catalog = mainEntry && mainEntry.projectionValues && mainEntry.projectionValues.subagentCatalog;
+        if (Array.isArray(catalog)) {
+          for (const child of catalog) push(child);
+        } else {
+          for (const key of Object.keys(byId)) {
+            const child = byId[key];
+            if (child && child.parentId === mainId) push(child);
+          }
+        }
+        return ids;
+      } catch {
+        return [];
+      }
+    }
+
+    /** 全 0（或主会话空）视为没有可展示的用量。 */
+    function helperNoUsage(summary) {
+      return !summary || !summary.total || summary.total <= 0;
+    }
+
+    /**
+     * 从 ctx.sessions 读取主会话与子会话的 token 用量。
+     * 数据源优先级：retainedBy.mainView>0 的主会话 → 任一有 tokenUsage 的会话 → 空。
+     * @returns {{main: object|null, mainModel: string, subagents: Array<object>, subagentCount: number, subagentsEstimated: boolean} | null}
+     *   拿不到任何会话（无 ctx.sessions / 无 list 快照）返回 null；拿到了但没用量时 main 为 null。
+     */
+    function readSessionUsage(sessions) {
+      if (!sessions) return null;
+      try {
+        const list = sessions.list;
+        if (!list || typeof list.getSnapshot !== 'function') return null;
+        const state = list.getSnapshot();
+        if (!state || !isObject(state)) return null;
+        const byId = state.byId || {};
+        const ids = Array.isArray(state.ids) ? state.ids : Object.keys(byId);
+        let entry = null;
+        for (const id of ids) {
+          const candidate = byId[id];
+          if (!candidate) continue;
+          if (candidate.retainedBy && (candidate.retainedBy.mainView || 0) > 0) {
+            entry = candidate;
+            break;
+          }
+        }
+        if (!entry) {
+          for (const id of ids) {
+            const candidate = byId[id];
+            if (!candidate) continue;
+            const usage = usageFromProjection(sessions, id, state).usage;
+            if (usage !== undefined && usage !== null) {
+              entry = candidate;
+              break;
+            }
+          }
+        }
+        if (!entry) return null;
+        const mainId = entry.id || ids[0];
+        let main = usageFromProjection(sessions, mainId, state).usage;
+        let mainModel = (entry && entry.model) || '';
+        if (!main) {
+          const fromBinding = usageFromBinding(sessions, mainId);
+          if (fromBinding) main = fromBinding;
+        }
+        if (!main) refreshProjectionsThrottled(sessions, mainId);
+
+        // 子会话：subagentCatalog（mode!=='external'）里的 child，按 id 去重递归
+        const visited = new Set([mainId]);
+        const queue = [];
+        for (const qid of subagentIdsFrom(sessions, mainId)) {
+          visited.add(qid);
+          queue.push(qid);
+        }
+        const subagents = [];
+        while (queue.length > 0) {
+          const childId = queue.shift();
+          const found = usageFromProjection(sessions, childId, state);
+          if (!found.usage) {
+            const fromBindingChild = usageFromBinding(sessions, childId);
+            if (fromBindingChild) found.usage = fromBindingChild;
+          }
+          if (!found.usage) refreshProjectionsThrottled(sessions, childId);
+          if (found.usage) {
+            subagents.push({ id: childId, usage: found.usage, model: found.model || '' });
+          }
+          // 递归：child 自身也可能带 subagentCatalog
+          const childEntry = byId[childId];
+          const childCatalog = childEntry && childEntry.projectionValues && childEntry.projectionValues.subagentCatalog;
+          if (Array.isArray(childCatalog)) {
+            for (const grand of childCatalog) {
+              if (grand && grand.id && grand.mode !== 'external' && !visited.has(grand.id)) {
+                visited.add(grand.id);
+                queue.push(grand.id);
+              }
+            }
+          }
+        }
+        return { main: main || null, mainModel, subagents, subagentsEstimated: true };
+      } catch {
+        return null;
+      }
+    }
+
+    /** 四桶求和（null/非法视为 0）。 */
+    function bucketTotal(usage) {
+      if (!isObject(usage)) return 0;
+      const pick = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+      return pick(usage.uncachedInputTokens) + pick(usage.cacheReadTokens)
+        + pick(usage.cacheWriteTokens) + pick(usage.outputTokens);
+    }
+
+    /** 把 token 总量格式化成像官方胶囊的「139K tok」。 */
+    function formatCompactTokens(total) {
+      if (typeof total !== 'number' || !Number.isFinite(total) || total < 0) return '0';
+      if (total >= 1_000_000) {
+        const value = total / 1_000_000;
+        return (value >= 100 ? Math.round(value) : (Math.round(value * 10) / 10)).toString() + 'M';
+      }
+      if (total >= 1_000) return Math.round(total / 1_000) + 'K';
+      return String(Math.round(total));
+    }
+
+    /** 会话用量汇总（主会话 + 子会话），供兜底胶囊按钮文本与弹层使用。 */
+    function summarizeSessionUsage(snapshot, prices) {
+      if (!snapshot || !snapshot.main) return null;
+      const subagents = Array.isArray(snapshot.subagents) ? snapshot.subagents : [];
+      const subagentTotal = subagents.reduce((acc, item) => acc + bucketTotal(item.usage), 0);
+      const total = bucketTotal(snapshot.main) + subagentTotal;
+      return {
+        mainTotal: bucketTotal(snapshot.main),
+        subagentTotal,
+        total,
+        subagentCount: subagents.length,
+        text: formatCompactTokens(total),
+      };
+    }
+    // ---------------------------------------------------------------------
     // 4) DOM 注入：MutationObserver + 幂等追加/更新 dt/dd
     // ---------------------------------------------------------------------
 
@@ -471,6 +701,10 @@ window.__ModuleLoader__.load({
 
     // 当前生效的注入文档单例（apply 时创建，effect dispose 时清理）
     let injector = null;
+    // 当前生效的兜底胶囊状态（apply 时创建，effect dispose 时清理）；未 mount 时为 null
+    let fallbackState = null;
+    // 当前 apply 拿到的 ctx.sessions（session-controller 服务；可能不存在）；dispose 时清空
+    let sessionsRef = null;
 
     /** 取当前生效的 UI 文案（按页面/弹层语言自适应，默认中文）。 */
     function uiText(dl) {
@@ -479,7 +713,8 @@ window.__ModuleLoader__.load({
       const lang = (parsed && parsed.lang) || currentLang();
       const strings = (lang && lang.startsWith('en')) ? {
         label: 'Cost', unknown: 'Unknown', loading: 'Calculating…',
-      } : { label: '花费', unknown: '未知', loading: '计算中…' };
+        subagent: 'Subagent usage',
+      } : { label: '花费', unknown: '未知', loading: '计算中…', subagent: '子 agent 用量' };
       return strings;
     }
 
@@ -496,14 +731,42 @@ window.__ModuleLoader__.load({
       return 'zh';
     }
 
-    /** 在 dl 的直接子节点里找带我们标记的 dt/dd（不用 :scope，兼容性更好）。 */
-    function findDirectChild(dl, tagName, selector) {
+    /** 兜底胶囊的 CSS 变量回退文案（按页面语言）。 */
+    function fallbackStrings() {
+      const lang = currentLang();
+      if (lang && (lang.startsWith('en') || lang.startsWith('ja') || lang.startsWith('es')
+        || lang.startsWith('fr') || lang.startsWith('de') || lang.startsWith('ru') || lang.startsWith('pt'))) {
+        return {
+          label: 'Usage', title: 'Session usage', empty: 'No token usage data yet',
+          cost: 'Cost', unknown: 'Unknown', loading: 'Calculating…',
+          mainUsage: 'Session usage (main)',
+          subagentUsage: (count) => 'Subagent usage (' + count + ' sub-session' + (count === 1 ? '' : 's') + ')',
+          subagentEstimate: 'Estimated at default price (subagent model unknown)',
+          model: 'Provider / model', input: 'Uncached input', cacheRead: 'Cached input',
+          cacheWrite: 'Cache write', output: 'Output',
+        };
+      }
+      return {
+        label: '用量', title: '会话用量', empty: '暂无 token 用量数据',
+        cost: '花费', unknown: '未知', loading: '计算中…',
+        mainUsage: '会话用量（主会话）',
+        subagentUsage: (count) => '子 agent 用量（' + count + ' 个子会话）',
+        subagentEstimate: '按默认单价估算（子会话模型未知）',
+        model: '提供方 / 模型', input: '未缓存输入', cacheRead: '缓存读取',
+        cacheWrite: '缓存写入', output: '输出',
+      };
+    }
+
+    /** 在 dl 的直接子节点里找带我们标记的 dt/dd（不用 :scope，兼容性更好）。
+     *  value 可选：只匹配 data-cost-tips-line 等于该值的行（避免把 subagent 行当成花费行）。 */
+    function findDirectChild(dl, tagName, selector, value) {
       const children = dl.children;
       if (!children) return null;
+      const matchValue = (node) => value === undefined || (node.getAttribute && node.getAttribute(LINE_MARK) === value);
       for (let i = 0; i < children.length; i += 1) {
         const node = children[i];
         if (node && node.tagName === tagName && node.hasAttribute && node.hasAttribute(LINE_MARK)) {
-          return node;
+          if (matchValue(node)) return node;
         }
       }
       // 兼容老环境：有 querySelector 但没有 :scope —— 退化为 querySelectorAll 过滤直接子节点
@@ -511,7 +774,7 @@ window.__ModuleLoader__.load({
         try {
           const candidates = dl.querySelectorAll(selector);
           for (let i = 0; i < candidates.length; i += 1) {
-            if (candidates[i].parentNode === dl) return candidates[i];
+            if (candidates[i].parentNode === dl && matchValue(candidates[i])) return candidates[i];
           }
         } catch { /* ignore */ }
       }
@@ -545,8 +808,8 @@ window.__ModuleLoader__.load({
         const prices = pricesState.status === 'ready' ? pricesState.prices : null;
 
         // 找到/创建我们的 dt 与 dd（按直接子节点匹配，兼容没有 :scope 的环境）
-        let dt = findDirectChild(dl, 'DT', DT_SELECTOR);
-        let dd = findDirectChild(dl, 'DD', DD_SELECTOR);
+        let dt = findDirectChild(dl, 'DT', DT_SELECTOR, '1');
+        let dd = findDirectChild(dl, 'DD', DD_SELECTOR, '1');
         const texts = uiText(dl);
         if (!dt) {
           dt = dl.ownerDocument.createElement('dt');
@@ -567,9 +830,17 @@ window.__ModuleLoader__.load({
         // 标签随弹层语言更新（dl 换语言重渲染时我们的 dt 也可能被保留）
         if (dt.textContent !== texts.label) dt.textContent = texts.label;
 
+        // 弹层若就是我们的兜底弹层（中间夹着子 agent 行等自定义行），整体交给 renderFallbackDl 重写，
+        // 避免只跑单行逻辑把它们清掉或把子 agent 行误当「花费」行。
+        if (dl.getAttribute && dl.getAttribute('data-cost-tips-panel-dl') === '1') {
+          renderPanelDl(dl, fallbackStrings());
+          return finish(true);
+        }
+
         // 计算并更新文本
         let display = texts.unknown;
         let title = '';
+        let turnEmpty = false;
         if (prices && parsed.hasAnyBucket) {
           const quoted = quoteParsedUsage(parsed, prices);
           if (quoted.text !== null) {
@@ -578,6 +849,10 @@ window.__ModuleLoader__.load({
           }
         } else if (pricesState.status === 'loading') {
           display = texts.loading;
+        } else {
+          // 没有任何可解析的 token 桶（「本轮没有用量」的弹层）：标记出来，
+          // 避免「本轮用量」弹层把会话级子 agent 合计错当本轮数据展示。
+          turnEmpty = true;
         }
         if (dd.textContent !== display) dd.textContent = display;
         if (title) {
@@ -585,13 +860,134 @@ window.__ModuleLoader__.load({
         } else if (dd.hasAttribute('title')) {
           dd.removeAttribute('title');
         }
-        dt.setAttribute('data-cost-tips-label', 'cost');
-        return finish(true);
+        if (turnEmpty) {
+          if (dl.getAttribute('data-cost-tips-turn-empty') !== '1') dl.setAttribute('data-cost-tips-turn-empty', '1');
+        } else if (dl.hasAttribute('data-cost-tips-turn-empty')) {
+          dl.removeAttribute('data-cost-tips-turn-empty');
+        }
+        dt.setAttribute('data-cost-tips-label', 'cost');        return finish(true);
       } catch {
         return finish(false);
       }
     }
 
+    /**
+     * 官方胶囊弹层（session-stats dl）与「本轮用量」弹层（turn dl）里各补一行「子 agent 用量」
+     * （若有子会话用量）。已存在的子 agent 行按 data-cost-tips-line="subagent" 识别并更新；
+     * 没有子会话时不占位。
+     * @param {Element} dl
+     * @param {{subagent?: string}} texts
+     * @param {boolean} [turnOnly] 只处理「本轮用量」弹层里的行：可见性另行守住，
+     *   不随主会话卸载从 session-stats 行里删（两个弹层各自独立判断）。
+     */
+    function applySubagentLineToDl(dl, texts, turnOnly) {
+      if (!dl || !dl.children) return;
+      // 判断节点是否在「本轮用量」弹层里：真实 DOM 用 closest；测试 stub 没有 closest，
+      // 退化为沿 parentNode 上溯找带 data-turn-usage-details 的祖先（与真实 DOM 同语义）。
+      const isTurnOrAncestor = (node) => {
+        let cursor = node;
+        let guard = 0;
+        while (cursor && guard < 64) {
+          guard += 1;
+          if (cursor.hasAttribute && cursor.hasAttribute && typeof cursor.getAttribute === 'function') {
+            if (cursor.getAttribute('data-turn-usage-details') !== null) return true;
+          }
+          if (typeof cursor.closest === 'function') {
+            try {
+              if (cursor.closest(TURN_DL_SELECTOR)) return true;
+            } catch { /* ignore */ }
+          }
+          cursor = cursor.parentNode || null;
+        }
+        return false;
+      };
+      const snapshot = readSessionUsage(sessionsRef);
+      // 按「本轮用量」弹层归属分流：turn 里的子 agent 行只由 turn dl 增删，
+      // session-stats 里的行只由该弹层增删（调外层时各自独立）。
+      const ownedSubagentLine = (node) => {
+        if (!node || typeof node.getAttribute !== 'function' || node.getAttribute(LINE_MARK) !== 'subagent') return false;
+        return isTurnOrAncestor(node) === Boolean(turnOnly);
+      };
+      let dt = null;
+      let dd = null;
+      for (let i = 0; i < dl.children.length; i += 1) {
+        const node = dl.children[i];
+        if (!ownedSubagentLine(node)) continue;
+        if (node.tagName === 'DT') dt = node; else if (node.tagName === 'DD') dd = node;
+      }
+      // 本轮用量行：沿用官方 turn dl 的语言（中/英），回退页面语言。
+      const parsed = turnOnly ? parseUsageDl(dl) : null;
+      const turnLang = (parsed && parsed.lang) || currentLang();
+      const labelOf = () => {
+        if (turnOnly) {
+          return (turnLang && turnLang.startsWith('en')) ? 'Subagent usage' : '子 agent 用量';
+        }
+        return (texts && texts.subagent) || '子 agent 用量';
+      };
+      const subagents = snapshot && Array.isArray(snapshot.subagents) ? snapshot.subagents : [];
+      if (subagents.length === 0) {
+        if (dt && dt.parentNode) dt.parentNode.removeChild(dt);
+        if (dd && dd.parentNode) dd.parentNode.removeChild(dd);
+        return;
+      }
+      if (turnOnly && dl.getAttribute && dl.getAttribute('data-cost-tips-turn-empty') === '1') {
+        // 「本轮没有用量」的弹层不显示子 agent 合计行（无本轮数据时不误导；等官方数据出现再补）。
+        if (dt && dt.parentNode) dt.parentNode.removeChild(dt);
+        if (dd && dd.parentNode) dd.parentNode.removeChild(dd);
+        return;
+      }
+      const doc = dl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (!doc) return;
+      // 先找好插入位置（「花费」行之前；没有花费行则放末尾），再创建并插入，避免 append 两次
+      const costDt = findDirectChild(dl, 'DT', DT_SELECTOR, '1');
+      // 幂等：已有子 agent 行时只更新文本并保证顺序在「花费」行之前，
+      // 不新建、不挪动——避免旧行残留或重复插入导致 dt 数量 > 1。
+      // 说明：DOM 上按 LINE_MARK 直接比对而不是用 getAttribute（测试 stub 的 hasAttribute/getAttribute
+      // 语义与真实 DOM 不一致时也能工作）。
+      if (dt && dd) {
+        // nextSibling 在真实 DOM 与 stub 里不一定有；没有时退化为按 children 顺序判断。
+        const nextOf = (node) => {
+          if (typeof node.nextSibling !== 'undefined') return node.nextSibling;
+          const idx = dl.children ? dl.children.indexOf(node) : -1;
+          return idx >= 0 ? (dl.children[idx + 1] || null) : null;
+        };
+        if (costDt && dt.parentNode === dl && dd.parentNode === dl) {
+          try {
+            if (nextOf(dt) !== dd) dl.insertBefore(dt, dd);
+            if (nextOf(dd) !== costDt) dl.insertBefore(dd, costDt);
+          } catch { /* ignore */ }
+        }
+        const label0 = labelOf();
+        const subTotal0 = subagents.reduce((acc, item) => acc + bucketTotal(item.usage), 0);
+        const text0 = label0 + '：' + subTotal0.toLocaleString('en-US') + ' tok（' + subagents.length + ' 个子会话）';
+        if (dt.textContent !== label0) dt.textContent = label0;
+        if (dd.textContent !== text0) dd.textContent = text0;
+        return;
+      }
+      const ref = costDt && costDt.parentNode === dl ? costDt : null;
+      const createdDt = !dt;
+      const createdDd = !dd;
+      if (createdDt) {
+        dt = doc.createElement('dt');
+        dt.setAttribute(LINE_MARK, 'subagent');
+      }
+      if (createdDd) {
+        dd = doc.createElement('dd');
+        dd.setAttribute(LINE_MARK, 'subagent');
+      }
+      try {
+        if (createdDt) dl.insertBefore(dt, ref);
+        if (createdDd) dl.insertBefore(dd, ref);
+      } catch {
+        if (createdDt && dt.parentNode !== dl) dl.appendChild(dt);
+        if (createdDd && dd.parentNode !== dl) dl.appendChild(dd);
+      }
+      const label = labelOf();
+      const subTotal = subagents.reduce((acc, item) => acc + bucketTotal(item.usage), 0);
+      const text = label + '：' + subTotal.toLocaleString('en-US') + ' tok（' + subagents.length + ' 个子会话）';
+      if (dt.textContent !== label) dt.textContent = label;
+      if (dd.textContent !== text) dd.textContent = text;
+    }
     /** 扫描整个文档里所有目标 dl 并注入。 */
     function injectAll(rootDocument) {
       if (!rootDocument) return;
@@ -600,6 +996,14 @@ window.__ModuleLoader__.load({
         const dl = dlList[i];
         try {
           applyLineToDl(dl);
+          // 官方弹层（session-stats 与「本轮用量」）有子会话时补一行「子 agent 用量」（无子会话时移除）
+          if (dl && dl.hasAttribute) {
+            if (dl.hasAttribute('data-session-stats-usage')) {
+              applySubagentLineToDl(dl, uiText(dl));
+            } else if (dl.hasAttribute('data-turn-usage-details')) {
+              applySubagentLineToDl(dl, uiText(dl), true);
+            }
+          }
         } catch {
           // 单个弹层解析失败不影响其他弹层
         }
@@ -610,7 +1014,11 @@ window.__ModuleLoader__.load({
     function ensurePricesThenInject(rootDocument) {
       if (pricesState.status === 'ready') return;
       fetchPrices()
-        .then(() => injectAll(rootDocument))
+        .then(() => {
+          injectAll(rootDocument);
+          ensureFallback();
+          if (fallbackState) fallbackState.refresh();
+        })
         .catch(() => {
           // 价格表拿不到：保持「未知」，不要反复轰炸日志
         });
@@ -642,6 +1050,7 @@ window.__ModuleLoader__.load({
         activeObserver = null;
         try {
           injectAll(rootDocument);
+          ensureFallback();
         } catch {
           // 防御
         }
@@ -714,18 +1123,515 @@ window.__ModuleLoader__.load({
           } catch {
             // 忽略
           }
+          // 兜底胶囊与弹层一并清理
+          if (fallbackState) {
+            try {
+              fallbackState.destroy();
+            } catch { /* ignore */ }
+          }
         };
       };
     }
 
+    /** 兜底胶囊：扫描 dock 并在官方 usage 胶囊缺席时注入自绘胶囊。 */
+    function ensureFallback() {
+      if (!fallbackState) return;
+      try {
+        fallbackState.ensure();
+      } catch {
+        // 单个 dock 异常不影响其它注入
+      }
+    }
+
     // ---------------------------------------------------------------------
-    // 5) 插件入口
+    // 5) 兜底胶囊：官方 UsagePill 不渲染时向 composer dock 注入自绘胶囊
+    // ---------------------------------------------------------------------
+
+    const DOCK_SELECTOR = '[data-composer-dock]';
+    const USAGE_PILL_SELECTOR = '[data-composer-stat="usage"]';
+    const PILL_MARK = 'data-cost-tips-pill';
+    const PANEL_MARK = 'data-cost-tips-panel';
+    const FALLBACK_ID = 'dsh-cost-tips-fallback';
+
+    const FALLBACK_CSS = `
+[${PILL_MARK}] { display:inline-flex; min-width:0; font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px); line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px)); }
+[${PILL_MARK}] > button { display:inline-flex; align-items:center; gap:6px; box-sizing:border-box; max-width:100%; padding:1px 8px; border:none; border-radius:var(--dsw-radius-sm); background:transparent; color:var(--dsw-alias-label-tertiary); font:inherit; font-variant-numeric:tabular-nums; line-height:inherit; white-space:nowrap; cursor:pointer; }
+[${PILL_MARK}] > button[aria-expanded='true'] { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); }
+@media (hover: hover) { [${PILL_MARK}] > button:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); } }
+[${PILL_MARK}] > button:focus-visible { outline:2px solid var(--dsw-alias-label-tertiary); outline-offset:1px; }
+[${PANEL_MARK}] { position:fixed; z-index:1100; box-sizing:border-box; width:max-content; min-width:min(300px, calc(100vw - 24px)); max-width:min(440px, calc(100vw - 24px)); padding:16px; border:0; border-radius:var(--dsw-radius-lg); background:var(--dsw-specific-menu); backdrop-filter:var(--dsw-menu-backdrop-filter); box-shadow:var(--dsw-elevation-prominent); font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); cursor:default; max-height:calc(100dvh - 24px); overflow-x:hidden; overflow-y:auto; }
+[${PANEL_MARK}] .dct-title { display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; color:var(--dsw-alias-label-primary); font-weight:500; }
+[${PANEL_MARK}] .dct-title-value { font-variant-numeric:tabular-nums; }
+[${PANEL_MARK}] .dct-rule { margin-bottom:10px; border-top:0.5px solid var(--dsw-alias-border-l2); }
+[${PANEL_MARK}] .dct-details { display:grid; grid-template-columns:minmax(76px,auto) minmax(0,1fr); gap:6px 16px; margin:0; color:var(--dsw-alias-label-tertiary); }
+[${PANEL_MARK}] .dct-details dt, [${PANEL_MARK}] .dct-details dd { min-width:0; margin:0; }
+[${PANEL_MARK}] .dct-details dd { color:var(--dsw-alias-label-secondary); font-variant-numeric:tabular-nums; text-align:right; }
+[${PANEL_MARK}] .dct-empty { color:var(--dsw-alias-label-tertiary); }
+`.trim();
+
+    function rectOf(node) {
+      try {
+        return typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function containsNode(parent, child) {
+      if (!parent || !child) return false;
+      if (typeof parent.contains === 'function') {
+        try {
+          if (parent.contains(child)) return true;
+        } catch { /* ignore */ }
+      }
+      let cursor = child.parentNode;
+      while (cursor) {
+        if (cursor === parent) return true;
+        cursor = cursor.parentNode;
+      }
+      return false;
+    }
+
+    /** 把自绘弹层定位在胶囊上方（保持屏幕内）。 */
+    function positionPanel(panel, anchor) {
+      const a = rectOf(anchor);
+      const p = rectOf(panel);
+      if (!a) return;
+      const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+      const pw = (p && p.width) || 320;
+      const ph = (p && p.height) || 160;
+      const left = Math.max(12, Math.min(a.left, vw - pw - 12));
+      const top = Math.max(12, a.top - 8 - ph);
+      panel.style.left = left + 'px';
+      panel.style.top = top + 'px';
+    }
+
+    /** 把解析结果写成弹层 dl 的子节点（替换旧行）。 */
+    function renderFallbackDl(dl, parsed, prices, strings) {
+      while (dl.firstChild) dl.removeChild(dl.firstChild);
+      const doc = dl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (!doc) return;
+      const addRow = (label, value, title) => {
+        const dt = doc.createElement('dt');
+        dt.textContent = label;
+        const dd = doc.createElement('dd');
+        dd.textContent = value;
+        if (title) dd.setAttribute('title', title);
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      };
+      if (!parsed.hasAnyBucket) {
+        addRow(strings.label, strings.empty);
+        addRow(strings.cost, strings.unknown);
+        return;
+      }
+      const first = parsed.routes.length > 0 ? parsed.routes[0] : null;
+      const exact = (value) => (value === null || value === undefined ? '0' : Number(value).toLocaleString('en-US')) + ' tok';
+      addRow(first ? strings.model : strings.input, first ? first.provider + '/' + first.model : exact(parsed.usage.uncachedInputTokens));
+      if (first) addRow(strings.input, exact(parsed.usage.uncachedInputTokens));
+      addRow(strings.cacheRead, exact(parsed.usage.cacheReadTokens));
+      addRow(strings.cacheWrite, exact(parsed.usage.cacheWriteTokens));
+      addRow(strings.output, exact(parsed.usage.outputTokens));
+      const quoted = prices ? quoteParsedUsage(parsed, prices) : null;
+      addRow(strings.cost, quoted && quoted.text !== null ? quoted.text : (prices ? strings.unknown : (pricesState.status === 'loading' ? strings.loading : strings.unknown)), quoted ? quoted.title : '');
+    }
+
+    /** 让一个 dl（官方弹层或我们的兜底弹层）的解析结果与价格表一致。 */
+    function renderPanelDl(dl, strings) {
+      let parsed = parseUsageDl(dl);
+      // 面板 dl 里没有数字时，优先用页面上的官方 dl（DOM）数据
+      if (!parsed || !parsed.hasAnyBucket) {
+        const doc = documentRef;
+        if (doc && typeof doc.querySelectorAll === 'function') {
+          try {
+            const official = doc.querySelectorAll(TURN_DL_SELECTOR + ', ' + SESSION_DL_SELECTOR);
+            for (let i = 0; official && i < official.length; i += 1) {
+              const candidate = official[i];
+              if (!candidate || candidate === dl) continue;
+              if (candidate.getAttribute && candidate.getAttribute('data-cost-tips-panel-dl') === '1') continue;
+              const p = parseUsageDl(candidate);
+              if (p && p.hasAnyBucket) { parsed = p; break; }
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      const prices = pricesState.status === 'ready' ? pricesState.prices : null;
+      const snapshot = readSessionUsage(sessionsRef);
+      renderPanelRows(dl, parsed, prices, strings, snapshot);
+    }
+
+    /**
+     * 兜底弹层渲染（含会话数据源）：
+     *   - 有官方 dl 数据（hasAnyBucket）→ 沿用原 renderFallbackDl 逻辑；
+     *   - 没有官方 dl 数据但有 sessions 用量 → 主会话行 + 子 agent 行 + 花费行（估算）；
+     *   - 两者都没有 → 「用量 暂无 token 用量数据 / 花费 未知」。
+     * 若 dl 是兜底弹层且已有其他内容之外的官方行（官方胶囊没有弹层，实际不会发生），
+     * 直接重写。
+     */
+    function renderPanelRows(dl, parsed, prices, strings, snapshot) {
+      const doc = dl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (!doc) return;
+      while (dl.firstChild) dl.removeChild(dl.firstChild);
+      const exact = (value) => (value === null || value === undefined ? '0' : Number(value).toLocaleString('en-US')) + ' tok';
+      const addRow = (label, value, title) => {
+        const dt = doc.createElement('dt');
+        dt.textContent = label;
+        const dd = doc.createElement('dd');
+        dd.textContent = value;
+        if (title) dd.setAttribute('title', title);
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      };
+      const costText = (quoted) => (quoted && quoted.text !== null ? quoted.text
+        : (prices ? strings.unknown : (pricesState.status === 'loading' ? strings.loading : strings.unknown)));
+      // 阶段小标题行：只占一列（span 2），用于区分「主会话 / 子 agent」两组用量，
+      // 不改变 模型 / 四桶 / 花费 的 dt-dd 文本，避免破坏既有断言与屏幕阅读顺序。
+      const addSection = (label, title) => {
+        if (!label) return;
+        const dt = doc.createElement('dt');
+        dt.textContent = label;
+        dt.setAttribute('data-cost-tips-section', '1');
+        dt.setAttribute('aria-hidden', 'true');
+        const dd = doc.createElement('dd');
+        dd.textContent = '';
+        dd.setAttribute('data-cost-tips-section', '1');
+        if (title) {
+          dd.setAttribute('title', title);
+        } else {
+          dd.setAttribute('aria-hidden', 'true');
+        }
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      };
+      if (parsed && parsed.hasAnyBucket) {
+        const first = parsed.routes.length > 0 ? parsed.routes[0] : null;
+        // 有官方 dl 数据时补「会话用量（主会话）」行标题（DESIGNER.md 第 14 行约定）。
+        addSection(strings.mainUsage, '官方弹层的 token 用量（主会话）');
+        addRow(first ? strings.model : strings.input, first ? first.provider + '/' + first.model : exact(parsed.usage.uncachedInputTokens));
+        if (first) addRow(strings.input, exact(parsed.usage.uncachedInputTokens));
+        addRow(strings.cacheRead, exact(parsed.usage.cacheReadTokens));
+        addRow(strings.cacheWrite, exact(parsed.usage.cacheWriteTokens));
+        addRow(strings.output, exact(parsed.usage.outputTokens));
+        const quoted = prices ? quoteParsedUsage(parsed, prices) : null;
+        addRow(strings.cost, costText(quoted), quoted ? quoted.title : '');
+        const summary = summarizeSessionUsage(snapshot, prices);
+        if (summary && summary.subagentCount > 0) {
+          addSection(strings.subagentUsage(summary.subagentCount), '子会话 token 用量合计');
+          addRow(strings.subagentUsage(summary.subagentCount), exact(summary.subagentTotal), '');
+        }
+        return;
+      }
+      const summary = summarizeSessionUsage(snapshot, prices);
+      if (!summary || !snapshot || !snapshot.main) {
+        addRow(strings.label, strings.empty);
+        addRow(strings.cost, strings.unknown);
+        return;
+      }
+      const main = snapshot.main;
+      const subagents = snapshot.subagents;
+      const price = prices ? resolvePrice(prices, '', snapshot.mainModel || '') : null;
+      addSection(strings.mainUsage, 'token 用量来源：会话投影 tokenUsage（主会话）');
+      addRow(strings.mainUsage, exact(summary.mainTotal), 'token 用量来源：会话投影 tokenUsage（主会话）');
+      if (summary.subagentCount > 0) {
+        addSection(strings.subagentUsage(summary.subagentCount), '子会话 token 用量合计');
+        addRow(strings.subagentUsage(summary.subagentCount), exact(summary.subagentTotal),
+          '子会话 token 用量合计：子 agent 用量的模型可能未知，费用按默认单价估算');
+      }
+      addRow(strings.cacheRead, exact(main.cacheReadTokens !== undefined ? main.cacheReadTokens : (main.cache ? main.cache : 0)));
+      addRow(strings.cacheWrite, exact(main.cacheWriteTokens !== undefined ? main.cacheWriteTokens : 0));
+      addRow(strings.output, exact(main.outputTokens !== undefined ? main.outputTokens : 0));
+      let costValue = strings.unknown;
+      let costTitle = '';
+      if (prices) {
+        // 主会话无模型信息 → 按 default 回退价；子会话模型未知 → 同样按 default 估算
+        const mainCost = computeCost(main, price);
+        const mainQuoted = quoteParsedUsage({ routes: [], usage: main, hasAnyBucket: true }, prices);
+        const estimate = subagents.length > 0;
+        let total = mainCost || 0;
+        for (const item of subagents) {
+          const c = computeCost(item.usage, price);
+          if (c !== null) total += c;
+        }
+        costValue = formatCny(total) || strings.unknown;
+        costTitle = mainQuoted.title || '';
+        if (estimate) {
+          costTitle = (costTitle ? costTitle + '；' : '') + strings.subagentEstimate;
+        }
+      } else if (pricesState.status === 'loading') {
+        costValue = strings.loading;
+      }
+      addRow(strings.cost, costValue, costTitle);
+    }
+
+    /** 兜底胶囊按钮文本：有会话数据时显示「用量 139K tok」，否则「用量」/「Usage」。 */
+    function fallbackButtonText(strings, snapshot, prices) {
+      const summary = summarizeSessionUsage(snapshot, prices);
+      if (!summary || !summary.total || summary.total <= 0) return strings.label;
+      return strings.label + ' ' + summary.text + ' tok';
+    }
+
+    /**
+     * 兜底胶囊控制器（与 DOM 解耦的核心逻辑，便于测试直接驱动）：
+     *   - ensure()：扫描 dock，有官方胶囊则清理我们的胶囊，否则按需插入/更新；
+     *   - toggle()/close()：弹层开关；
+     *   - refresh()：价格表就绪后刷新弹层内容；
+     *   - destroy()：移除所有兜底节点并解绑监听。
+     * @returns {{ ensure: Function, toggle: Function, close: Function, isOpen: Function, refresh: Function, destroy: Function }}
+     */
+    function createFallback() {
+      const state = { mounted: false, open: false, ensure: () => {}, destroy: () => {} };
+      if (!documentRef || !bodyRef) return state;
+      let elRoot = null;
+      let elButton = null;
+      let elPanel = null;
+      let elDl = null;
+      let elTitleValue = null;
+      let activeDockId = null;
+      let listeners = [];
+
+      function stringsNow() {
+        return fallbackStrings();
+      }
+
+      function unbind() {
+        for (const [target, type, fn] of listeners) {
+          try {
+            target.removeEventListener(type, fn);
+          } catch { /* ignore */ }
+        }
+        listeners = [];
+      }
+
+      function bind(target, type, fn) {
+        try {
+          target.addEventListener(type, fn);
+          listeners.push([target, type, fn]);
+        } catch { /* ignore */ }
+      }
+
+      function makePanel(doc) {
+        elPanel = doc.createElement('div');
+        elPanel.setAttribute(PANEL_MARK, '1');
+        elPanel.setAttribute('role', 'dialog');
+        const titleRow = doc.createElement('div');
+        titleRow.className = 'dct-title';
+        const titleLabel = doc.createElement('span');
+        titleLabel.textContent = stringsNow().title;
+        elTitleValue = doc.createElement('span');
+        elTitleValue.className = 'dct-title-value';
+        titleRow.appendChild(titleLabel);
+        titleRow.appendChild(elTitleValue);
+        const rule = doc.createElement('div');
+        rule.className = 'dct-rule';
+        rule.setAttribute('aria-hidden', 'true');
+        elDl = doc.createElement('dl');
+        elDl.className = 'dct-details';
+        elPanel.appendChild(titleRow);
+        elPanel.appendChild(rule);
+        elPanel.appendChild(elDl);
+      }
+
+      function closePanel() {
+        if (elPanel && elPanel.parentNode) elPanel.parentNode.removeChild(elPanel);
+        openState = false;
+        state.open = false;
+        if (elButton) elButton.setAttribute('aria-expanded', 'false');
+      }
+
+      function openPanel() {
+        if (!elPanel || !elRoot) return;
+        const doc = elRoot.ownerDocument || documentRef;
+        bodyRef.appendChild(elPanel);
+        openState = true;
+        state.open = true;
+        if (elButton) elButton.setAttribute('aria-expanded', 'true');
+        renderPanelDl(elDl, stringsNow());
+        positionPanel(elPanel, elRoot);
+      }
+
+      function toggle() {
+        if (openState) closePanel(); else openPanel();
+      }
+
+      function ensureStyles(doc) {
+        if (doc.getElementById && doc.getElementById(FALLBACK_ID)) return;
+        const style = doc.createElement('style');
+        style.id = FALLBACK_ID;
+        style.textContent = FALLBACK_CSS;
+        (doc.head || doc.body).appendChild(style);
+      }
+
+      /** 让兜底弹层 dl 自描述为「我们自己的弹层」，供 applyLineToDl 整体重写而不是只跑单行逻辑。 */
+      function ensurePanelDlMark() {
+        if (elDl && elDl.setAttribute) elDl.setAttribute('data-cost-tips-panel-dl', '1');
+      }
+
+      function ensurePill(dock) {
+        const doc = dock.ownerDocument || documentRef;
+        ensureStyles(doc);
+        if (elRoot && elRoot.parentNode === dock) {
+          ensurePanelDlMark();
+          return;
+        }
+        if (elRoot && elRoot.parentNode) elRoot.parentNode.removeChild(elRoot);
+        elRoot = doc.createElement('span');
+        elRoot.setAttribute(PILL_MARK, '1');
+        elRoot.setAttribute('data-composer-stat', 'cost-tips');
+        elButton = doc.createElement('button');
+        elButton.setAttribute('type', 'button');
+        elButton.setAttribute('aria-haspopup', 'dialog');
+        elButton.setAttribute('aria-expanded', openState ? 'true' : 'false');
+        const snapshot = readSessionUsage(sessionsRef);
+        const prices = pricesState.status === 'ready' ? pricesState.prices : null;
+        elButton.textContent = fallbackButtonText(stringsNow(), snapshot, prices);
+        elButton.addEventListener('click', (event) => {
+          if (event && event.stopPropagation) event.stopPropagation();
+          toggle();
+        });
+        elRoot.appendChild(elButton);
+        dock.appendChild(elRoot);
+        makePanel(doc);
+        ensurePanelDlMark();
+        bind(doc, 'keydown', (event) => {
+          if (openState && event && event.key === 'Escape') closePanel();
+        });
+        bind(doc, 'click', (event) => {
+          if (!openState) return;
+          const target = event && event.target;
+          if (containsNode(elRoot, target) || containsNode(elPanel, target)) return;
+          closePanel();
+        }, true);
+      }
+
+      function destroy() {
+        closePanel();
+        unbind();
+        if (elRoot && elRoot.parentNode) elRoot.parentNode.removeChild(elRoot);
+        if (elPanel && elPanel.parentNode) elPanel.parentNode.removeChild(elPanel);
+        elRoot = null;
+        elPanel = null;
+        elDl = null;
+        elTitleValue = null;
+        elButton = null;
+        state.mounted = false;
+      }
+
+      /** dock 内是否已有官方 usage 胶囊（[data-composer-stat="usage"]，且不是我们的兜底胶囊）。 */
+      function officialPillPresent(dock) {
+        if (typeof dock.querySelector === 'function') {
+          try {
+            if (dock.querySelector(USAGE_PILL_SELECTOR)) return true;
+          } catch { /* ignore */ }
+        }
+        for (let j = 0; j < dock.children.length; j += 1) {
+          const child = dock.children[j];
+          if (!child || !child.hasAttribute) continue;
+          if (child.getAttribute(PILL_MARK) === '1') continue;
+          if (child.getAttribute('data-composer-stat') === 'usage') return true;
+        }
+        return false;
+      }
+
+      function ensure() {
+        const doc = documentRef;
+        if (!doc || !bodyRef) return;
+        const docks = typeof doc.querySelectorAll === 'function' ? doc.querySelectorAll(DOCK_SELECTOR) : [];
+        for (let i = 0; i < docks.length; i += 1) {
+          const dock = docks[i];
+          if (!dock || !dock.children) continue;
+          if (!officialPillPresent(dock)) {
+            // 只对第一个候选 dock 注入（多会话并存时避免重复）
+            ensurePill(dock);
+            state.mounted = true;
+            syncPillAndPanel();
+            return;
+          }
+        }
+        // 官方胶囊已出现 / dock 已消失：清理我们的兜底胶囊
+        if (elRoot || openState) {
+          destroy();
+          activeDockId = null;
+        }
+      }
+
+      /**
+       * 已有兜底胶囊时更新按钮文本与（打开中/已渲染的）弹层内容，数值未变不写 DOM。
+       */
+      function syncPillAndPanel() {
+        if (!elRoot || !elButton) return;
+        const doc = documentRef;
+        const dock = elRoot.parentNode || (doc ? doc.querySelector(DOCK_SELECTOR) : null);
+        if (dock && typeof dock.querySelector === 'function') {
+          try {
+            if (dock.querySelector(USAGE_PILL_SELECTOR)) {
+              // 官方胶囊出现：移除兜底胶囊
+              destroy();
+              activeDockId = null;
+              return;
+            }
+          } catch { /* ignore */ }
+        }
+        const snapshot = readSessionUsage(sessionsRef);
+        const prices = pricesState.status === 'ready' ? pricesState.prices : null;
+        const sig = snapshotSignature(snapshot) + ':' + (prices ? 'p' : pricesState.status);
+        if (lastPillSignature !== sig) {
+          lastPillSignature = sig;
+          const label = fallbackButtonText(stringsNow(), snapshot, prices);
+          if (elButton.textContent !== label) elButton.textContent = label;
+        }
+        if (elDl && (openState || elDl.children.length > 0)) {
+          if (lastRenderSignature !== sig || openState) {
+            lastRenderSignature = sig;
+            renderPanelDl(elDl, stringsNow());
+            if (openState && elPanel) positionPanel(elPanel, elRoot);
+          }
+        }
+      }
+
+      let lastRenderSignature = null;
+      let lastPillSignature = null;
+      let openState = false;
+
+      function snapshotSignature(snapshot) {
+        if (!snapshot || !snapshot.main) return '';
+        const total = bucketTotal(snapshot.main) + (snapshot.subagents || [])
+          .reduce((acc, item) => acc + bucketTotal(item.usage), 0);
+        return String(total) + ':' + (snapshot.subagents || []).length + ':' + (snapshot.mainModel || '');
+      }
+
+      function refresh() {
+        if (!elDl) return;
+        if (openState) positionPanel(elPanel, elRoot);
+        renderPanelDl(elDl, stringsNow());
+      }
+
+      state.ensure = ensure;
+      state.toggle = toggle;
+      state.close = closePanel;
+      state.open = false;
+      state.isOpen = () => openState;
+      state.refresh = refresh;
+      state.destroy = destroy;
+      return state;
+    }
+
+    // ---------------------------------------------------------------------
+    // 6) 插件入口
     // ---------------------------------------------------------------------
 
     return {
       inject: [],
       apply(ctx) {
         if (injector) return; // 幂等
+        // 会话用量数据源：ctx.sessions（旧环境/旧测试可能没有，空安全）
+        try {
+          sessionsRef = (ctx && ctx.sessions) || null;
+        } catch {
+          sessionsRef = null;
+        }
+        // 兜底胶囊控制器（未 mount 时 ensure 为 no-op）
+        fallbackState = createFallback();
         const mount = startInjector();
         if (typeof mount === 'function') {
           injector = mount();
@@ -738,6 +1644,14 @@ window.__ModuleLoader__.load({
               }
               injector = null;
             }
+            if (fallbackState) {
+              try {
+                fallbackState.destroy();
+              } catch { /* ignore */ }
+              fallbackState = null;
+            }
+            sessionsRef = null;
+            projectedRefreshLog.clear();
           };
           if (ctx && typeof ctx.effect === 'function') {
             ctx.effect(() => dispose, 'dsh-cost-tips: usage cost line');
@@ -769,6 +1683,21 @@ window.__ModuleLoader__.load({
         SESSION_DL_SELECTOR,
         LINE_MARK,
         startInjector,
+        // 兜底胶囊
+        createFallback,
+        ensureFallback,
+        DOCK_SELECTOR,
+        USAGE_PILL_SELECTOR,
+        PILL_MARK,
+        PANEL_MARK,
+        // 会话用量数据源（纯函数，便于测试）
+        readSessionUsage,
+        summarizeSessionUsage,
+        bucketTotal,
+        formatCompactTokens,
+        fallbackButtonText,
+        renderPanelRows,
+        applySubagentLineToDl,
       },
     };
   },

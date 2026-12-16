@@ -1,4 +1,36 @@
-红线与现状
-“禁止在 C 盘开发、写入”已写进插件的 RULES 提示词，以及 ctx.tools.guard 强制校验和 dev_plan 校验中，源码、测试和状态目录都在 F 盘；同时记入知识库“开发流程”规则节点。
-原 E 盘工作区中的旧副本已删除，profile 只通过 link 指向 F 盘目录。
-尚未完成真实 DSH 会话的端到端验证：当前运行中的实例里，本流程仍由旧版插件创建；新评估与指标代码需通过 plugin_manager 重载（或重启 DSH）后，在真实开发任务中做一次安装后的快速验证，才能确认生效。
+当前进度汇报（2026-12-16 21:00）。
+
+开发流程状态
+3/3 工作包已完成：diagnose-dom、fix-client-hide-ui、verify-e2e-docs；Team 任务 task-1 到 task-6 均为 completed。
+流程 active，revision 7，审核记录仍停在「第 1 轮 fail（revision 4）」；第 2 轮审核未返回结果（等待期间多次超时/中断）。
+空转实测：因 4 条子 agent run 标记未完成，数据不完整，指标显示「不可用」。
+已完成并有证据的部分
+根因定位与修复：dsh-dev-workflow/client.js:706 工厂 inject: [] → inject: ['slots']，修掉 cannot get property "slots" without inject，这是之前客户端插件未激活的根因。
+日志证据（第 2 轮）：修复时间 2026-12-16 19:44:25；此后 4 次重启（12:00/12:01/12:17/12:34 UTC）日志中 dsh-dev-workflow: failed 0 条、带插件名的 did not activate 0 条；最后一次 plugins.summary 为 active:222, failed:0, pending:0。
+单元测试：node --test test/*.test.mjs 实测 tests 126 / pass 126 / fail 0（subagent-hide 18 个用例，含 inject 回归断言）。
+文档一致性：README.md、DESIGNER.md、docs/DETAIL.md 已修正数字（126）、损坏行、运行态限定措辞与已知限制；docs/diagnose-findings.md 新增第 8 节（日志取证）与第 9 节（本机 CDP 验证操作步骤）。
+仍未完成（用户目标的硬缺口）
+运行态 DOM 与点击验证没有完成：本机 DSH 未带远程调试端口，9222/9223/9333/9334/65121/65122 均无 CDP endpoint；Web 端口 GET / 返回 401（需 token）；两次尝试以 --remote-debugging-port=9333 启动 DSH 均未生效。因此「展开子智能体区块 → 看到隐藏按钮 → 点击隐藏 → 出现已隐藏 N → 恢复」这条链路没有任何点击证据。
+没有目标 UI 真实截图：现有 4 张截图（dsh-window-printwindow.png、e2e-verify-window.png、round2-hidden-state.png、round2-subagents-expanded.png）都是同一对话窗口，不含隐藏按钮/已隐藏计数。
+宿主 RPC 仍注册失败：subagent-hide RPC 注册失败: connection: RPC channels require a WebServer，隐藏集合当前只能降级到 localStorage。
+第 1 轮审核的 6 条阻断中，第 1、5、6 条已有处理；第 2、3、4 条（真机复测、目标 UI 截图、端到端点验）仍未被满足，这正是当前卡点。
+下一步需要：让 DSH 以带 CDP 调试端口的方式运行（或允许我用真实窗口点击），然后按 docs/diagnose-findings.md 第 9 节执行第 2 轮真机验证并截图；或者由你确认以「已修复但运行态未验证」的状态结束。
+
+
+流程结论
+状态：已达到独立审核 3 轮上限并终止（revision 4，模块 turn-subagent-total-pkg 完成 1/1，团队任务 task-9 已 completed）。
+3 轮审核结果：
+第 1/3 轮未通过：静态审查通过（无代码阻断），唯一阻断是审核子 agent 的 pwsh 被执行钩子拦截，无法自行复跑测试；
+第 2/3 轮未通过：审核子 agent 自身中止（stopReason=aborted），未返回结构化结果；
+第 3/3 轮未通过：同样因审核子 agent 中止（stopReason=aborted）没有结构化审核结果。
+阻断问题（3 轮汇总）：都不是插件缺陷，而是审核执行环境问题——审核子 agent 无法运行测试命令（钩子拦截），以及审核子 agent 中途被中止、没调用 structured_output。
+本轮交付的实际内容（代码侧）
+dsh-cost-tips/client.js:883：applySubagentLineToDl(dl, texts, turnOnly) 支持 Turn 弹层；通过 isTurnOrAncestor/ownedSubagentLine 区分归属，Turn 弹层显示 子 agent 用量：460 tok（2 个子会话），位于「花费」行之前；无子会话不显示；幂等且可补回。
+client.js:944：injectAll 按 data-session-stats-usage / data-turn-usage-details 分流调用。
+test/client.test.mjs：新增 setupTurnDl 与 5 个 Turn 弹层用例，总用例 50 个（client 文件）/ 全量 67 个。
+DESIGNER.md、README.md：同步描述与测试计数（62→67）。
+本地实测：node --test test/*.test.mjs → tests 67 / pass 67 / fail 0（退出码 0）；node --check client.js、node --check test/client.test.mjs → 退出 0。
+未验证/待你决定
+独立审核结论缺失：3 轮审核都没有产出有效结构化结论，所以按流程标准我不能宣称「审核通过」。
+git commit 仍未执行（client.js、test/client.test.mjs、DESIGNER.md、README.md 为未提交改动）。
+要消除这个卡点，需要调整 dsh-dev-workflow 对审核子 agent 的命令执行权限，或由你在可执行环境复跑一次测试并人工确认。

@@ -200,6 +200,14 @@ if (logic && typeof logic.pickMainSession === 'function') {
     if (!live) problems.push('MainPanel rendered nothing with a main Session')
     else if (logic.NoSession && live.type === logic.NoSession) {
       problems.push('MainPanel with a main Session still rendered the empty state')
+    } else {
+      const frame = live.type === 'iframe' ? live
+        : (live.children || []).find((child) => child && child.type === 'iframe')
+          || (Array.isArray(live.props && live.props.children) ? live.props.children.find((child) => child && child.type === 'iframe') : null)
+      if (!frame || frame.type !== 'iframe') problems.push('MainPanel with a main Session must render the demo iframe')
+      else if (!/\/dsh-dev-knowledge\/panel\?session=main/.test(String((frame.props && frame.props.src) || ''))) {
+        problems.push('MainPanel iframe must point at /dsh-dev-knowledge/panel?session=main')
+      }
     }
   } else {
     problems.push('MainPanel is not exposed for the empty-state check')

@@ -6,6 +6,8 @@ DeepSeek Harness（DSH）插件：在 token 用量详情弹层里追加一行人
 - 支持两个弹层：
   - 本轮用量（TurnUsagePanel）`dl[data-turn-usage-details]`（有「提供方 / 模型」行，按 `provider/model` 查价）
   - 输入框「用量」胶囊弹层 `dl[data-session-stats-usage]`（无模型行，按 `default` 回退并在 title 标注「未标明模型」）
+- 兜底胶囊：官方 UsagePill 不渲染时（`tokenUsage` 未加载或用量为 0），插件从 `ctx.sessions` 汇总主会话 + 子 agent 的 token 用量，在输入框 dock 里注入自绘「用量」胶囊（如「用量 140K tok」），弹层含主会话行、子 agent 行与花费行；官方胶囊出现后移除自绘胶囊。无任何用量时显示「暂无 token 用量数据 / 花费 未知」。
+- 官方 session-stats 弹层与「本轮用量」弹层有子会话时均补一行「子 agent 用量」（总量 + 子会话数，位于「花费」行之前）；无子会话或本轮无用量时不显示；子会话模型未知按 `default` 估算。
 - 界面效果：在弹层 `dl` 末尾追加 `<dt>花费</dt><dd>¥0.0123</dd>` 一行；无价格时显示「未知」，加载中显示「计算中…」；英文界面为 `Cost` / `Unknown` / `Calculating…`。
 
 ## 安装
@@ -16,7 +18,7 @@ DeepSeek Harness（DSH）插件：在 token 用量详情弹层里追加一行人
 plugin_manager({ action: 'install_bundle', target: 'H:\\DSH\\github\\dsh-cost-tips' })
 ```
 
-按返回的 `application` / `nextStep` 决定是否重启 DSH（宿主侧路由或 bundle 变更通常需要重启）；随后在 `list_plugins` 中确认 `dsh-cost-tips` 已启用。安装后打开任一会话的用量弹层即可看到「花费」行。
+按返回的 `application` / `nextStep` 决定是否重启 DSH（宿主侧路由或 bundle 变更通常需要重启）；随后在 `list_plugins` 中确认 `dsh-cost-tips` 已启用。已实测安装冒烟：`list_plugins` 输出含 `{"entryId":"include:dsh-cost-tips","moduleName":"dsh-cost-tips","enabled":true,"fiberPhase":"active","patchId":"dsh-cost-tips"}`，即插件已安装到 profile 并启用。安装后打开任一会话的用量弹层即可看到「花费」行。
 
 ## 配置价格表
 
@@ -78,6 +80,8 @@ plugin_manager({ action: 'install_bundle', target: 'H:\\DSH\\github\\dsh-cost-ti
 - **失败显示「未知」**：路由读失败/返回非法/网络错误时显示「未知」（加载中显示「计算中…」），不会显示 0 元误导；价格表读失败时 route 返回 `500 {ok:false,error}`。
 - **通配键 provider 大小写敏感**：`provider/*` 的 provider 部分按字面匹配；完整键 `provider/model` 不区分大小写。
 - **估算而非账单**：不处理套餐折扣、阶梯价、高峰/空闲时段差异（DeepSeek 空闲时段为半价），以实际账单为准。
+- **tokenUsage 投影不含子 agent**：主会话投影只含主会话用量，子 agent 需从 `subagentCatalog` 汇总；子会话投影可能未加载，需节流 `refreshProjections` 异步补拉；子会话模型未知时按 `default` 估算。
+- **兜底胶囊按钮含 token 数**：按钮文本随用量变化更新（如「用量 140K tok」），仅官方胶囊缺席时显示。
 
 ## 开发与测试
 
@@ -88,5 +92,7 @@ node --check client.js
 node --check index.js
 node --check src/pricing.js
 ```
+
+测试期望：`node --test test/*.test.mjs` 为 `tests 67 / pass 67 / fail 0`。
 
 详见 [DESIGNER.md](./DESIGNER.md)（功能、使用方法、开发工具、测试方法与通过标准、已知坏样本）。

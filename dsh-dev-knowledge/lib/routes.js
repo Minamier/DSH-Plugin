@@ -38,6 +38,7 @@ import { invalidate, refreshPolicies } from './outline.js'
 import { log } from './log.js'
 import { workspacesWithKnowledge } from './workspaces.js'
 import { DEFAULT_COLLAPSED, LINGSHU_BASE_ID, readLingshuBase } from './lingshu.js'
+import { renderPanelHtml } from './panel.js'
 import {
   ingestDocument,
   listKnowledge,
@@ -763,6 +764,16 @@ export function createHandler(ctx) {
         const session = url.searchParams.get('session')
         const cwd = await workspaceOf(ctx, session)
         send(res, 200, { ok: true, ...(await readPanelState(cwd, session)) })
+        return
+      }
+
+      // 主面板：返回注入了当前工作区数据的 demo.html（同源 iframe 加载）。
+      if (req.method === 'GET' && action === 'panel') {
+        const session = url.searchParams.get('session')
+        const cwd = await workspaceOf(ctx, session)
+        const html = await renderPanelHtml(cwd)
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(html)
         return
       }
 

@@ -104,10 +104,10 @@ assert.equal(empty.type, NoSession, 'no current Session renders the empty state'
 const live = MainPanel({
   useSessions: (selector) => selector({ ids: ['main'], byId: { main: { id: 'main', retainedBy: { mainView: 1 } } } }),
 })
-assert.notEqual(live.type, NoSession, 'with a current Session the panel renders the Body, not the empty state')
-assert.equal(live.type, client.__logic.GuardedBody, 'with a current Session the guarded Body is rendered')
-assert.equal(live.props.sessionId, 'main', 'the Body receives the resolved Session id')
-assert.equal(live.props.fullscreen, true, 'the main panel gives the canvas the larger height')
+assert.notEqual(live.type, NoSession, 'with a current Session the panel renders the iframe, not the empty state')
+const wrap = live.type === 'iframe' ? live : (live.children || []).find((child) => child && child.type === 'iframe') || (Array.isArray(live.props && live.props.children) ? live.props.children.find((child) => child && child.type === 'iframe') : null)
+assert.ok(wrap, 'with a current Session the panel renders the demo iframe')
+assert.equal(wrap.props.src, '/dsh-dev-knowledge/panel?session=main', 'the iframe points at the host panel route for the resolved Session')
 
 // 没有 useSessions（宿主尚未注入）时也不抛错，走空态。
 assert.equal(MainPanel({}).type, NoSession, 'missing useSessions degrades to the empty state')

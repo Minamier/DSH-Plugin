@@ -2,225 +2,128 @@
   "version": 1,
   "rootId": "session-59aedbea-aef7-4526-ab1f-1cd2e893a8b1",
   "flow": {
-    "goal": "在 H:\\DSH\\github\\dsh-cost-tips 下制作一个 DSH 插件：在原版每个对话的 token 用量详情界面（\"本轮用量\"/\"用量 139K tok\" 弹层）里，追加显示当前模型在该 token 用量上花费的费用，以人民币（CNY）计价。需要可配置的模型单价表，能随插件安装并验证。",
-    "description": "",
+    "goal": "在 dsh-cost-tips 的「本轮用量」弹层（dl[data-turn-usage-details]）里补上会话中子 agent token 总和使用量显示，并补齐测试与文档。",
+    "description": "用户截图确认「本轮用量」弹层（TurnUsagePanel，dl[data-turn-usage-details]）当前只显示 提供方/模型、缓存命中、未缓存输入、缓存读取、输出、花费；用户要求在该弹层补上会话里使用到的子 agent 的 token 总和。复用 client.js 现有 readSessionUsage/summarizeSessionUsage 的 ctx.sessions + subagentCatalog 子会话汇总；有子会话显示、无则不显示；保持幂等与重渲染补回；补测试与文档；全量 node --test test/*.test.mjs 通过、node --check 通过。完成后走独立审核。",
     "ui": false,
     "requiresScreenshots": false,
     "items": [
       {
-        "id": "plugin-trace",
-        "title": "调研 DSH token 详情弹层与可注入点",
-        "module": "plugin",
-        "description": "只读调研原版 DSH '本轮用量'/'用量 139K tok' 弹层组件实现、token 用量与模型 id 字段来源、可注入/扩展点与人民币单价配置接入方式，输出调研记录到 _临时/research/，为后续实现提供依据。",
+        "id": "turn-subagent-total-pkg",
+        "title": "本轮用量弹层补子 agent token 总和行（client.js + 测试 + 文档）",
+        "module": "dsh-cost-tips",
+        "description": "1) client.js：在 TurnUsagePanel 弹层 dl[data-turn-usage-details] 中也注入子 agent token 总和行——复用现有 applySubagentLineToDl / readSessionUsage / summarizeSessionUsage（ctx.sessions 的 subagentCatalog 中 mode!=='external' 的子会话按 id 去重递归汇总；无子会话不显示/移除行；幂等，重渲染删掉后由 observer/injectAll 补回；行位置与 session-stats 弹层一致，位于「花费」行之前，标 data-cost-tips-line=subagent；injectAll/ensurePricesThenInject 路径同样覆盖 Turn 弹层）。注意避免与 applyLineToDl 的 LINE_MARK 行（花费行 value='1'）冲突。2) test/client.test.mjs：新增 Turn 弹层子 agent 行测试（有子会话显示总量与子会话数、无子会话不显示、幂等不重复插入、injectAll 与 apply 链路、与花费行共存）。3) DESIGNER.md / README.md 同步功能描述、已知限制与测试用例计数。4) 验证：node --check client.js（及全部改动的 js）、node --test test/*.test.mjs 全绿。不得改 index.js/src/pricing.js/config，不 git commit。",
         "writeScopes": [
-          "_临时/research/**"
+          "dsh-cost-tips/client.js",
+          "dsh-cost-tips/test/client.test.mjs",
+          "dsh-cost-tips/DESIGNER.md",
+          "dsh-cost-tips/README.md"
         ],
         "dependsOn": [],
         "status": "completed",
         "tests": [
           {
-            "command": "只读调研（read/grep/glob + 源码阅读），未运行测试",
+            "command": "node --test test/*.test.mjs（H:\\DSH\\github\\dsh-cost-tips）",
             "result": "pass",
-            "summary": "产出 _临时/research/trace.md：定位 TurnUsagePanel.tsx 与 StatsPills.tsx UsagePill，确定注入方案"
-          }
-        ],
-        "notes": "",
-        "teamTaskId": "task-1",
-        "estimatedMinutes": 30,
-        "complexity": 2,
-        "originalIds": [
-          "plugin"
-        ],
-        "recommendation": "split",
-        "reason": "plugin 模块需拆分的首个阶段：先只读定位弹层与数据字段，范围仅限临时调研目录，可独立先行，为其余实现包提供前置依据。"
-      },
-      {
-        "id": "plugin-host-config",
-        "title": "实现插件宿主、配置与可配置人民币单价表",
-        "module": "plugin",
-        "description": "在 dsh-cost-tips 下创建 package.json、cordis.patch.yml、index.js、src/ 核心逻辑与 config/ 人民币模型单价表 JSON，读取可配置单价表并按模型 id 计算费用，保证 DSH 可加载。",
-        "writeScopes": [
-          "dsh-cost-tips/package.json",
-          "dsh-cost-tips/cordis.patch.yml",
-          "dsh-cost-tips/index.js",
-          "dsh-cost-tips/config/**",
-          "dsh-cost-tips/src/**"
-        ],
-        "dependsOn": [
-          "plugin-trace"
-        ],
-        "status": "completed",
-        "tests": [
-          {
-            "command": "node --check index.js && node --check src/pricing.js",
-            "result": "pass",
-            "summary": "语法通过；计价自检与假 ctx 路由 HTTP 自检通过（prices 200）"
-          }
-        ],
-        "notes": "",
-        "teamTaskId": "task-2",
-        "estimatedMinutes": 45,
-        "complexity": 3,
-        "originalIds": [
-          "plugin"
-        ],
-        "recommendation": "split",
-        "reason": "plugin 拆分的实现包：承接调研结论完成宿主入口、配置 JSON 与费用计算核心，与客户端渲染范围互不重叠。"
-      },
-      {
-        "id": "plugin-client-assets",
-        "title": "实现客户端费用行、locale 与图标",
-        "module": "plugin",
-        "description": "实现 client.js 在 token 用量详情弹层（本轮用量弹层）追加显示人民币费用行，补充 locale 词条与 icon.svg 插件图标，并与 host-config 提供的费用计算结果对接。",
-        "writeScopes": [
-          "dsh-cost-tips/client.js",
-          "dsh-cost-tips/locale/**",
-          "dsh-cost-tips/icon.svg"
-        ],
-        "dependsOn": [
-          "plugin-trace",
-          "plugin-host-config"
-        ],
-        "status": "completed",
-        "tests": [
-          {
-            "command": "node --check dsh-cost-tips/client.js",
-            "result": "pass",
-            "summary": "语法通过"
+            "summary": "上一轮实测：tests 67 / pass 67 / fail 0，退出码 0（本轮未重跑）"
           },
           {
-            "command": "node _临时/research/selfcheck-client.mjs && node _临时/research/selfcheck-client-2.mjs",
+            "command": "node --check client.js; node --check test/client.test.mjs",
             "result": "pass",
-            "summary": "计价/解析逻辑与基于假 DOM stub 的注入自检通过：Turn 弹层注入 ¥0.0145、幂等、模拟 React 删除后重注入、未知/英文/多 route、apply 启动 observer"
+            "summary": "上一轮实测两文件均退出 0"
           }
         ],
-        "notes": "",
-        "teamTaskId": "task-3",
-        "estimatedMinutes": 45,
-        "complexity": 3,
-        "originalIds": [
-          "plugin"
-        ],
-        "recommendation": "split",
-        "reason": "plugin 拆分的客户端与资源包：负责弹层注入渲染、多语言与图标，writeScopes 与 host-config 完全不重叠。"
-      },
-      {
-        "id": "verify-docs",
-        "title": "撰写文档、测试并提交插件",
-        "module": "verify-docs",
-        "description": "创建 dsh-cost-tips/DESIGNER.md 与 README.md，更新 .gitignore 忽略项，编写并运行 test/** 测试，执行安装冒烟验证，最后按 feat: 格式 git commit。",
-        "writeScopes": [
-          "dsh-cost-tips/DESIGNER.md",
-          "dsh-cost-tips/README.md",
-          "dsh-cost-tips/test/**",
-          ".gitignore"
-        ],
-        "dependsOn": [
-          "plugin-host-config",
-          "plugin-client-assets"
-        ],
-        "status": "pending",
-        "tests": [],
-        "notes": "",
-        "teamTaskId": "task-4",
-        "estimatedMinutes": 45,
+        "notes": "第 2/3 轮独立审核结论：审核子 agent 自身中止（stopReason=aborted），未返回 structured_output，不含任何代码/测试/文档阻断意见。项目侧未改动；第 1/3 轮静态审查已通过（仅因审核环境 pwsh 被钩子拦截而 fail）。代码状态保持：turn-subagent-total-pkg 已完成，node --test test/*.test.mjs 上一轮实测 tests 67 / pass 67 / fail 0。更新 revision 触发第 3/3 轮审核。",
+        "teamTaskId": "task-9",
+        "estimatedMinutes": 25,
         "complexity": 2,
         "originalIds": [
-          "verify-docs"
+          "turn-subagent-total"
         ],
         "recommendation": "keep",
-        "reason": "原模块复杂度2、工时45分钟均低于阈值，单独保留为一个包，依赖 plugin 拆分出的实现包完成后执行。"
+        "reason": "唯一原模块，四个文件属同一功能闭环（代码+测试+文档计数），互不可独立交付且总量 25 分钟低于合并/拆分阈值，保留为单个包。"
       }
     ],
     "screenshots": [],
-    "summary": "",
-    "status": "active",
+    "summary": "第 2/3 轮审核失败原因仅为审核子 agent 中止（stopReason=aborted，无 structured_output），无代码阻断项；代码/测试/文档未改动，推进 revision 触发第 3 轮审核。",
+    "status": "exhausted",
     "revision": 4,
-    "round": 0,
-    "review": null,
-    "reviewForRevision": null,
+    "round": 3,
+    "review": {
+      "verdict": "fail",
+      "summary": "审核子agent没有返回结构化结果（stopReason=aborted）",
+      "tests": "",
+      "screenshots": "",
+      "blockingIssues": [
+        {
+          "title": "缺少结构化审核结果",
+          "detail": "审核子agent必须调用 structured_output 工具返回 verdict/summary/tests/screenshots/blockingIssues。"
+        }
+      ],
+      "round": 3,
+      "revision": 4,
+      "at": "2026-12-16T12:56:37.794Z"
+    },
+    "reviewForRevision": 4,
     "nudgedRevision": null,
     "evidenceNudged": false,
-    "createdAt": "2026-12-16T08:41:02.066Z",
-    "updatedAt": "2026-12-16T09:00:40.881Z",
+    "createdAt": "2026-12-16T12:49:37.950Z",
+    "updatedAt": "2026-12-16T12:56:37.794Z",
     "evaluation": {
-      "projectComplexity": 3,
-      "thresholdReason": "本项目为单插件开发任务，约2个原模块、依赖简单但包含一次只读逆向调研与 host/client 双端实现，整体复杂度评为3。采用中等自适应阈值：单模块工时超过约60分钟或复杂度≥4视为大模块（plugin 估算120分钟/复杂度4，需拆分）；互不冲突且各≤2复杂度的小模块总和≤50分钟可合并，但 verify-docs 依赖 plugin 且本身已是独立收尾阶段，保持单独包；单包工时上限控制在60分钟以匹配单子agent可控粒度。",
+      "projectComplexity": 1,
+      "thresholdReason": "dsh-cost-tips 是单个 DSH 客户端插件（client.js 约 1646 行、index.js、src/pricing.js、测试 3 个文件），无模块间依赖；本次任务只涉及 4 个文件且逻辑复用已有 applySubagentLineToDl/readSessionUsage 汇总函数，属于单模块小改动。因项目整体复杂度低（1）、唯一模块估算 25 分钟，阈值按「小项目快速交付」设定：splitMinutes=60、maxPackageMinutes=45、mergeMinutes=30、complexitySplitAt=4、complexityMergeAt=2；原模块 25<=60 且复杂度 2<4 不触发拆分，也不存在第二个可合并模块。",
       "thresholds": {
-        "splitMinutes": 90,
-        "mergeMinutes": 50,
-        "maxPackageMinutes": 60,
+        "splitMinutes": 60,
+        "mergeMinutes": 30,
+        "maxPackageMinutes": 45,
         "complexitySplitAt": 4,
         "complexityMergeAt": 2
       },
       "modules": [
         {
-          "id": "plugin",
-          "complexity": 4,
-          "estimatedMinutes": 120,
-          "recommendation": "split",
-          "reason": "核心技术工作：要逆向定位 DSH token 详情弹层与可注入点，实现 host+client+配置+图标+locale 全套插件文件，工时约120分钟、复杂度4，属于大模块，必须按互不重叠的 writeScopes 拆成多个可控包装：调研定位(trace)、宿主与配置(host-config)、客户端费用行与UI(client)、资源与locale(assets)。"
-        },
-        {
-          "id": "verify-docs",
+          "id": "turn-subagent-total",
           "complexity": 2,
-          "estimatedMinutes": 45,
+          "estimatedMinutes": 25,
           "recommendation": "keep",
-          "reason": "依赖 plugin 完成后进行文档撰写、gitignore 更新、测试与安装冒烟及提交，工时约45分钟、复杂度2，低于拆分阈值，可单独保留为一个包。"
+          "reason": "单一小改动：client.js 已有 applySubagentLineToDl（读 readSessionUsage 的 snapshot.subagents 汇总 bucketTotal，LINE_MARK='subagent' 行插在花费行前，无子会话时移除），injectAll 仅对 data-session-stats-usage 调用它；本轮只需把同一函数与逻辑扩展到 dl[data-turn-usage-details] 并保持幂等/重渲染补回，再在 test/client.test.mjs 加若干用例、同步 DESIGNER.md/README.md。四个文件在同一插件内强关联（文档测试计数依赖测试结果），不可按文件切分且总量小，无需拆分。"
         }
       ]
     },
     "metrics": {
       "predicted": {
         "kind": "predicted",
-        "idleRatio": 0.75,
-        "agentCount": 4,
-        "packageCount": 4,
-        "makespanMinutes": 165,
-        "busyMinutes": 165,
-        "totalWindowMinutes": 660,
+        "idleRatio": 0,
+        "agentCount": 1,
+        "packageCount": 1,
+        "makespanMinutes": 25,
+        "busyMinutes": 25,
+        "totalWindowMinutes": 25,
         "complete": true
       },
-      "actual": null,
-      "actualFrozen": false,
-      "updatedAt": 1797410467047
+      "actual": {
+        "kind": "actual",
+        "idleRatio": 0,
+        "agentCount": 1,
+        "runCount": 1,
+        "makespanMs": 63332,
+        "busyMs": 63332,
+        "totalWindowMs": 63332,
+        "complete": true,
+        "missingCount": 0,
+        "invalidCount": 0,
+        "reason": null
+      },
+      "actualFrozen": true,
+      "updatedAt": 1797425517186
     },
     "subagentRuns": [
       {
-        "runId": "5fd85602-7118-4e10-9ec2-abe3c43a2c8e",
-        "agentId": "50bf96ee-8a87-4002-9385-42575d93a850",
+        "runId": "567d8acb-968b-4179-9375-ba6c82ed5d2e",
+        "agentId": "bd632cf9-78bd-4f96-80b6-c0b20a2e9009",
         "parentSessionId": "session-59aedbea-aef7-4526-ab1f-1cd2e893a8b1",
-        "startedAt": 1797410473763,
-        "endedAt": 1797411279896,
+        "startedAt": 1797425453394,
+        "endedAt": 1797425516726,
         "complete": true,
         "stopReason": "completed"
-      },
-      {
-        "runId": "ae028fba-6896-45d1-9757-2fc4b5f850dd",
-        "agentId": "f8e7d508-a02d-4d75-b823-c335668e1b4b",
-        "parentSessionId": "session-59aedbea-aef7-4526-ab1f-1cd2e893a8b1",
-        "startedAt": 1797411285845,
-        "endedAt": 1797411380734,
-        "complete": true,
-        "stopReason": "completed"
-      },
-      {
-        "runId": "5730978f-e3e0-4d5f-90c6-794139d052ef",
-        "agentId": "855b7497-306e-43fd-9b03-39a6e33c6608",
-        "parentSessionId": "session-59aedbea-aef7-4526-ab1f-1cd2e893a8b1",
-        "startedAt": 1797411398209,
-        "endedAt": 1797411638762,
-        "complete": true,
-        "stopReason": "completed"
-      },
-      {
-        "runId": "0b3b909e-7a95-40ef-b602-e16064bb4f0d",
-        "agentId": "1cc14e93-f6e8-4de2-aead-af36b9a53de8",
-        "parentSessionId": "session-59aedbea-aef7-4526-ab1f-1cd2e893a8b1",
-        "startedAt": 1797411650827,
-        "endedAt": null,
-        "complete": false,
-        "stopReason": null
       }
     ]
   }

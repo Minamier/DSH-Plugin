@@ -487,3 +487,140 @@ test('makeAgentStub 形状与 helpers 的 root/sub agent 一致（guard 测试�
   assert.equal(typeof stub.options, 'object')
   assert.equal(stub.session.id, 'x')
 })
+
+test('回归：compaction 服务缺席（undefined/抛错）时达到 2.5M 不 kill，仅告警一次；服务就绪后恢复 kill', async (t) => {
+  const world = makeWorld(t)
+  // 模拟真实 cordis：未 inject compaction 时 ctx.get('compaction') 抛错（或返回 undefined）
+  let compactionAvailable = false
+  const realGet = world.ctx.get
+  world.ctx.get = (name) => {
+    if (name === 'compaction') {
+      if (!compactionAvailable) throw new Error('cannot get property "compaction" without inject')
+      return world.compaction
+    }
+    return realGet(name)
+  }
+  apply(world.ctx, {})
+  emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
+
+  // 服务缺席：累计到 2.5M 不 interrupt，也不应把会话标记 killed
+  feedUsage(world, world.session, [usageOf(1500000, 1500000)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  assert.equal(world.compaction.calls.length, 0)
+  // 跳过 kill 的告警只出现一次（尽管一次 usage 已越过 2.5M，继续累计也不重复刷屏）
+  const skipWarnings = () => world.logs.filter((line) => /跳过本次 interrupt 终止/.test(line))
+  assert.equal(skipWarnings().length, 1)
+  feedUsage(world, world.session, [usageOf(100000, 0)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  assert.equal(skipWarnings().length, 1)
+
+  // 之后 compaction 服务就绪：下一次事件按需重新解析到服务，窗口 >= killAt 时恢复正常 interrupt
+  compactionAvailable = true
+  feedUsage(world, world.session, [usageOf(1, 0)])
+  await flush()
+  assert.equal(world.interrupts.length, 1)
+  assert.equal(world.interrupts[0].targetSessionId, SUB_SESSION_ID)
+  assert.equal(world.interrupts[0].authority.kind, 'ancestor')
+  assert.equal(world.interrupts[0].authority.agent, world.root)
+})
+
+test('回归：compaction 为 undefined（ctx.get 返回空）时 2.5M 不 kill，仅告警一次', async (t) => {
+  const world = makeWorld(t)
+  const realGet = world.ctx.get
+  world.ctx.get = (name) => (name === 'compaction' ? undefined : realGet(name))
+  apply(world.ctx, {})
+  emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
+  // 先到 2M（压缩路径也无法执行，不抛错）再到 2.5M（跳过 kill）
+  feedUsage(world, world.session, [usageOf(1000000, 1000000)])
+  await flush()
+  feedUsage(world, world.session, [usageOf(250000, 250000)])
+  await flush()
+  feedUsage(world, world.session, [usageOf(100000, 0)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  assert.equal(world.logs.filter((line) => /跳过本次 interrupt 终止/.test(line)).length, 1)
+})
+
+test('回归：compaction 对象存在但无 compactIfNeeded/compactNow 时 2.5M 不 kill', async (t) => {
+  const world = makeWorld(t)
+  const realGet = world.ctx.get
+  world.ctx.get = (name) => {
+    if (name === 'compaction') return { available: true }
+    return realGet(name)
+  }
+  apply(world.ctx, {})
+  emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
+  feedUsage(world, world.session, [usageOf(1500000, 1000001)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  assert.equal(world.logs.filter((line) => /跳过本次 interrupt 终止/.test(line)).length, 1)
+})
+
+test('回归：host 平面取不到 compaction 时从目标 agent 的 scoped ctx（agent.ctx）解析并触发 2M 压缩', async (t) => {
+  const world = makeWorld(t)
+  const realGet = world.ctx.get
+  // host 平面模拟真实宿主：没有 compaction provider（ctx.get 返回 undefined）
+  world.ctx.get = (name) => (name === 'compaction' ? undefined : realGet(name))
+  // 目标 agent 的 scoped ctx 上挂 compaction-basic（agent preset 平面）
+  const scopedCalls = []
+  const fakeCompaction = {
+    async compactIfNeeded(agent, trigger, signal) {
+      scopedCalls.push({ agent, trigger, signal })
+      return { compactionId: 'cmp-scoped', summary: 'ok', shadowedTokenCount: 0 }
+    },
+  }
+  world.sub.ctx = {
+    get(name) {
+      return name === 'compaction' ? fakeCompaction : undefined
+    },
+  }
+  apply(world.ctx, {})
+  emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
+  // 达到 2M：应调用 agent.ctx 上的 fakeCompaction.compactIfNeeded，而不是跳过
+  feedUsage(world, world.session, [usageOf(1000000, 1000000)])
+  await flush()
+  assert.equal(scopedCalls.length, 1)
+  assert.equal(scopedCalls[0].trigger, 'pressure')
+  const { agent, trigger, signal } = scopedCalls[0]
+  assert.equal(trigger, 'pressure')
+  assert.equal(agent.session.id, SUB_SESSION_ID)
+  assert.equal(typeof agent.runMaintenance, 'function')
+  assert.ok(signal && typeof signal.aborted === 'boolean')
+  // host 平面 stub 的 world.compaction 未被调用，也不会因为 host 无 compaction 而 kill
+  assert.equal(world.compaction.calls.length, 0)
+  assert.equal(world.interrupts.length, 0)
+  // 继续累计到 2.5M：scoped compaction 可用，恢复正常 kill
+  feedUsage(world, world.session, [usageOf(250000, 250000)])
+  await flush()
+  assert.equal(world.interrupts.length, 1)
+  assert.equal(world.interrupts[0].targetSessionId, SUB_SESSION_ID)
+  assert.equal(world.interrupts[0].authority.kind, 'ancestor')
+  assert.equal(world.interrupts[0].authority.agent, world.root)
+})
+
+test('回归：host 无 compaction 且 agent 无 ctx 时 2.5M 不 kill，跳过告警只出现一次', async (t) => {
+  const world = makeWorld(t)
+  const realGet = world.ctx.get
+  world.ctx.get = (name) => {
+    if (name === 'compaction') throw new Error('cannot get property "compaction" without inject')
+    return realGet(name)
+  }
+  // 目标 agent（helpers 的 world.sub）没有 scoped ctx
+  assert.equal(world.sub.ctx, undefined)
+  apply(world.ctx, {})
+  emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
+  // 先到 2M、再到 2.5M、继续累加：始终不 interrupt，跳过告警仅 1 条
+  feedUsage(world, world.session, [usageOf(1000000, 1000000)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  feedUsage(world, world.session, [usageOf(250000, 250000)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  feedUsage(world, world.session, [usageOf(100000, 0)])
+  await flush()
+  assert.equal(world.interrupts.length, 0)
+  assert.equal(world.compaction.calls.length, 0)
+  assert.equal(world.logs.filter((line) => /跳过本次 interrupt 终止/.test(line)).length, 1)
+})
