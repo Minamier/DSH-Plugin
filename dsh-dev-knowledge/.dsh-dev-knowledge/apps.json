@@ -164,6 +164,474 @@
         "工具契约",
         "写入管线"
       ]
+    },
+    {
+      "id": "n1",
+      "parent": null,
+      "title": "dsh-dev-knowledge 默认数据与运行数据分离",
+      "body": "插件目录内 `dsh-dev-knowledge/.dsh-dev-knowledge/` 中，只有 5 个随包默认文件被跟踪并发布：`welcome.json`、`rules.json`、`solutions.json`、`apps.json`、`selection.json`（配置类）；`package.json` 的 `files` 显式列出它们。运行时产生的 `activity.log`、`events.jsonl`、`layout.json`、`pending.json`、`session-ingest-*.json`、`*.bak` 以及用户写入的知识点属于运行产物，不在 `files` 清单中，不会随 npm 包上传。\n\n- 仓库根 `.gitignore:19` 的 `/.dsh-dev-knowledge/` 整个忽略根目录同名目录。\n- `.gitignore:21` 的 `dsh-dev-knowledge/.dsh-dev-knowledge/*` 忽略插件内全部文件，随后第 22–26 行用 `!` 例外规则放行上述 5 个默认文件；插件内 `.gitignore` 的 `*.log` 等规则另忽略部分产物。\n- 发布前有两道自动拦截：`scripts/prepublish-check.mjs` 用 `npm pack --dry-run --json` 校验包中必须含这 5 个 JSON 且 `.dsh-dev-knowledge/` 下只允许 `.json`；`test/test-bundle-install.mjs` 断言安装包里没有 `activity.log`、`events.jsonl`、`pending.json`。\n- 风险边界：默认 JSON 本身被 git 跟踪，若被运行时写入（例如 `session-ingest` 追加节点）会污染发布内容，发布前应确认这几个文件与 HEAD 无 diff。\n- 直接用整个插件目录做本地路径上传或复制不会走 `files` 清单，需另行留意。\n\n什么时候该想起它：要确认哪些数据会随插件发布、排查 `.dsh-dev-knowledge` 是否会被 git 忽略或打包，或发现默认知识库被运行时写入污染时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "默认",
+            "运行",
+            "插件",
+            "发布",
+            "dsh-dev-knowledge",
+            "目录"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "be4360ffaf23996423d748778d9518e16f6b8ade91dd77ee371ea1e0f3711089",
+      "updatedAt": "2026-12-17T09:25:37.074Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n2",
+      "parent": "a-plugin",
+      "title": "dsh-dev-knowledge 知识库数据层与存储模型",
+      "body": "知识库（面板名「中枢苏达」）数据落在工作区 `.dsh-dev-knowledge/` 下，所有会话共用，模型与人都可读写。\n\n- `<base id>.json`：一库一文件，存节点与关联 `links: { from, to, note }`。\n- `events.jsonl`：只追加、带哈希链的事件日志，为事实来源（可用 `devkb_verify` 校验）。\n- `pending.json`：待确认冲突队列；`selection.json`：注入方式；`layout.json`：画布位置（拖拽写此文件）；`assets/`：附件。\n- 面板 `client.js` 直读这些 JSON；宿主 `index.js` + `lib/*` 负责注入、工具、路由、内置教程。\n- 节点字段：`id`、`parent`（顶层 null）、`body`、`type`、`layer`（project/standard/global/rejected）、`state`（unverified 等）、`keywords`/`tags`/`aliases`、`at`。\n- 写入走同一管线：内容哈希去重 → 同层同类冲突入 `pending.json` → 五类分类（doc-rag/memory/rule/structured/code）与自动关键词 → 追加事件日志 → 返回 id/时间戳/文件路径供 `parent` 引用。\n\n什么时候该想起它：需要了解知识库文件布局、节点结构或排查存储/一致性问题时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dsh-dev-knowledge",
+        "中枢苏达",
+        "events.jsonl",
+        "节点字段",
+        "数据层"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "文件",
+            "识库",
+            "节点",
+            "dsh-dev-knowledge",
+            "数据",
+            "存储"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "899af99510e0e0422506e6f6df9db2cf0ad4b270ceaa126f887e2c963f237bc1",
+      "updatedAt": "2026-12-17T09:27:16.284Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n3",
+      "parent": "a-api",
+      "title": "devkb_* 工具集与写内容约定",
+      "body": "模型侧与面板 HTTP 路由共用同一套存储与写入管线。13 个模型工具：\n\n- 读：`devkb_read`、`devkb_search`、`devkb_list`\n- 写：`devkb_create_base`、`devkb_write`、`devkb_ingest`\n- 维护：`devkb_verify`、`devkb_link`、`devkb_unlink`、`devkb_remove_node`、`devkb_remove_base`、`devkb_select`、`devkb_show_images`\n\n写内容规则：只写「下次还会用到」的东西；正文末行必须是单行「什么时候该想起它」触发器，写在其后的内容不会进大纲。\n\n标准动作：先读大纲 → 只用摘要的节点用 `devkb_read` 取正文，不照摘要猜 → 无相关条目才自行探索 → 做完把可复用经验写回。\n\n宿主改 `index.js` / `lib/*` 需重启 DSH；面板改 `client.js` 刷新页面即可。\n\n什么时候该想起它：调用知识库工具、判断某个操作该用哪个工具、或写节点正文时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "devkb_write",
+        "devkb_read",
+        "devkb_search",
+        "工具清单",
+        "触发器"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "工具",
+            "内容",
+            "正文",
+            "与写",
+            "写内",
+            "模型"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "4bc919638ed87c0b4f18e5e662bbe2cfcb52c3d6a468071f1b31acf266ee48c2",
+      "updatedAt": "2026-12-17T09:27:16.308Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n4",
+      "parent": "a-plugin",
+      "title": "知识库注入机制与全文额度",
+      "body": "注入遵循「库默认 + 节点覆写」两层：\n\n- 库默认：设置页「默认按需 / 默认全文」；节点可覆写为「跟随知识库 / 全文注入 / 按需读取」，立即保存、全局共享、不向子节点传播，新节点跟随库默认。\n- 须先在当前会话启用该库（记在 `selection.json`）。\n- 全文节点：正文随请求提供；按需节点：只给标题、摘要和触发条件，正文靠 `devkb_read`。\n- 全文额度按每库 24,000 字符计算：整库超额则整库回退摘要；有节点覆写时按节点装填，超额节点回退按需。\n- 已进入会话历史的内容不因切换撤回。附件读取策略独立。\n\n什么时候该想起它：调整注入策略、解释为何某节点正文未出现在上下文中、或估算上下文预算时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "注入",
+        "按需",
+        "全文",
+        "24,000 字符",
+        "selection.json"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "节点",
+            "全文",
+            "默认",
+            "注入",
+            "按需",
+            "库默"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "064bdb9271c2bbac415de3ac336b505185ad9f67c174933efcf64ff27ba4512b",
+      "updatedAt": "2026-12-17T09:27:16.341Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n5",
+      "parent": "a-plugin",
+      "title": "会话入库状态与并发读取缓存策略",
+      "body": "每个会话有三色圆点：red 未入库 / yellow 有新对话 / green 已入库。\n\n并发读写处理：\n- 写：`setPhase`/`markIngested` 用 `writeJsonAtomic()`（临时文件 + rename）；写路径同步更新进程内缓存。\n- 读：`lib/session-ingest/status.js` 的 `readStatus(cwd)` 使用进程内 last-known-good 缓存；`ENOENT` 返回空；其它读失败按 `READ_RETRY_DELAYS_MS = [15, 40]` 重试 3 次，仍失败回退缓存。\n- `routes.js` 的 `ingestState()` 每请求只读一次状态快照，`sessionColor(cwd, sessionId, { status })` 复用该快照。\n\n这类并发整文件重写导致读取失败、误判圆点的风险可能潜伏在其它 JSON（`<base>.json`、`selection.json`）上。\n\n什么时候该想起它：排查会话颜色误判、JSON 并发读写失败，或改造其它共享状态文件时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "session-ingest",
+        "readStatus",
+        "writeJsonAtomic",
+        "并发",
+        "缓存"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "并发",
+            "缓存",
+            "失败",
+            "会话",
+            "入库",
+            "状态"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "394485e76bf39f2e0c3e26d168b8380d4e4c3a539cdf4f1b7fccb137409313ac",
+      "updatedAt": "2026-12-17T09:27:16.372Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n6",
+      "parent": "a-plugin",
+      "title": "中枢苏达（dsh-dev-knowledge）的设计与数据边界",
+      "body": "插件默认数据在插件根 `.dsh-dev-knowledge/`，随包分发并可入 git；测试用 `DSH_DEV_KNOWLEDGE_ROOT` 指向临时目录隔离；运行产物 awareness：`activity.log`、`events.jsonl` 等不提交。结构要点：\n- 库分 rules / solutions / apps / welcome，另有 selection、pending、session-ingest-status；节点为 `type: memory`、`layer: project`、`state: unverified`、`inject: on-demand`，还带 keywords 分层 L1/L2/L3、tags、aliases。\n- 检索两级：先按层/类型/标签/关键词预筛，再 BM25；中文按单字与二元组切词。\n- 写入管线：内容哈希判重、同层同类冲突进入 pending 待复核、events.jsonl 追加式哈希链、每节点保留最近 10 版历史、可撤销。\n- 本地明文 JSON，无脱敏、无访问控制；涉及系统路径与内部接口的内容打包即外泄。\n- 自动会话入库已跑通（session-ingest-status 记录 phase 均为 done），但节点大量处于 unverified。\n什么时候该想起它：要读写 devkb 数据、排查 pending/重复/注入行为，或担心知识库泄露敏感信息时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dsh-dev-knowledge",
+        "中枢苏达",
+        "devkb",
+        "BM25",
+        "pending",
+        "数据目录",
+        "明文"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "数据",
+            "节点",
+            "dsh-dev-knowledge",
+            "插件",
+            "内容",
+            "哈希"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-f2bcc0c6-45cf-44cb-b817-d1c37147bcb9",
+      "contentHash": "3351a9df38ea788c24e41df07989c83b5501b9b93b56d8c0fbf2840500f616e0",
+      "updatedAt": "2026-12-17T09:27:27.634Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n7",
+      "parent": "a-plugin",
+      "title": "dsh-dev-workflow 流程总览",
+      "body": "`dsh-dev-workflow` 是「规划（`dev_plan`）→ 委派执行 → 更新（`dev_update`）→ 独立审核（`runReview`）→ 回修」的闭环。\n\n1. **规划**：提交原始模块清单（`id`/`title`/`writeScopes`/`dependsOn`/验收点），工具自动启动独立评估子agent，按复杂度拆分大模块、合并无冲突小模块，输出最终工作包与预估空转比例（评估与审核子agent不计入实测空转）。评估成功后自动开启 Team 模式，为每个工作包创建团队任务并同步任务栏；评估失败则不建 Team 任务、不写入流程。\n2. **执行与更新**：子agent认领 team task，在 `writeScopes` 内实现并自测，每完成一个模块调 `dev_update`（`status: completed` + tests/screenshots/notes），revision+1 并同步任务栏。全模块完成后冻结实测空转指标（只统计观察到的执行子agent）。\n3. **独立审核**：由独立审核子agent做测试与审核；最多 3 轮，不通过按阻断意见回修。\n4. **状态查看**：`dev_status` 可看模块进度、测试/截图证据、评估结果（原模块数→工作包数、阈值）、空转指标、Team 任务板、审核轮次与最近结论、token 用量。\n\n什么时候该想起它：需要了解开发流程各阶段职责与调用顺序，或在排查流程未推进原因时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dsh-dev-workflow",
+        "dev_plan",
+        "dev_update",
+        "dev_status",
+        "Team 模式"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "模块",
+            "审核",
+            "评估",
+            "agent",
+            "任务",
+            "流程"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "0498ccfa8fe0b2f3cce8bb9d4e4da73ecaba9cac476ceb14aba4c691508353fe",
+      "updatedAt": "2026-12-17T09:27:50.637Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n8",
+      "parent": "a-plugin",
+      "title": "独立审核子agent 的实现细节",
+      "body": "审核子agent由 `lib/review.js:211` 以 `spawn` 启动（`provider: 'spawn'`），会继承父会话完整的系统提示（AGENTS.md、全部 skill 目录、知识库大纲等），轮次之间不共享记忆。审核 prompt 由 `lib/review.js:27` 的 `buildReviewPrompt` 拼装，输入含 `flow.items`、`flow.summary`、Team 任务板。`runReview` 在 `lib/workflow.js:1162`，`reviewTimeoutMs` 默认 10 分钟（最小 30 秒，`lib/workflow.js:387`），`maxReviewRounds` 默认 3。\n\n已知缺陷：`runReview` 未把 lead 的 notes 作为输入喂给审核；轮次间不共享记忆意味着 3 轮就是 3 次全量固定上下文成本。\n\n什么时候该想起它：定位审核相关代码、或评估审核子agent的 token 成本时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "lib/review.js",
+        "spawn",
+        "buildReviewPrompt",
+        "runReview",
+        "审核"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "核子",
+            "agent",
+            "spawn",
+            "轮次",
+            "间不"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "f889180fc2b7e655faeb5e585ade5ee7a64c8b4edcba5f191d2740417c79faa3",
+      "updatedAt": "2026-12-17T09:27:50.667Z",
+      "createdAt": "2026-12-17 17:27"
     }
   ],
   "links": [

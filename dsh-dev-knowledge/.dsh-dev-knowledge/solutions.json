@@ -150,6 +150,1399 @@
         "结论",
         "排查"
       ]
+    },
+    {
+      "id": "n1",
+      "parent": null,
+      "title": "JSON 原子写入 + 按路径串行 + 近似重复拦截",
+      "body": "dsh-dev-knowledge 文件存储的可迁移做法：\n\n- `lib/fsjson.js` 提供 `readJson`/`writeJson`/`writeText` 与 `serialize(key, fn)`：写入采用「临时文件 + rename」保证原子性，对 `EPERM`/`EACCES`/`EBUSY`（Windows 杀毒或索引占用）最多重试 6 次。\n- 以文件路径为 key 串行化，并在临界区内部调用不带锁的底层写函数，避免嵌套死锁。\n- 写入前做近似重复检查：标题/正文按 Jaccard 计算相似度，阈值 0.85，并设最小长度（标题 ≥4 字符、正文 ≥8 token）以避免短文本误判；命中后拒绝写入（deduped / near-duplicate / deferred 均不落盘），除非调用方显式传 `override`。\n- 计数合计（如 `total`）在新增分类（如 `nearDuplicate`）时必须仍等于各项之和，用测试断言保证。\n\n什么时候该想起它：实现本地 JSON 持久化、需要并发安全或防重复写入的服务层代码时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "写入",
+            "重复",
+            "文件",
+            "json",
+            "原子",
+            "路径"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "e7d661ca159a4c467c4a659c48af93bf967b465071783beaa2fc490b33a93947",
+      "updatedAt": "2026-12-17T09:25:37.161Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n2",
+      "parent": null,
+      "title": "注入预算按节点依次装填而非整库回退",
+      "body": "当注入上下文有总预算（如 `INJECT_LIMIT=24000`）时，不要在一个节点超限就退回整库或全部丢弃。做法是按节点顺序装填，累计达到上限后，对超限节点降级为摘要/精简形式并附上降解提示（overBudget 分支），同时保证 always 常驻块与配额仍被满足；数组类字段用 `Array.isArray` 防御，非预期结构不炸掉整个渲染。\n\n什么时候该想起它：实现或修改知识注入、prompt 预算、列表截断这类有上限的渲染逻辑时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "节点",
+            "注入",
+            "预算",
+            "按节",
+            "装填",
+            "整库"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "005bba3b9bfc86b1d211677e7682bf3945f535026afe0936bf42f3294c5766ec",
+      "updatedAt": "2026-12-17T09:25:37.185Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n3",
+      "parent": null,
+      "title": "分层大纲的废弃节点过滤",
+      "body": "在分层大纲/树形结构中，带 `layer==='rejected'` 标记的节点应在所有渲染路径统一跳过，包括扁平化（flattenBase）、混合渲染（renderMixedBase）、大纲渲染（renderOutline）、always 常驻块、links 边以及缺失父节点列表；子节点默认不被已废弃节点带出来。同时要过滤到父节点不存在时的悬空引用。检索与计数接口也默认排除 rejected，并提供 `includeRejected` 或显式 `filters.layer==='rejected'` 才可见。\n\n什么时候该想起它：给带状态标记的层级数据加展示/注入逻辑，或新增了一条穿过该结构的路径担心漏过滤时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "节点",
+            "大纲",
+            "过滤",
+            "渲染",
+            "分层",
+            "层大"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "8496e8e5562cd3ff8be3604206cd3643e1a70594e629c98f56b77cf9da116456",
+      "updatedAt": "2026-12-17T09:25:37.206Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n4",
+      "parent": "s-tools",
+      "title": "插件代码改动需重载或重启宿主才生效",
+      "body": "运行时探测显示：宿主进程（如 57710 的 DSH）启动于插件源码修改之前时，即便磁盘上的 `lib/**` 已更新，线上接口仍运行旧代码（实测单次响应仍 5.3–5.6s，与改前一致）。改完服务端代码后必须重启宿主进程或重载插件，再复测性能/行为；验收记录里要写明「未重启，服务端优化尚未线上验证」，不能拿旧进程的数据声称已达标。\n什么时候该想起它：改完插件服务端代码、准备用实时界面验证效果前，或在验收报告里描述性能结果时。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "DSH 宿主",
+        "插件重载",
+        "重启进程",
+        "服务端代码生效",
+        "复测",
+        "已知局限"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "插件",
+            "重启",
+            "宿主",
+            "进程",
+            "服务",
+            "务端"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-d1554931-a98f-4db9-8be2-6b719116f613",
+      "contentHash": "a1d12d512693b6e0d6ff2feafc2dea3e625076f3fb5b354f10255bfc2688882c",
+      "updatedAt": "2026-12-17T09:26:11.228Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n5",
+      "parent": "s-method",
+      "title": "未知态默认值不能伪装成已有结论",
+      "body": "用一个二值/三色枚举兜底服务端未返回的字段（如 `knownColor || 'red'`）会让「还没读到」被渲染成确定的『未入库』，排查时极易归因为服务端误判。做法：让未知/读取失败/读取中有独立态（loading / error / none）并配不同视觉符号；状态文本不能只塞进 `title`，要在菜单项内联可见；轮询前用 `inflightRef` 去重、组件卸载用 `mountedRef` 保护，避免高延迟下请求堆积（1.5s 轮询 + 6s 响应曾堆到 8–16 个请求）。\n什么时候该想起它：写异步数据驱动的菜单/角标状态，或调试「明明是旧值/错值」的 UI 问题时。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "loading/error 态",
+        "默认值陷阱",
+        "轮询去重",
+        "inflightRef",
+        "mountedRef",
+        "状态语义"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "未知",
+            "不能",
+            "服务",
+            "务端",
+            "读取",
+            "状态"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-d1554931-a98f-4db9-8be2-6b719116f613",
+      "contentHash": "a6f68e3973ee8c5f748e948bcfd07e4bba868867ed6c6bb00d934ea845588958",
+      "updatedAt": "2026-12-17T09:26:11.302Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n6",
+      "parent": "s-method",
+      "title": "带参数的查询接口只实时计算目标项",
+      "body": "对列表型接口附带 `?session=<id>` 时，不要对全部会话逐条 `await`（每项数秒会累积成 5–6s 响应）。做法：只实时计算目标会话；其余会话用带 TTL 与容量上限的缓存（key 必须含 cwd 以免不同工作目录的同名会话串味）；未知会话直接返回固定态，不读宿主快照；无参数的列表请求用 `Promise.all` 并发。前端对目标会话不使用缓存，保证状态最新。\n什么时候该想起它：为避免污染缓存而「某个查询必须跳过缓存」时，或接口响应慢到数秒时。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "查询参数",
+        "目标会话",
+        "colorCache",
+        "TTL/capacity",
+        "Promise.all",
+        "缓存 key 含 cwd"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "会话",
+            "缓存",
+            "接口",
+            "目标",
+            "参数",
+            "数的"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-d1554931-a98f-4db9-8be2-6b719116f613",
+      "contentHash": "67e597a2a971558cfb1b65149594fc8f15d9f23ad4230d472d3d60abe081398d",
+      "updatedAt": "2026-12-17T09:26:11.326Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n7",
+      "parent": "s-tools",
+      "title": "子agent等待超时≠失败，用dev_status轮询",
+      "body": "在开发工作流中，lead 不能直接改代码或跑测试，必须派子agent执行，因此会频繁使用 `wait_agent(300s/600s)` 等待。若子agent 因 token 上限被打断，`wait_agent` 不会立刻返回，而会等到超时后才返回（日志表现为 `Background subagent ... was stopped before it finished`），看起来像在空转；`Error: tool call aborted` 则是等待调用被中断，不是超时。\n\n排查做法：不要继续反复等待，改用 `dev_status` + `list_agents` 轮询，确认各队友是否已 inactive、改动是否已落地；若队友已被打断，就起新子agent续做，不要误判为卡死。\n\n什么时候该想起它：在开发流程里等子agent 结果、遇到 `wait_agent` 超时或 `tool call aborted`，怀疑队友卡死或空转的时候。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "wait_agent",
+        "超时",
+        "子agent",
+        "dev_status",
+        "list_agents",
+        "token上限"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "agent",
+            "等待",
+            "超时",
+            "队友",
+            "dev_status",
+            "轮询"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+      "contentHash": "27ffcea90215b511959b884abcfb7c7ffaa25f6126afc56e6c9b81fb52e468e2",
+      "updatedAt": "2026-12-17T09:26:36.326Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n8",
+      "parent": "s-tools",
+      "title": "注入会话消息优先用 agent.steer(userMessage(text))",
+      "body": "在 DSH 中，往 agent 会话里注入一条用户消息的可靠路径是 `agent.steer(userMessage(text))`（`userMessage` 来自 `lib/util.js`，返回 `{id, role:'user', content:[{type:'text',text}], source}`）。`workflow.js` 中的 `root.steer(userMessage(text))` 是流程里已验证的用法。\n\n`subagents.sendMessage(...)` 与 `subagents.prompt({childSessionId, delivery:'steer', ...}, signal)` 这类签名没有仓库和测试中的真实接口依据，只有 stub 验证过；若使用，须先确认真实服务签名，或将其作为回退路径。\n\n找到可 steer 的 agent 时，依次尝试：`entry.agent` → `agents.get(sessionId)`（可取到子 agent 自身）→ 通过 resolveAncestor 查找到的祖先 agent，并筛选带 `steer` 方法的对象。要让同步抛错和异步 reject 都被 catch 捕获，失败时只记录告警，不阻塞后续流程。\n\n什么时候该想起它：需要向某个（子）agent 会话注入提示或消息，或在代码里看到 `sendMessage`/`prompt delivery` 这类注入调用时。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "steer",
+        "userMessage",
+        "subagents",
+        "消息注入",
+        "agent",
+        "resolveAncestor"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "agent",
+            "注入",
+            "会话",
+            "消息",
+            "路径",
+            "中的"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+      "contentHash": "a16ccc61249d35c05e5e1062e6acf0081c46788c421a93e891b10ed4d1d431a4",
+      "updatedAt": "2026-12-17T09:26:36.358Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n9",
+      "parent": "s-method",
+      "title": "stopReason归一化：同时接受连字符与下划线命名",
+      "body": "对 stopReason 做分类时，不能只判断单一字符串。代码中同时接受 `max-tokens` 与 `max_tokens` 才较稳妥（DSH 实际可能返回 camelCase 或下划线两种约定），二者都应归为 `tokenLimit`。\n\n常见分类：`completed` → normal；`completed` 且 `notified` 为真、被 kill、`max-tokens`/`max_tokens` → tokenLimit；`error`/缺失 → error。审核路径（如 `review.js`）与 run 状态汇总路径（如 `resolveRunStatus`）都要经过同一个归一化函数，否则会出现一边判为 tokenLimit、另一边判为 error 的不一致。\n\n什么时候该想起它：实现或修改结束状态分类、审核结果归一化、终止原因映射时。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "stopReason",
+        "max-tokens",
+        "max_tokens",
+        "tokenLimit",
+        "归一化",
+        "classifyStopReason"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "归一",
+            "一化",
+            "分类",
+            "stopreason",
+            "同时",
+            "时接"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+      "contentHash": "e86add299946647adbf73ae8b3b947f62b18616502342e63526a2fe935be2866",
+      "updatedAt": "2026-12-17T09:26:36.392Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n10",
+      "parent": "s-formula",
+      "title": "知识库检索质量提升：预筛降级为加权并引入混合检索",
+      "body": "问题：关键词预筛要求命中 keywords/aliases 才进 BM25，形成硬门；关键词质量差时正文有答案也进不了排序；BM25 纯词面匹配、中文单字+二元组切词使高频单字主导打分，结果反复顶同一批节点。\n\n做法：\n1. 预筛降级为加权而非硬门：关键词命中加分，标题/正文 BM25 命中同样可进候选；或预筛用「关键词 OR 标题/摘要子串」并集。\n2. 混合检索：BM25 负责精确词面 + 向量/语义相似度负责语义，先可用轻量本地 embedding 或同义词/别名扩展（aliases 即为扩展入口）。\n3. 结果多样化：对高度重叠文本/同父节点条目做惩罚，只留最高分。\n4. 中文切词：保留完整短语/连续中文串匹配加分，降低单字匹配权重。\n5. 用 10–20 条真实查询构造回归集，要求答案节点进入前 5。\n\n什么时候该想起它：设计或改造 RAG / 知识库检索召回链路，尤其是中文短查询、预筛门控导致漏检时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "BM25",
+        "混合检索",
+        "预筛",
+        "召回",
+        "回归集"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "预筛",
+            "检索",
+            "关键",
+            "键词",
+            "bm25",
+            "中文"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "e4b80e4589f70657d3c41636f31a987a37e99c4d8052fe14e32f036cc8653398",
+      "updatedAt": "2026-12-17T09:27:16.440Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n11",
+      "parent": "s-method",
+      "title": "自动关键词生成的质量清洗规则",
+      "body": "问题：自动关键词里混入类型/层级固定前缀（如「记忆·经验」「项目层」）、Markdown 符号（`**`、`#`）、标点与单字，几乎每个节点相同，没有辨识度，并拖累检索预筛。\n\n清洗做法：\n1. 生成前去噪：剔除 Markdown 标记、标点、单字停用词；把 type/layer 名称加入停用词表（它们已是过滤维度，不应进关键词）。\n2. 数量与形态：3–8 个，长度 ≥2 字，来源为正文高频名词/代码标识符 + 标题片段 + 别名；按 TF-IDF 类筛选，剔除文档频率过高的泛词（如出现于 >20% 节点即弃）。\n3. 允许模型/人工显式传入 `keywords` 覆盖自动生成；提供整库关键词重建的维护入口修补存量。\n4. 对齐 Zettelkasten：标签是少而精、稳定、可复用的索引维度，不是从正文切出来的词云。\n\n什么时候该想起它：实现关键词/标签自动提取、或发现检索因关键词污染而命中差时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "关键词生成",
+        "停用词",
+        "TF-IDF",
+        "Zettelkasten",
+        "清洗"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "关键",
+            "键词",
+            "自动",
+            "生成",
+            "动关",
+            "清洗"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "d347adf474dd5e464a7b497407ac284da72f6917d8c5252e372c8c9fa17cc6e2",
+      "updatedAt": "2026-12-17T09:27:16.493Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n12",
+      "parent": "s-method",
+      "title": "记忆写入的近似去重与合并导向",
+      "body": "问题：内容哈希只挡完全一致的文本，换句话重写即绕过，导致同义规则多条并存（如「3 轮审核上限」重复 3 条）；「先 search 再写」纯靠调用方自觉。\n\n做法：\n1. 写入前对标题/摘要/关键词做相似度比对（Jaccard / 余弦），超阈值（如 0.85）返回疑似重复节点列表，提示「补充旧节点或确认新建」。\n2. 语义级去重可与检索 embedding 共用：写入时先近邻搜索，命中即走 `pending.json` 待确认队列而非直接落盘。\n3. 合并导向：增量信息补进保留节点，旧节点标记 removed，并在 events 里记录合并说明。\n4. 把「检索先于记忆」从规范变成工具行为：`devkb_write` 内部自动先检索一次，重复时返回提示。\n5. 对齐 Mem0 类记忆系统的 ADD/UPDATE/DELETE 三操作决策模型，而非盲目追加。\n\n什么时候该想起它：设计写入管线、发现库内近似重复条目膨胀时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "近似去重",
+        "Jaccard",
+        "合并",
+        "pending.json",
+        "Mem0",
+        "写入管线"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "写入",
+            "重复",
+            "节点",
+            "合并",
+            "检索",
+            "近似"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "c11f96d82b8dc9a3be20bcfc258bb05172c953e266c1ae681d613c3d678d9e37",
+      "updatedAt": "2026-12-17T09:27:16.553Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n13",
+      "parent": "s-method",
+      "title": "让治理字段产生收益并建立复核节奏",
+      "body": "问题：state 全为 unverified、layer 全为 project、type 全为 memory，四层与验证态零使用；`devkb_verify` 没有节奏，字段退化为 schema 装饰，无法判断可信度。\n\n做法：\n1. 让字段即时收益：`verified` 节点注入时给更高优先级或直接全文；`rejected` 从检索与注入中排除（当负面清单）；`standard/global` 可跨库检索/注入。\n2. 把 verify 融入既有流程：一轮任务结束时对本轮引用到的节点顺手 verify；`devkb_search`/`devkb_read` 返回中标注「本节点未复核，欢迎 verify」。\n3. 生命周期：节点加可选 `reviewAt`，超期未复核在面板/检索中标「待复核」（参考 spaced review 与记忆衰减机制）。\n4. 状态机明确：写入 unverified → 引用/复核后 verified → 有反例 doubted → 过时 expired，并写明转换条件。\n\n什么时候该想起它：治理字段写了没人用、或需要建立知识复核/生命周期机制时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "state",
+        "layer",
+        "devkb_verify",
+        "复核",
+        "生命周期"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "复核",
+            "字段",
+            "节点",
+            "全为",
+            "注入",
+            "检索"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "ee839b0dc6132ed7219bbc5d4bf7568ae580b603036ecf2175d344f7e12349d1",
+      "updatedAt": "2026-12-17T09:27:16.611Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n14",
+      "parent": "s-method",
+      "title": "改写型重复条目应识别为同一经验，而非冲突",
+      "body": "判重按内容哈希，对「同一经验的具体版与通用版」识别不足时，冲突检测会把语义相同的两条判成「同层同类型下出现相反结论」进入 pending。处理思路：对疑似对立的 pending 项，先比对两条正文是否同一来源（如 sourcePath、同一次修复），确认是改写再指定一条为准、另一条合并；判重策略应从字面相反转向语义改写识别。：看到 pending 里出现「相反结论」但两条其实在讲同一件事时想起它。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "去重",
+        "冲突检测",
+        "pending",
+        "误报",
+        "语义改写"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "同一",
+            "改写",
+            "识别",
+            "两条",
+            "相反",
+            "pending"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-f2bcc0c6-45cf-44cb-b817-d1c37147bcb9",
+      "contentHash": "58e81b53d5bc47de188fff32add08d5b41679629c702cfcffd73d5502d3d0aef",
+      "updatedAt": "2026-12-17T09:27:27.483Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n15",
+      "parent": "s-method",
+      "title": "自动入库后将高频读而不写的知识补做人工复核",
+      "body": "activity.log 显示 read 远多于 write，说明自动入库是主要写入源、模型侧几乎不复核，导致全库无一条 verified、也无法发现重复与落错类。可迁移做法：定期把新增的 `unverified` 节点成批标注，用 devkb_verify 复核并处理 pending，同时对 rules 间语义重叠的条目（如同一事实的三条）做合并。：定期体检知识库，或发现同主题条目明显重复时想起它。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "复核",
+        "verify",
+        "activity.log",
+        "自动入库",
+        "合并"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "复核",
+            "自动",
+            "动入",
+            "入库",
+            "发现",
+            "重复"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-f2bcc0c6-45cf-44cb-b817-d1c37147bcb9",
+      "contentHash": "bae5925a725979db998dc6aad94987f387e73405e7c5aaf1e30773bd0bec9591",
+      "updatedAt": "2026-12-17T09:27:27.527Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n16",
+      "parent": "s-method",
+      "title": "用常驻注入成本判断教程/旧节点的留存",
+      "body": "即使节点 `inject: on-demand`，大纲里的标题与摘要仍是常驻上下文；内置 welcome 教程这类长期不用的库会持续占用注意力。优化方向：清理长期不用的内置教程与失效节点，减少常驻大纲体积。：怀疑上下文臃肿、或准备新增大量节点之前想起它。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "注入成本",
+        "大纲",
+        "on-demand",
+        "上下文瘦身",
+        "welcome"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "节点",
+            "常驻",
+            "教程",
+            "大纲",
+            "上下",
+            "下文"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-f2bcc0c6-45cf-44cb-b817-d1c37147bcb9",
+      "contentHash": "73b922bf37701412b7078da5cbf81c4b7688ee82596cb4a56a003048723eb82f",
+      "updatedAt": "2026-12-17T09:27:27.595Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n17",
+      "parent": "s-method",
+      "title": "压缩/中断类动作的幂等处理模式",
+      "body": "压缩或中断这类动作要写成幂等：只有压缩成功才置 `compressed=true` 并归零重试计数；失败只 warn 并记录 cause，不置位。用 `maxCompressRetries`（默认 1）+ `compactMinIntervalEvents`（默认 1）去抖。窗口回写用 `tokens = max(0, tokens - shadowedTokenCount)`，另设只增的审计字段 `uncompressedTokens` 便于排查。改动后必须补测试。\n\n什么时候该想起它：修改 token-guard 或任何「执行一次就可能失败重试」的状态机逻辑时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "幂等",
+        "压缩",
+        "compressed",
+        "去抖",
+        "uncompressedTokens"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "压缩",
+            "中断",
+            "类动",
+            "动作",
+            "幂等",
+            "重试"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "5081df5bccfa72fa3bae1bda942908ef8c616b57a7633a928eb7dcbf418b5f18",
+      "updatedAt": "2026-12-17T09:27:50.353Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n18",
+      "parent": "s-method",
+      "title": "为审核子agent加 prompt 级预算条款以压低 token 消耗",
+      "body": "在审核 prompt 中加入以下约束（纯 prompt/序列化层改动，成本最低）：\n- 只读取与当前模块 `writeScopes` 相关的文件，不通读整个插件源码；\n- 只跑模块声明的测试命令，不重复跑已通过的测试；\n- 同一文件不反复读，需定位时用 grep 找行号；\n- 先给结论再读代码，不确定的细节写「无法确认」并入 `blockingIssues`；\n- 第一轮就把阻断项列全，不要每轮挤牙膏式发现；\n- 收尾强提示必须调用 `structured_output`。\n\n什么时候该想起它：审核子agent token 巨量消耗、或反复被 token-guard 中断时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "审核prowmpt",
+        "预算条款",
+        "writeScopes",
+        "grep",
+        "structured_output"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "prompt",
+            "核子",
+            "agent",
+            "token",
+            "消耗"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "616f0e0b3319ecd9e4417993ab7dd28bdf2463f3c7889cfdde776440f2ead7f6",
+      "updatedAt": "2026-12-17T09:27:50.402Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n19",
+      "parent": "s-method",
+      "title": "把 lead 的 notes 与上一轮阻断喂给审核子agent",
+      "body": "`runReview` 目前没有把 lead 在 `dev_update` 中写的 notes / 已知问题喂给审核，导致审核重复发现同一问题；上一轮的 `blockingIssues` 也没有传到下一轮。做法：\n- 审核 prompt 增加「已知问题 / lead notes」段落，标注为已修复或已知限制；\n- 上一轮 `blockingIssues` 作为输入传给下一轮，要求审核重点复核这些项、只报新增阻断。\n\n什么时候该想起它：审核每轮都在报告 lead 已记录的问题、或审核轮次成本居高不下时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "runReview",
+        "notes",
+        "blockingIssues",
+        "审核输入",
+        "去重"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "一轮",
+            "lead",
+            "问题",
+            "notes",
+            "上一"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "9c6f37d4ffedc1fcb8691c5ded2b69ae27f510fd7cbe00f504cc5022d30b02dd",
+      "updatedAt": "2026-12-17T09:27:50.443Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n20",
+      "parent": "s-method",
+      "title": "子agent 结果落盘、只回传轻量引用以省 token",
+      "body": "子agent 可以把大量探索（可达数万 token）写入外部文件（如 `test-artifacts/`），只向主 agent 回传 1,000–2,000 token 的蒸馏摘要与文件路径引用。这样既保真又避免「传话游戏」失真，并显著降低固定上下文成本。审核场景中适用于把测试输出、截图等作为证据文件落地，审核方读取证据而非自己复跑。\n\n什么时候该想起它：设计子agent输出协议、或需要跨会话传递大块证据时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "子agent",
+        "落盘",
+        "摘要",
+        "token",
+        "证据文件"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "agent",
+            "token",
+            "文件",
+            "证据",
+            "回传",
+            "引用"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "debc483b3a0e5035e265e0ec686bb56a2d99fa53404680c98772dd84f98433c6",
+      "updatedAt": "2026-12-17T09:27:50.496Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n21",
+      "parent": "s-method",
+      "title": "按复杂度分流：轻量通道 vs 重量通道",
+      "body": "为避免小改动也承担完整 Team 流程的固定开销，可按复杂度路由：\n- 轻量通道触发条件可量化：单文件、改动行数少（建议 20–50 行以内）、无 UI 改动、无新增公共 API、无跨模块依赖；\n- 轻量通道不启用 Team 模式、不 spawn 评估/审核子agent，`dev_plan` 生成单个工作包由 lead 直接执行，仍走 `dev_update` 记录 `tests`；钩子在「存在已登记的单工作包且改动落在其 `writeScopes` 内」时放行；\n- 路由必须透明：`dev_plan` 输出显式标明走的通道与判定依据，避免静默绕过。\n\n什么时候该想起它：为流程加轻量通道、或权衡固定开销与质量约束时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "路由",
+        "轻量通道",
+        "quick模式",
+        "复杂度",
+        "固定开销"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "通道",
+            "量通",
+            "轻量",
+            "改动",
+            "按复",
+            "复杂"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "1611aab67822a3f9c635c570c17e958fbe4b3fa5948ca32daf7ec8292b9d5efd",
+      "updatedAt": "2026-12-17T09:27:50.541Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n22",
+      "parent": "s-method",
+      "title": "提高审核子agent token 效率的改动优先级",
+      "body": "按性价比排序实施：P0 只改 prompt 与序列化层——审核 prompt 预算条款、把 lead notes 喂入审核、输入瘦身（notes/tests summary 截断）；P1 给审核只读+测试命令白名单、证据落盘为文件 artifact、轮次间只传增量与已知阻断；P2 修正 token-guard 的累计值语义、分级流程；P3 为审核 spawn 换轻量系统提示 preset（需先确认 provider 能力）。\n\n什么时候该想起它：制定开发工作流优化计划、决定先做哪项改动时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "优先级",
+        "P0",
+        "审核优化",
+        "轻量preset",
+        "token"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "改动",
+            "prompt",
+            "提高",
+            "高审",
+            "核子"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "d0faf9467ea46b7643d1df53d44be5e4b592d0f09c42cf472ecb4f066ba4cb65",
+      "updatedAt": "2026-12-17T09:27:50.585Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n23",
+      "parent": null,
+      "title": "HTTP 接口验证：换端口即换探针副本",
+      "body": "验证 DSH 插件某个 host 端口上的 HTTP 接口（如 `GET /dsh-dev-knowledge/ingestModel`、`ingestState`）时，直接复制已有探针脚本并改 authority 即可，cookie 生成逻辑复用原脚本，不用重写签名/鉴权部分。\n\n做法：\n- 复制 `probe-http.cjs` → `probe-http-<port>.cjs`，只替换 authority 为 `127.0.0.1:<port>`；\n- 在仓库根下 `node probe-http-<port>.cjs`，逐接口打印 HTTP 状态码和原始响应体；\n- 同时请求一个状态类接口（如 `ingestState`）交叉确认插件路由已加载、状态 `active:[]` 正常。\n\n什么算通过：接口 200 且关键字段非空（例如 `models` 数组长度 32）才算真验证，只看入口存在不算。\n\n什么时候该想起它：怀疑插件接口是否真的在宿主加载、或重启后需要确认某个路由返回值时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "接口",
+            "http",
+            "验证",
+            "插件",
+            "状态",
+            "端口"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9033db1a-3fe6-4590-83c0-cd97912ac34c",
+      "contentHash": "bb0547e0ef42214ab35607e6f9f209038cde8db8cbb2673b4bcc20c736c52231",
+      "updatedAt": "2026-12-17T09:27:51.979Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n24",
+      "parent": null,
+      "title": "改动后重拍 UI 证据的时机",
+      "body": "UI 证据截图必须晚于最后一次代码修复，且覆盖「空态」以外的运行态，否则审核会判证据不足。\n\n要点：\n- 每次时间戳必须晚于最后一次修复（会前 13:07 截图 vs 14:20 修 routes.js 即被判失效）；\n- 空闲态自动隐藏的组件（如进度球）需另外触发运行态再拍：running 进度球、入库后的绿点、已有新对话的黄点、下拉展开态；\n- UI 改动还应有真实 LLM 端到端跑一次，不能只做静态截图；\n- 文档里的测试数（如 119 checks）与截图清单要与实际产物同步，不能留旧数字和「未点击验证」的旧措辞。\n\n什么时候该想起它：准备交付带界面的改动、或上一轮审核把「截图早于修复 / 只覆盖空闲态」打回来的时候。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "截图",
+            "改动",
+            "ui",
+            "证据",
+            "一次",
+            "修复"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9033db1a-3fe6-4590-83c0-cd97912ac34c",
+      "contentHash": "b4bdf3b1a9e816a8791955875a2d32bc3f19ecd4f6d63ee4069fe7222846416c",
+      "updatedAt": "2026-12-17T09:27:52.043Z",
+      "createdAt": "2026-12-17 17:27"
     }
   ],
   "links": [

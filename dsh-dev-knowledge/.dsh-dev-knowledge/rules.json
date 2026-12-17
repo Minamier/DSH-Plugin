@@ -147,6 +147,1164 @@
         "规范层",
         "BM25"
       ]
+    },
+    {
+      "id": "n1",
+      "parent": null,
+      "title": "串行队列中避免嵌套死锁",
+      "body": "在同一把按路径 key 的写锁（`serialize(path)`）内，不要再调用会获取同一 key 的写入 API。dsh-dev-knowledge 中 `write.js` 的 pending 流程把 `read→push→write` 整体放进同一个 `serialize(pendingPath)` 执行；如果中途再调用内部会再次加锁的写入函数，就会自我死锁。做法是提供不加锁的底层写入函数（如 `writePendingFile`）供已在临界区内的代码调用，外部入口才加锁。\n\n同理：读改写（loadBase→saveBase、link/unlink/remove）也必须整体串行，而不是只锁写入那一步；凡是有 `loadBase → 修改 → saveBase` 的路由或工具函数，都应视为一个事务。\n\n什么时候该想起它：给有并发要求的文件存储加串行队列、把读改写改成事务化，或出现“测试挂起/请求不返回”的疑似死锁时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "写入",
+            "串行",
+            "死锁",
+            "同一",
+            "的写",
+            "调用"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "3df0275427864bb9767664268b1f339ca788c4c7d7cc10fd263b1c823604f769",
+      "updatedAt": "2026-12-17T09:25:37.101Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n2",
+      "parent": null,
+      "title": "默认数据入库前核对与 HEAD 的 diff",
+      "body": "插件包内的默认数据文件（`.dsh-dev-knowledge/*.json`）一旦被测试或 `session-ingest` 等运行时流程写入，就会被打包发布出去。验证默认数据未被污染的方法：\n\n- `git diff --stat -- dsh-dev-knowledge/.dsh-dev-knowledge/` 应为空，必要时用 `git restore --source=HEAD -- <文件>` 恢复；\n- 测试应断言跑完全套测试后这些文件的 SHA256 不变。\n\n什么时候该想起它：改动知识库插件、新增会写盘的测试或脚本、或发布前做最终检查时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "测试",
+            "默认",
+            "认数",
+            "数据",
+            "文件",
+            "diff"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "ac99084a0c8979df3e0c8797567d196e5d857aff25d77bc3243ff2b79a3cacb0",
+      "updatedAt": "2026-12-17T09:25:37.119Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n3",
+      "parent": null,
+      "title": "检索关键词过滤元数据与类型词",
+      "body": "构造 BM25／预筛的关键词列表时，必须先用 `cleanKeyword` 去掉 Markdown 碎片、停用词和元数据词（`layer`、`type` 等），并且只取 L2/L3 层关键词；L1 类型词属于分类标签而非语义内容，不参与 `tier1Prefilter`、BM25、短语加分和计数，否则所有同类型节点都会互相命中。dsh-dev-knowledge 的做法：`bm25.js` 导出 `isMetadataKeyword`/`cleanKeyword` 并在 `FIELD_WEIGHTS` 中移除 `layer`/`type`；`search.js` 统一通过 `usableKeywords`/`flatKeywords` 取词。\n\n什么时候该想起它：写或调检索/排序逻辑，或发现搜索结果被分类标签、元数据字段污染时。",
+      "change": "added",
+      "at": "2026-12-17 17:25",
+      "history": [
+        {
+          "at": "2026-12-17 17:25",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "关键",
+            "键词",
+            "元数",
+            "数据",
+            "类型",
+            "检索"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-363035a3-d076-49ab-82ba-77bd6f21d6f8",
+      "contentHash": "1b4399a514f605381b3bcd6dee86474e8fc09c9f7026fd812d7d791388ac9823",
+      "updatedAt": "2026-12-17T09:25:37.139Z",
+      "createdAt": "2026-12-17 17:25"
+    },
+    {
+      "id": "n4",
+      "parent": "r-agent",
+      "title": "验收证据须声明未验证范围",
+      "body": "交付/复验报告要显式列出没覆盖到的路径，而不是默认它已验证：例如某状态（green）只在源码与单测层面覆盖、真实 GUI 未出现；为免污染真实数据未实际点击触发入库链路；优化需重启后复测。审核方会把这类「残余风险」逐条记录，隐瞒会让整轮结论被质疑。同理，复验时若进程是旧代码，须写明「未声称 <1s」。\n什么时候该想起它：写最终汇报、复验报告（verify/report.md）或准备回复「已验证」之前。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "验收",
+        "证据边界",
+        "残余风险",
+        "声明未验证",
+        "复验报告"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "验证",
+            "复验",
+            "验报",
+            "报告",
+            "覆盖",
+            "已验"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-d1554931-a98f-4db9-8be2-6b719116f613",
+      "contentHash": "50678bcc8e4434df023aafcc61a7d3b899e2426d40c6def1be00589263ec4890",
+      "updatedAt": "2026-12-17T09:26:11.251Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n5",
+      "parent": "r-project",
+      "title": "测试清理不得删除共享临时目录",
+      "body": "测试里在进程退出钩子中 `rmSync(TEST_TMP_BASE, {recursive:true, force:true})` 删共享 `test-artifacts/tmp` 会误删其它测试的隔离目录：并行或交错运行时出现偶发 ENOENT（如 `test-tools.mjs:119`），重跑即过，极难定位。隔离目录应只清理自己创建的那一个（按 pid/随机名记录），不要按公共父目录 recursive 删除。\n什么时候该想起它：编写测试的临时目录/环境隔离逻辑，或排查「偶发失败、重跑通过」时。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "测试隔离",
+        "临时目录",
+        "并行测试",
+        "ENOENT",
+        "偶发失败"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "目录",
+            "测试",
+            "隔离",
+            "清理",
+            "删除",
+            "共享"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-d1554931-a98f-4db9-8be2-6b719116f613",
+      "contentHash": "abaf4a8ad4db536f6eb2ac596ff64a22d7ebfca285c394095021b85266a3b7bd",
+      "updatedAt": "2026-12-17T09:26:11.272Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n6",
+      "parent": "r-project",
+      "title": "文档计数要与实际用例数一致并全仓同步",
+      "body": "README / DESIGNER 等文档中记录的测试用例总数必须与 `node --test test/*.test.mjs` 实际结果一致（本轮为 238，token-guard 单文件 41）。修改新增用例后要同步更新所有分项计数，并用 grep 检查旧数字残留。\n\n注意排查范围不能漏：根目录 README/DESIGNER 之外，`docs/DETAIL.md` 等文件也可能有旧计数；只改授权范围的文件而遗留其他文件会造成不一致，发现遗漏应指出并确认是否一并修正。\n\n什么时候该想起它：新增或删除测试用例之后，或准备交付、审核前核对文档计数的时候。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "用例数",
+        "文档同步",
+        "README",
+        "DESIGNER",
+        "测试计数",
+        "审核阻断"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "计数",
+            "用例",
+            "文件",
+            "一致",
+            "档计",
+            "实际"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+      "contentHash": "652ecd4d26c6ff550db001cc9a02bdded121e723565f51cbf193939dd2642232",
+      "updatedAt": "2026-12-17T09:26:36.417Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n7",
+      "parent": "r-project",
+      "title": "上传GitHub前检查已跟踪的临时文件",
+      "body": "交付或上传仓库前，不能只看 `.gitignore`——已经被 Git 跟踪的临时文件（例如 `temp.txt`）即使内容无关也会随上传出现在仓库里。\n\n检查做法：`git ls-files` 核对跟踪清单，配合 `git status` 看待提交的修改与未跟踪新文件；`.gitignore` 正常应忽略 `.state/`、`test-artifacts/`、`node_modules/`、`.dsh-dev-knowledge/`、`.dsh-project-memory/` 等运行态与产物。发现已跟踪的临时文件应 `git rm --cached` 移除。\n\n什么时候该想起它：询问仓库能否干净上传、或提交改动到 Git 之前。",
+      "change": "added",
+      "at": "2026-12-17 17:26",
+      "history": [
+        {
+          "at": "2026-12-17 17:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "git",
+        ".gitignore",
+        "git ls-files",
+        "临时文件",
+        "上传",
+        "仓库清理"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "跟踪",
+            "git",
+            "上传",
+            "文件",
+            "踪的",
+            "的临"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-72fc2f61-2e9b-4b60-a6a9-ffc2e5d5dd4a",
+      "contentHash": "23ac40dda1c855b4475c604d26d3944b696066d134147a0e394c89af9964fa51",
+      "updatedAt": "2026-12-17T09:26:36.443Z",
+      "createdAt": "2026-12-17 17:26"
+    },
+    {
+      "id": "n8",
+      "parent": "r-project",
+      "title": "知识库按主题分类而非按项目，避免范围混入",
+      "body": "库的分类（rules / solutions / apps）是主题类，不是按项目/领域切分；长期会越来越难查。不要把一个项目的流程文档塞进 apps 库与知识库自身文档并列——跨领域的通用流程文档应拆到独立库。\n\n什么时候该想起它：决定新知识写进哪个库、或库内容开始混杂时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "分类",
+        "范围混入",
+        "独立库",
+        "apps"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "识库",
+            "主题",
+            "分类",
+            "按项",
+            "apps",
+            "领域"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-110732b9-165e-477f-81de-182ad320aaf7",
+      "contentHash": "c13084a845986d2c83a2d145c56e3e07b77e5108aebd9abfcb818b5db89b9d99",
+      "updatedAt": "2026-12-17T09:27:16.646Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n9",
+      "parent": "r-collab",
+      "title": "知识库节点触发器统一用「什么时候该想起它：」",
+      "body": "devkb 节点正文最后一行必须是「什么时候该想起它：……」；早期入库节点有 14 处写成「适用时机：」「适用情境：」，导致大纲抽取规则与作者写法不匹配、降低「在正确时刻被想起」的效果。：凡事后沉淀给知识库的条目、以及整理旧条目时，一律以「什么时候该想起它：」收尾。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "触发器",
+        "什么时候该想起它",
+        "devkb",
+        "大纲",
+        "格式统一"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "想起",
+            "节点",
+            "么时",
+            "候该",
+            "该想",
+            "起它"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-f2bcc0c6-45cf-44cb-b817-d1c37147bcb9",
+      "contentHash": "4211495d3e948ecde4582bd1878e59746246c96694c9f48341c16686c22716a3",
+      "updatedAt": "2026-12-17T09:27:27.411Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n10",
+      "parent": "r-collab",
+      "title": "元数据治理：分类归属与关键词质量",
+      "body": "自动入库节点不应一律落成 `type: memory / layer: project / state: unverified` 且 `tags: []`、`aliases: []`；`L1` 不能出现重复值，`L3` 不应保留机械切词的碎片词（如「赖时」「态文」）。实为规范的踩坑条目归 rules 而非 solutions。：写完或复核一个节点后，检查分类、标签、别名、关键词三项；发现空标签或碎词要修。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "元数据",
+        "tags",
+        "aliases",
+        "关键词",
+        "L1",
+        "L3",
+        "分类归属"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "分类",
+            "关键",
+            "键词",
+            "节点",
+            "不应",
+            "标签"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-f2bcc0c6-45cf-44cb-b817-d1c37147bcb9",
+      "contentHash": "433c7ad66a90a358afbe8267ec13b2aba6abbe330abdac27c1fc7382ec76cb97",
+      "updatedAt": "2026-12-17T09:27:27.435Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n11",
+      "parent": "r-project",
+      "title": "开发流程拦截钩子：未走流程的写操作一律被拒",
+      "body": "`dsh-dev-workflow` 的钩子会拦截未走开发流程的写操作与测试命令：`edit`、`pwsh`（含 `node --test`、`node --check`、`node -e`、`mkdir`）报 `[开发流程] 修改代码或项目配置前必须先走开发流程`。只读的 `git status` / `git diff` 不受限制。纯问答/只读查询不需要 `dev_plan`，只有需要修改代码或项目配置的开发任务才进入该流程。\n\n什么时候该想起它：准备动手 `edit` 或跑 pwsh 命令却收到 `[开发流程]` 报错时，应改为先走 `dev_plan` 流程，而不是绕过钩子。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dev-workflow",
+        "钩子",
+        "edit",
+        "pwsh",
+        "拦截",
+        "dev_plan"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "流程",
+            "开发",
+            "发流",
+            "钩子",
+            "拦截",
+            "未走"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "ba0562281ac45f76aa0528ce5e670695151a52aefe9b5bc8f0eba8b6ab96fe95",
+      "updatedAt": "2026-12-17T09:27:50.029Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n12",
+      "parent": "r-agent",
+      "title": "Team 模式下 lead 不得直接改代码或跑测试",
+      "body": "`dev_plan` 评估成功后自动开启 Team 模式。Team 开启后，lead 不得直接改代码或运行测试，必须用 `subagent` / `subagent_fork` 按最终工作包委派。子agent 认领对应的 team task，只在 `writeScopes` 内实现并自测；范围外的遗留问题只在汇报里列出，留给 lead 另开任务。\n\n什么时候该想起它：处于 Team 模式（或已调用 `dev_plan`）时想自己动手改代码前。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "Team 模式",
+        "lead",
+        "委派",
+        "subagent",
+        "writeScopes"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "team",
+            "模式",
+            "lead",
+            "改代",
+            "不得",
+            "得直"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "d019aa1481b5783e49a889f581fae867a9ba03a3fac87156a46174f1aab151ab",
+      "updatedAt": "2026-12-17T09:27:50.057Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n13",
+      "parent": "r-project",
+      "title": "writeScopes 必须是工作区相对路径",
+      "body": "`dev_plan` 提交原始模块清单时，每个模块的 `writeScopes` 必须是工作区相对路径或 glob，不能是绝对路径，也不能包含 `..`。每个模块还要写清 `id`、`title`、`dependsOn` 与验收点。\n\n什么时候该想起它：规划模块拆分、填写 `writeScopes` 时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "writeScopes",
+        "dev_plan",
+        "相对路径",
+        "glob"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "模块",
+            "writescopes",
+            "对路",
+            "路径",
+            "必须",
+            "须是"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "fec2c88a181f18214564966fb166aa8dfb6d04ba2b08d57c8b52724de424b61e",
+      "updatedAt": "2026-12-17T09:27:50.090Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n14",
+      "parent": "r-project",
+      "title": "dev_update 的证据要求：tests、截图与 notes",
+      "body": "每完成一个模块立即调用 `dev_update`，令 `status: completed`，并附 `tests`（至少一条 `result= pass`）、必要的 `screenshots`（涉及 UI 必须有真实运行截图）与 `notes`；每次调用 revision+1 并同步任务栏。可用 `newItems` 动态追加模块。Team 开启时，`completed` 还要求对应的 team task 已被子agent认领并标记 completed。\n\n什么时候该想起它：提交模块完成状态前，用于核对证据是否齐备。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dev_update",
+        "tests",
+        "screenshots",
+        "notes",
+        "completed"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "模块",
+            "completed",
+            "dev_update",
+            "证据",
+            "要求",
+            "tests"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "3abcfc3d2b7a25cd40c90209b09f2d7d726b7bc873e357c03af2e35c7cd7b8c1",
+      "updatedAt": "2026-12-17T09:27:50.125Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n15",
+      "parent": "r-project",
+      "title": "审核结果依赖 structured_output，aborted 视为未通过",
+      "body": "独立审核子agent必须通过 `structured_output` 返回 `verdict` / `summary` / `tests` / `screenshots` / `blockingIssues`。中途被中止（`stopReason: \"aborted\"`）且未调用该工具的，视为审核未通过，阻断问题记为「缺少结构化审核结果」，而不是代码缺陷。不要捏造审核结论，也不要为了「修复」去改源码——这属于流程/环境问题。\n\n什么时候该想起它：审核没有输出、或只拿到中断状态时，如何判定与上报。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "structured_output",
+        "aborted",
+        "审核",
+        "blockingIssues",
+        "假失败"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "核结",
+            "结果",
+            "视为",
+            "未通",
+            "问题"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "646abef8a1454246dbbb0ff52ee7a7e9570ced4baa17f88c008c13fcc00792b1",
+      "updatedAt": "2026-12-17T09:27:50.164Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n16",
+      "parent": "r-project",
+      "title": "审核 3 轮未通过：exhausted 必须停止并如实汇报",
+      "body": "`maxReviewRounds` 默认 3 轮，`reviewTimeoutMs` 默认 10 分钟（最小 30 秒）。达 3 轮上限仍未通过时，流程显示 `exhausted`，必须停止修改与重试，如实向用户汇报失败原因与阻断问题，不得把未通过说成成功——「本地测试全过」不等于「审核通过」。可提出的处理建议只能与审核执行环境有关，例如调整审核子agent的执行权限，或由用户在可执行环境复跑。\n\n什么时候该想起它：审核轮次用尽、准备收尾汇报时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "maxReviewRounds",
+        "exhausted",
+        "审核上限",
+        "如实汇报"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "未通",
+            "汇报",
+            "执行",
+            "exhausted",
+            "必须"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "79a350b8d4e20288459ac7f9b84af4a2dae3a645d6219cf0ac1c8ef8f28e403d",
+      "updatedAt": "2026-12-17T09:27:50.202Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n17",
+      "parent": "r-project",
+      "title": "审核子agent无执行权限导致的测试失败是流程配置问题",
+      "body": "审核子agent同样受钩子约束，常无法自行复跑测试命令，按审核标准只能判 fail。这是流程配置问题，而不是代码缺陷。应明确约定：需要复跑测试时，由主 agent 在可执行环境执行，并把真实输出作为证据；审核侧负责核对证据与代码，无法验证的细节在 `blockingIssues` 中写「无法确认」，不要无限读文件求确认。\n\n什么时候该想起它：审核阻断项出现「无法执行测试」这类记录时，应把它归因到流程配置问题，不归到代码问题。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "审核",
+        "假失败",
+        "测试证据",
+        "无法确认",
+        "流程配置"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "审核",
+            "执行",
+            "测试",
+            "问题",
+            "无法",
+            "agent"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "b95e3b5694054a19f40e16a16841d60362ffc57ea46dabe7218e47ba7de9998f",
+      "updatedAt": "2026-12-17T09:27:50.247Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n18",
+      "parent": "r-project",
+      "title": "红线守卫拦截含 C 盘的 pwsh 命令",
+      "body": "红线守卫会拦截 pwsh 中任何含 `C:\\...` 路径的命令，即使只是只读。跨盘符的测试复核需改用仓库实际盘符路径（如 `H:\\...`、`F:\\...`），或拼成单条命令如 `npm test --prefix \"<盘符>:\\...\"`，不拆成多条含 C 盘路径的命令。长期应让守卫区分「只读路径」与「写入路径」。\n\n什么时候该想起它：pwsh 命令被红线守卫拒绝、且命令里带 C 盘路径时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "红线守卫",
+        "C盘",
+        "pwsh",
+        "prefix",
+        "npm test"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "命令",
+            "路径",
+            "守卫",
+            "红线",
+            "线守",
+            "pwsh"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "a27b850628f745423166e318207ed9173ed7eecabf5158f1b9b0664bf4292f82",
+      "updatedAt": "2026-12-17T09:27:50.278Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n19",
+      "parent": "r-project",
+      "title": "token-guard 的 entry.tokens 是累计值而非当前窗口占用",
+      "body": "`lib/token-guard.js` 默认 `compressAt: 2000000`、`killAt: 2500000`。`entry.tokens` 是把每条 `session/event` 的 `usage.totalTokens` 累加得到的**累计值**，不是当前窗口占用；2M 压缩后由 `afterCompaction` 按 `shadowedTokenCount` 回写。压缩未及时完成或期间追加事件时，会话会跨过 2.5M 被杀，表现为跑到一半无结论、`stopReason: \"aborted\"`。\n\n什么时候该想起它：子agent频繁被 interrupt、或要修改 token 阈值逻辑时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "token-guard",
+        "compressAt",
+        "killAt",
+        "累计值",
+        "aborted"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "累计",
+            "计值",
+            "当前",
+            "前窗",
+            "窗口",
+            "口占"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-73f50cbd-4a4d-4ffc-8947-4c934a3c42cd",
+      "contentHash": "6f5d5f4f10f32446f25a15aa38664cd330588bb62076bb89c3686745d877b0a2",
+      "updatedAt": "2026-12-17T09:27:50.308Z",
+      "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n20",
+      "parent": null,
+      "title": "静态检查被守卫拦截时的替代闭环",
+      "body": "审核会话里 `npm run check:all`、`prepublish-check.mjs`、`check/check-*.mjs` 可能被 dev-workflow 守卫拦截（报「修改代码或项目配置前必须先走开发流程」），此时无法现场复跑。\n\n应对：由主 agent（在开发流程内）实际跑一遍并把输出日志贴进交付说明或文档，让审核方据此闭环；不要要求用户充当 QA，也不要只声明「已通过」而不留证据。\n\n什么时候该想起它：审核标明「无法独立确认静态检查通过」、或你要在只读/守卫环境中验证别人的改动时。",
+      "change": "added",
+      "at": "2026-12-17 17:27",
+      "history": [
+        {
+          "at": "2026-12-17 17:27",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "守卫",
+            "审核",
+            "静态",
+            "态检",
+            "检查",
+            "卫拦"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9033db1a-3fe6-4590-83c0-cd97912ac34c",
+      "contentHash": "5d518967827f9b9f3f4c5ee8bd4cd18394bd61d4b25465ef9bf7ff49a8981177",
+      "updatedAt": "2026-12-17T09:27:52.093Z",
+      "createdAt": "2026-12-17 17:27"
     }
   ],
   "links": [
