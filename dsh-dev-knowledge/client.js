@@ -7220,6 +7220,241 @@ function estimateBox(node) {
       );
     }
 
+    // 会话入库（task-20）：三色状态与阶段文案。颜色只用既有的状态色，不加渐变/发光。
+    const INGEST_DOT = { red: '#c0392b', green: '#2e9e5b', yellow: '#c9761b' };
+    const INGEST_PHASE_TEXT = {
+      starting: '准备中', reading: '读取会话', refining: '提炼候选', writing: '写入知识库',
+      done: '已完成', failed: '失败', idle: '空闲',
+    };
+    const INGEST_PROGRESS = { starting: 10, reading: 35, refining: 65, writing: 88, done: 100, failed: 100, idle: 0 };
+
+    /** 入库相关的小接口：GET 读状态/模型，PUT 触发入库/保存模型。 */
+    async function ingestFetch(action, body) {
+      const options = body === undefined ? {} : {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      };
+      const response = await fetch(PREFIX + '/' + action, options);
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
+      return payload;
+    }
+
+    // loading/error/none 不用三色语义（红=从未入库、绿=已入库无新对话、黄=入库后有新对话），
+    // 用空心点表示：加载中为灰色空心，读取失败为红褐色空心，拿不到 sessionId 为灰色空心。
+    const INGEST_HOLLOW = { loading: '#8a8f98', error: '#b03a2e', none: '#8a8f98' };
+
+    /**
+     * 侧栏会话右键菜单里的「入库到中枢」：右侧三色圆点（红=从未入库，绿=已入库无新对话，
+     * 黄=入库后有新对话，可点击更新）；读取中/读取失败/无 sessionId 用空心点并直接显示文案。
+     * 打开时拉取状态并每 1.5s 刷新；refresh 做 in-flight 去重，上一次未返回不再发新请求。
+     */
+    function SessionIngestMenu(props) {
+      const sid = props && typeof props.sessionId === 'string' ? props.sessionId.trim() : '';
+      const [info, setInfo] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [problem, setProblem] = React.useState(null);
+      const [readError, setReadError] = React.useState(null);
+      const mountedRef = React.useRef(true);
+      const inflightRef = React.useRef(false);
+      const sidRef = React.useRef(sid);
+      sidRef.current = sid;
+      // 宿主契约（app.asar 的 SessionMenu/ExportRow）：props 带 sessionId、displayTitle 与
+      // 标准 prop useMenuOpenState（返回 [open, setOpen]）；注入面也可能给 hooks.menuOpenState。
+      const hook = (props && typeof props.useMenuOpenState === 'function')
+        ? props.useMenuOpenState
+        : (props && props.hooks && typeof props.hooks.menuOpenState === 'function' ? props.hooks.menuOpenState : null);
+      const rawMenuState = hook ? hook() : null;
+      // 多套一层函数时再解一次，拿到 [open, setOpen]。
+      const menuState = typeof rawMenuState === 'function' ? rawMenuState() : rawMenuState;
+      const refresh = React.useCallback(async () => {
+        const target = sidRef.current;
+        if (!target) return;
+        // in-flight 去重：上一次 refresh 完成（finally）之前不再发新请求。
+        if (inflightRef.current) return;
+        inflightRef.current = true;
+        try {
+          const payload = await ingestFetch('ingestState?session=' + encodeURIComponent(target));
+          if (!mountedRef.current || sidRef.current !== target) return;
+          setInfo(payload.state || null);
+          setReadError(null);
+        } catch (error) {
+          if (!mountedRef.current || sidRef.current !== target) return;
+          setReadError(String((error && error.message) || error));
+        } finally {
+          inflightRef.current = false;
+        }
+      }, []);
+      React.useEffect(() => {
+        mountedRef.current = true;
+        setInfo(null);
+        setReadError(null);
+        setProblem(null);
+        setBusy(false);
+        void refresh();
+        if (!sid) return () => { mountedRef.current = false; };
+        const timer = setInterval(() => { void refresh(); }, 1500);
+        return () => { mountedRef.current = false; clearInterval(timer); };
+      }, [refresh, sid]);
+      const closeMenu = () => {
+        try {
+          if (props && typeof props.onClose === 'function') { props.onClose(); return; }
+          if (menuState) {
+            if (typeof menuState === 'function') { menuState(false); return; }
+            if (Array.isArray(menuState) && typeof menuState[1] === 'function') { menuState[1](false); return; }
+            if (typeof menuState.close === 'function') { menuState.close(); return; }
+            if (typeof menuState.setOpen === 'function') { menuState.setOpen(false); return; }
+          }
+        } catch { /* 关闭失败不影响入库 */ }
+        try {
+          document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        } catch { /* ignore */ }
+      };
+      const knownColor = info && INGEST_DOT[info.color] ? info.color : null;
+      // 绝不把「还没拿到状态 / 读取失败 / 没有 sessionId」伪装成 red（未入库）。
+      const color = !sid ? 'none'
+        : readError ? 'error'
+          : problem && !info ? 'error'
+            : !info ? 'loading'
+              : knownColor || 'error';
+      const active = Boolean(info && info.active);
+      const run = async () => {
+        if (!sid || busy || active || color === 'loading' || color === 'error') return;
+        setBusy(true);
+        setProblem(null);
+        try {
+          await ingestFetch('ingestRun', { session: sid });
+          if (!mountedRef.current || sidRef.current !== sid) return;
+          setBusy(false);
+          closeMenu();
+        } catch (error) {
+          if (mountedRef.current && sidRef.current === sid) {
+            setProblem(String((error && error.message) || error));
+            setBusy(false);
+          }
+        }
+      };
+      const shortError = readError || problem || '';
+      // 与 statusText 的优先级保持一致（读取失败 > 入库中 > 提交中 > 入库失败 > 三色状态）。
+      const reason = !sid ? '拿不到会话 id，无法入库'
+        : readError ? '读取入库状态失败：' + readError
+          : active ? '正在入库…'
+            : busy ? '正在提交入库请求…'
+              : problem ? '入库失败：' + problem
+                : color === 'loading' ? '正在读取入库状态…'
+                  : color === 'error' ? '读取入库状态失败'
+                    : color === 'green' ? '已入库，没有新对话'
+                      : color === 'yellow' ? '入库后有新对话，点击更新' : '尚未入库，点击开始入库';
+      const statusText = !sid ? '拿不到会话 id，无法入库'
+        : readError ? '读取失败：' + shortError
+          : active ? '入库中…'
+            : busy ? '提交中…'
+              : problem ? '入库失败：' + problem
+                : color === 'loading' ? '读取中…'
+                  : color === 'error' ? '读取失败'
+                    : color === 'green' ? '已入库'
+                      : color === 'yellow' ? '有新对话，可更新' : '未入库';
+      const dotStyle = {
+        width: 7, height: 7, borderRadius: 999, flex: '0 0 auto', boxSizing: 'border-box',
+      };
+      if (INGEST_DOT[color]) {
+        dotStyle.background = INGEST_DOT[color];
+        dotStyle.border = '1px solid rgba(0,0,0,0.12)';
+      } else {
+        dotStyle.background = 'transparent';
+        dotStyle.border = '1.5px solid ' + (INGEST_HOLLOW[color] || INGEST_HOLLOW.none);
+      }
+      // 读取中/读取失败时状态未知，不能当「未入库」去点击触发入库；未入库（red）与有新对话（yellow）可点。
+      const disabled = !sid || busy || active || color === 'loading' || color === 'error';
+      return h('button', {
+        type: 'button',
+        role: 'menuitem',
+        'data-kb-ingest-color': color,
+        'data-kb-ingest-status': color,
+        disabled,
+        title: reason,
+        onClick: run,
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+          width: '100%', boxSizing: 'border-box', padding: '4px 9px', border: 'none', borderRadius: 5,
+          background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12, textAlign: 'left',
+          cursor: disabled ? 'default' : 'pointer',
+          opacity: !sid ? 0.45 : (busy || active) ? 0.7 : 1,
+        },
+      },
+        h('span', {
+          style: {
+            display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flex: '1 1 auto',
+          },
+        },
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '入库到中枢'),
+          h('span', {
+            'data-kb-ingest-status-text': 'true',
+            style: {
+              fontSize: 11, lineHeight: 1.35, opacity: 0.75,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            },
+          }, statusText),
+        ),
+        h('span', {
+          'aria-hidden': 'true',
+          title: reason,
+          style: dotStyle,
+        }),
+      );
+    }
+
+    /**
+     * 主面板右上角的入库球形进度：有会话正在入库时显示阶段与圆环，空闲时不渲染。
+     * 只在主面板外壳上叠加，不改 iframe / demo.html。
+     */
+    function IngestBall() {
+      const [active, setActive] = React.useState([]);
+      const [sessions, setSessions] = React.useState([]);
+      const refresh = React.useCallback(async () => {
+        try {
+          const payload = await ingestFetch('ingestState');
+          setActive(Array.isArray(payload.active) ? payload.active : []);
+          setSessions(Array.isArray(payload.sessions) ? payload.sessions : []);
+        } catch { /* 读取失败时安静隐藏，不打断面板 */ }
+      }, []);
+      React.useEffect(() => {
+        void refresh();
+        const timer = setInterval(() => { void refresh(); }, 1500);
+        return () => clearInterval(timer);
+      }, [refresh]);
+      if (active.length === 0) return null;
+      const record = sessions.find((item) => item && active.includes(item.sessionId)) || {};
+      const phase = typeof record.phase === 'string' && INGEST_PHASE_TEXT[record.phase] ? record.phase : 'starting';
+      const text = INGEST_PHASE_TEXT[phase];
+      const progress = INGEST_PROGRESS[phase] === undefined ? 15 : INGEST_PROGRESS[phase];
+      const label = '入库进度：' + text + '（' + active.length + ' 个会话）';
+      const radius = 8;
+      const circumference = 2 * Math.PI * radius;
+      return h('div', {
+        role: 'status',
+        'aria-label': label,
+        title: label,
+        style: {
+          position: 'absolute', top: 10, right: 10, zIndex: 5, pointerEvents: 'none',
+          display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px 3px 4px', borderRadius: 999,
+          background: SURFACE_SOLID, border: '1px solid ' + HAIRLINE, boxShadow: ELEVATION,
+          color: 'inherit', fontSize: 11, opacity: 0.95,
+        },
+      },
+        h('svg', { width: 22, height: 22, viewBox: '0 0 22 22', 'aria-hidden': 'true', style: { display: 'block' } },
+          h('circle', { cx: 11, cy: 11, r: radius, fill: 'none', stroke: HAIRLINE, strokeWidth: 2 }),
+          h('circle', {
+            cx: 11, cy: 11, r: radius, fill: 'none', stroke: '#c9761b', strokeWidth: 2,
+            strokeLinecap: 'round', strokeDasharray: circumference.toFixed(2),
+            strokeDashoffset: (circumference * (1 - progress / 100)).toFixed(2),
+            transform: 'rotate(-90 11 11)',
+          }),
+          h('circle', { cx: 11, cy: 11, r: 2.5, fill: '#c9761b' }),
+        ),
+        h('span', null, text),
+      );
+    }
+
     /**
      * 左侧「中枢苏达」主面板的适配壳。
      *
@@ -7235,7 +7470,8 @@ function estimateBox(node) {
       const src = PREFIX + '/panel' + (sessionId ? '?session=' + encodeURIComponent(sessionId) : '');
       // The panel is demo.html served by the host with the global knowledge data injected into
       // #demo-data. A same-origin iframe keeps demo.html untouched and reuses its UI as-is.
-      return h('div', { style: { width: '100%', height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } },
+      return h('div', { style: { position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } },
+        h(IngestBall),
         h('iframe', {
           src,
           title: '中枢苏达',
@@ -7297,6 +7533,8 @@ function estimateBox(node) {
       const [globalEntry, setGlobalEntry] = React.useState(null);
       const [globalPath, setGlobalPath] = React.useState('');
       const [busy, setBusy] = React.useState(null);
+      // 知识库 Agent 模型（task-20）：入库提炼用的模型，全局一份。
+      const [ingestModel, setIngestModel] = React.useState({ status: 'loading', model: null, models: [], problem: null });
 
       const load = React.useCallback(async () => {
         try {
@@ -7348,6 +7586,20 @@ function estimateBox(node) {
 
       React.useEffect(() => { void load(); }, [load]);
 
+      const loadIngestModel = React.useCallback(async () => {
+        setIngestModel((current) => ({ ...current, status: 'loading', problem: null }));
+        try {
+          const payload = await ingestFetch('ingestModel');
+          const model = payload.model && payload.model.provider && payload.model.model ? payload.model : null;
+          const models = Array.isArray(payload.models) ? payload.models.filter((item) => item && item.provider && item.model) : [];
+          setIngestModel({ status: 'ready', model, models, problem: null });
+        } catch (error) {
+          setIngestModel((current) => ({ ...current, status: 'failed', problem: String((error && error.message) || error) }));
+        }
+      }, []);
+
+      React.useEffect(() => { void loadIngestModel(); }, [loadIngestModel]);
+
       /** 写请求同时带上条目自带的 cwd / session（旧宿主据此解析目标），新宿主忽略它们、直接落全局根。 */
       const write = React.useCallback(async (action, body) => {
         const response = await fetch(PREFIX + '/' + action, {
@@ -7377,6 +7629,24 @@ function estimateBox(node) {
           setBusy(null);
         }
       }, [globalEntry, write]);
+
+      const saveIngestModel = React.useCallback(async (value) => {
+        let picked;
+        try { picked = JSON.parse(value); } catch { picked = null; }
+        if (!Array.isArray(picked) || picked.length !== 2) return;
+        const [provider, model] = picked;
+        setBusy('ingest-model');
+        setProblem(null);
+        try {
+          const payload = await write('ingestModel', { provider, model });
+          const next = payload.model && payload.model.provider && payload.model.model ? payload.model : { provider, model };
+          setIngestModel((current) => ({ ...current, status: 'ready', model: next, problem: null }));
+        } catch (error) {
+          setProblem(String((error && error.message) || error));
+        } finally {
+          setBusy(null);
+        }
+      }, [write]);
 
       /** Flip one base in the global default list, then take the host's answer as the truth. */
       const toggle = React.useCallback(async (baseId) => {
@@ -7534,10 +7804,46 @@ function estimateBox(node) {
               h('option', { value: 'required' }, '必须读取'),
             )),
           h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.5, marginBottom: 9 } },
-            entry.attachmentMode === 'required'
+          entry.attachmentMode === 'required'
               ? '读取节点时自动附上可解析文本和图片，会增加 token 消耗。每个文本附件最多 8,000 字符、每次最多 6 张图片，其余按需续读；不支持解析的格式仅列路径。'
               : '读取节点时只列附件清单，模型需要时再读取指定文件或图片。文本支持分段读取，减少无关内容占用上下文。',
             ' 此设置作用于全局知识库读取工具；手动拖入对话的附件仍作为会话附件发送。'),
+          // 知识库 Agent 模型：入库提炼会话时用的模型；加载/失败/空列表各有可读提示。
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, fontSize: 12 } },
+            '知识库 Agent 模型',
+            ingestModel.status === 'loading'
+              ? h('span', { style: { fontSize: 11.5, opacity: 0.6 } }, '读取模型…')
+              : ingestModel.status === 'failed'
+                ? h('span', { style: { color: '#c0392b', fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                  '读取模型失败：' + (ingestModel.problem || '未知错误'),
+                  h('button', {
+                    type: 'button',
+                    onClick: () => { void loadIngestModel(); },
+                    style: { padding: '2px 8px', border: '1px solid ' + HAIRLINE, borderRadius: 5, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11.5, cursor: 'pointer' },
+                  }, '重试'))
+                : ingestModel.models.length === 0
+                  ? h('span', { style: { fontSize: 11.5, opacity: 0.6 } }, '暂无可用模型')
+                  : (() => {
+                    const current = ingestModel.model;
+                    const key = current ? JSON.stringify([current.provider, current.model]) : '';
+                    const choices = current && !ingestModel.models.some((item) => item.provider === current.provider && item.model === current.model)
+                      ? [{ provider: current.provider, model: current.model, label: current.provider + ' / ' + current.model }].concat(ingestModel.models)
+                      : ingestModel.models;
+                    return h('select', {
+                      value: key,
+                      disabled: busy !== null,
+                      'aria-label': '知识库 Agent 模型',
+                      onChange: (event) => { void saveIngestModel(event.target.value); },
+                      style: { font: 'inherit', color: 'inherit', background: SURFACE, border: '1px solid ' + HAIRLINE, borderRadius: 5, padding: '3px 6px' },
+                    },
+                      current ? null : h('option', { value: '' }, '选择模型…'),
+                      choices.map((item) => h('option', {
+                        key: item.provider + '|' + item.model,
+                        value: JSON.stringify([item.provider, item.model]),
+                      }, item.label || (item.provider + ' / ' + item.model))));
+                  })()),
+          h('div', { style: { fontSize: 11.5, opacity: 0.65, lineHeight: 1.5, marginBottom: 9 } },
+            '入库到中枢时，知识库 Agent 用这个模型提炼会话。'),
           // The recorder. A setting, not a control on the panel it decorates: it decides what the host writes.
           // A pill, like the diary switch in the panel: one function, one control shape. The checkbox also had a bug
           // worth remembering — its state came from the PUT's answer, and the answer did not include the flag, so it
@@ -7683,6 +7989,13 @@ function estimateBox(node) {
           label: () => '知识库',
           inject: () => ({}),
         }, KnowledgeSettings)), 'dev-knowledge: settings section');
+        // 会话右键菜单里的「入库到中枢」（task-20）。插槽为 list、root scope；宿主把当前会话的
+        // sessionId / displayTitle 以及标准 prop useMenuOpenState 传给组件。
+        ctx.effect(() => ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+          name: 'sidebar.workspaces.session.menu.item',
+          id: 'kb-ingest',
+          order: 20,
+        }, SessionIngestMenu)), 'dev-knowledge: session ingest menu item');
       },
     };
   },

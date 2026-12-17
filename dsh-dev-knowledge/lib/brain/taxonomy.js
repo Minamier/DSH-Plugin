@@ -137,7 +137,7 @@ export function normalizeState(value, fallback = 'unverified') {
 }
 
 /**
- * 逐层关键词：L1 = 类型 + 层 + 状态口径，L2 = 领域（来源/路径/标签的第一段），L3 = 主题。
+ * 逐层关键词：L1 = 固定类型词（单值），L2 = 领域（来源/路径/标签的第一段，缺失时为空），L3 = 主题。
  *
  * 返回结构化对象，同时附带可筛选的平铺数组。生成只依赖输入字符串，不调用 LLM。
  *
@@ -146,7 +146,6 @@ export function normalizeState(value, fallback = 'unverified') {
  */
 export function buildKeywordLayers(input, extractKeywords) {
   const type = normalizeType(input.type, input.title, input.body)
-  const layer = normalizeLayer(input.layer, input.title, input.body)
   const l1 = TYPE_LABELS[type] || type
 
   const l2 = []
@@ -154,10 +153,12 @@ export function buildKeywordLayers(input, extractKeywords) {
   const pathParts = pathSource.split(/[\\/]+/).filter((part) => part && !/\.(md|txt|json|js|mjs|ts|py|pdf|docx?|xlsx?|pptx?)$/i.test(part))
   if (pathParts.length > 0) l2.push(pathParts[0])
   else if (typeof input.tags === 'string' && input.tags.trim()) {
-    l2.push(input.tags.split(/[,，\s]+/)[0])
-  } else if (Array.isArray(input.tags) && input.tags.length) {
-    l2.push(String(input.tags[0]))
-  } else l2.push(LAYER_LABELS[layer] || layer)
+    const first = input.tags.split(/[,，\s]+/).map((tag) => tag.trim()).find(Boolean)
+    if (first) l2.push(first)
+  } else if (Array.isArray(input.tags)) {
+    const first = input.tags.map((tag) => String(tag).trim()).find(Boolean)
+    if (first) l2.push(first)
+  }
 
   const topicText = [input.title, input.body].filter(Boolean).join('\n')
   const l3 = extractKeywords(topicText, { limit: 6, extra: [] })
@@ -172,7 +173,7 @@ export function buildKeywordLayers(input, extractKeywords) {
   ].map(String).filter(Boolean))]
 
   const layers = {
-    L1: { label: '类型', keywords: [l1, TYPE_LABELS[type] || type] },
+    L1: { label: '类型', keywords: [l1] },
     L2: { label: '领域', keywords: l2 },
     L3: { label: '主题', keywords: l3 },
   }

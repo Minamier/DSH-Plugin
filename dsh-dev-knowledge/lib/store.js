@@ -18,6 +18,7 @@ import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { isDiary, isSealed, open, seal } from './seal.js'
 import { join } from 'node:path'
 import { attachmentPage, attachmentPaths } from './attachments.js'
+import { serialize, writeText } from './fsjson.js'
 
 /** Directory holding the bases, relative to the Session workspace. */
 export const DIRNAME = '.dsh-dev-knowledge'
@@ -64,10 +65,14 @@ export function removedDir(cwd) {
 export async function renameBase(cwd, id, name) {
   const clean = typeof name === 'string' ? name.trim() : ''
   if (!clean) throw new Error('a base name cannot be empty')
-  const { base, path } = await loadBase(cwd, id)
-  base.name = clean
-  await saveBase(path, base)
-  return clean
+  const path = pathFor(cwd, id)
+  // 读—改—写整体放进文件队列，避免与并发 saveNode 互相覆盖。
+  return serialize(path, async () => {
+    const { base } = await loadBase(cwd, id)
+    base.name = clean
+    await writeBaseFile(path, base)
+    return clean
+  })
 }
 
 /**
@@ -82,13 +87,16 @@ export async function renameBase(cwd, id, name) {
  * @returns the path it now lives at.
  */
 export async function removeBase(cwd, id) {
-  // Load first, so a missing base fails with a message about the base rather than a bare ENOENT
-  // about a path nobody typed.
-  await loadBase(cwd, id)
-  const target = join(removedDir(cwd), `${assertId(id, 'base id')}-${Date.now()}.json`)
-  await mkdir(removedDir(cwd), { recursive: true })
-  await rename(pathFor(cwd, id), target)
-  return target
+  const path = pathFor(cwd, id)
+  return serialize(path, async () => {
+    // Load first, so a missing base fails with a message about the base rather than a bare ENOENT
+    // about a path nobody typed.
+    await loadBase(cwd, id)
+    const target = join(removedDir(cwd), `${assertId(id, 'base id')}-${Date.now()}.json`)
+    await mkdir(removedDir(cwd), { recursive: true })
+    await rename(path, target)
+    return target
+  })
 }
 
 /** Every base in the workspace, sorted by id; a missing directory is simply no bases. */
@@ -135,12 +143,28 @@ export async function loadBase(cwd, id) {
   return { base, path }
 }
 
-/** Write a base back, creating the directory when this is the first one. */
-export async function saveBase(path, base) {
+/**
+ * Write a base back, creating the directory when this is the first one.
+ *
+ * 底层落盘函数：临时文件 + rename 原子替换，但**不**自己加 serialize 队列。
+ * 仅供已持有该文件 serialize 事务的调用方（loadBase→修改→writeBaseFile）使用；
+ * 外部单独写盘请用 saveBase。
+ */
+export async function writeBaseFile(path, base) {
   await mkdir(join(path, '..'), { recursive: true })
   // A diary is written as ciphertext: the file name carries the base id, and the key is derived from it.
   const id = path.split(/[\\/]/).pop().replace(/\.json$/, '')
-  await writeFile(path, isDiary(id) ? seal(id, base) : JSON.stringify(base, null, 2) + '\n', 'utf8')
+  await writeText(path, isDiary(id) ? seal(id, base) : JSON.stringify(base, null, 2) + '\n')
+}
+
+/**
+ * Write a base back, creating the directory when this is the first one.
+ *
+ * 走 fsjson：临时文件 + rename 原子替换，并按文件路径串行，避免并发整文件写互相覆盖/损坏。
+ * 注意：这只串行落盘本身；读—改—写事务请在外层 serialize(path, ...) 内完成并调用 writeBaseFile。
+ */
+export async function saveBase(path, base) {
+  return serialize(path, () => writeBaseFile(path, base))
 }
 
 /** A fresh base with one root node, so a new base is never an empty canvas. */

@@ -30,31 +30,34 @@
 
 ### 2. 逐层关键词（纯代码生成，不调 LLM）
 
-写入管线为每个节点自动生成 `keywordLayers = { L1, L2, L3, all }`（`lib/brain/taxonomy.js: buildKeywordLayers`）：
+写入管线为每个节点自动生成 `keywordLayers = { L1, L2, L3, all }`（`lib/brain/taxonomy.js:147 buildKeywordLayers`）：
 
-- **L1 类型层**：由 `type` 及其同义词、标签生成（如 `rule` → 规则/规范/约束；`code` → 代码/源码/仓库/架构）。
-- **L2 领域层**：来自 `source`/`sourcePath` 路径首段、`tags[0]`、显式关键词。来源用 `/` 拼接，不把文件名和目录名粘成一个词。
-- **L3 主题层**：`extractKeywords(title + body)` 的高频 bigram（中文按单字+bigram，英文按词）。
-- 合并去重后写入 `node.keywords` 与 `node.keywordLayers`；`l1/l2/l3` 也在 `keywordLayers.layers` 里。
+- **L1 类型层**：单值类型词（`type` 对应的类型名，展开为 `[type]` 一个词；如 `rule` → `rule`）。
+- **L2 领域层**：来自 `source`/`sourcePath` 路径首段、`tags[0]`、显式关键词；缺失时为空数组 `[]`，不回退成层名（不把 `project`/`standard` 等元数据词当领域词）。来源用 `/` 拼接，不把文件名和目录名粘成一个词。
+- **L3 主题层**：由 `lib/brain/bm25.js:161 extractKeywords` 清洗后的主题词：底层 `cleanKeyword`（L152）/`isMetadataKeyword`（L146）去掉 Markdown/标点碎片（`\p{P}\p{S}` 边缘字符）、单字（长度 < 2）、`type`/`layer` 元数据词（`TYPES`/`LAYERS` 及其中文标签 `TYPE_LABELS`/`LAYER_LABELS`）和停用词；`keywordLayers.all` 合并去重写入 `node.keywords`。
 
 ### 3. 两级检索（`lib/brain/search.js`）
 
-1. **第一级 · 预筛**：按 `base`/`layer`/`type`/`state`/`tag`/`keyword` 过滤 + 对 `title/keywords/tags/aliases` 做关键词匹配（不做正文），候选上限 80，返回 `tier1={candidates,scanned}`。
-2. **第二级 · BM25 精排**：`BM25Index`（K1=1.2, B=0.75；中文单字+bigram），字段权重 `title 3/keywords 3/tags 2/aliases 2/keywordLayers 2/layer 1/type 1/body 1`（`lib/brain/bm25.js: FIELD_WEIGHTS`）。
-3. 返回统一信封：`{ok, query, filters, tier1, tier2, total, returned, offset, limit, completeness, items, counts, truncated, note}`；无命中时 `note` 说明已扫描全部节点，截断时 `completeness=false`，不谎报「没有」。
-4. `devkb_list` 提供无关键词枚举（`lib/brain/search.js: listDocs`），按 updated/created/title/hits 排序，带 `counts.byLayer/byType/byState`。
+1. **第一级 · 软加权预筛**：`tier1Prefilter`（L179）按 `base`/`layer`/`type`/`state`/`tag`/`keyword` 过滤，并对 `title/keywords/meta/body` 做软加权（整段 query 命中 title/keywords/meta 分别 +8/+6/+4；≥2 字 token 命中 title/keywords/meta/body 分别 +3/+2.5/+1.5/+1.5；单字命中 title +1、body +0.25；正文包含整段 query +4），**正文命中同样计入（不再只看标题/关键词）**；候选上限 80，返回 `{candidates, scanned, filtered, matched, ms}`，`matchedTitleOrKeyword` 表示命中语义。默认排除 `layer==='rejected'`（仅 `options.includeRejected===true`、`filters.includeRejected===true` 或 `filters.layer==='rejected'` 时纳入；`resolveIncludeRejected` L165、`matchesFilters` L144 的 rejected 判断在 L146）；`lib/brain/service.js` 的 `gatherDocs` 同步 `includeRejected`。预筛的 `kw` 只取 `usableKeywords([...keywords, ...keywordFlat])`（L192-195），不把 L1 类型词/元数据词当命中。
+2. **第二级 · BM25 精排**：`BM25Index`（K1=1.2, B=0.75；中文单字+bigram），字段权重 `title 3/keywords 3/keywordLayers 2/tags 2/aliases 2/body 1`（`lib/brain/bm25.js:72-80 FIELD_WEIGHTS`，已移除 `layer`/`type`，元数据字段不再参与打分）；`documentTokens`（L86）对 `keywords`/`keywordLayers`（`KEYWORD_FIELDS` L83）先 `cleanKeyword` 再切词。
+3. **检索去重与短语加分**：`searchDocs`（L295）对命中做短语加分（title 1.6×、keywords/kw 1.25×；中文短语未整体出现且命中 token 全为单字时 ×0.6 降噪，L330/L347；BM25 输入 L317-325 的 keyword 字段已移除 layer/type）；`dedupeRanked`（L438）按 `normalizeForDedup`（L410）标题归一化相等或 `textSimilarity`（L415，Dice bigram，一方≥20 字且被包含视为 1）正文相似度≥0.75 只保留最高分一条；无查询分支（`listDocs` L498）同样去重；`counts`（L373）与 `listDocs` 按同规则排除 `rejected`。
+4. **检索关键词清洗（第 2 轮修复）**：`lib/brain/search.js` 新增 `usableKeywords`（L73）与 `flatKeywords`（L90，只取 `keywordLayers` 的 L2/L3 清洗去重，L1 类型词不参与）；`docsOfBases` 的 `keywordFlat`（L116）、`matchesKeyword`（L129，用 `usableKeywords(doc.keywords)`）、`tier1Prefilter` 的 `kw`（L192-195）、`searchDocs` 的 BM25 输入（L320-321 用 `usableKeywords(doc.keywords)`/`usableKeywords(doc.keywordFlat)`）与短语加分（L338-341）、`countsOf`（L276 用 `keywordFlat`）均使用清洗后关键词。**检索不使用 L1 类型词/元数据词**：查询「记忆·经验」「项目层」「规范层」「规则·规范」不会因节点自带的 `type`/`layer` 标签命中（`test-search-quality.mjs` f 段有坏样本反证）。
+5. 返回统一信封：`{ok, query, filters, tier1, tier2, total, returned, offset, limit, completeness, items, counts, truncated, note}`；无命中时 `note` 说明已扫描全部节点，截断时 `completeness=false`，不谎报「没有」。
+6. `devkb_list` 提供无关键词枚举（`lib/brain/search.js: listDocs`），按 updated/created/title/hits 排序，带 `counts.byLayer/byType/byState`；默认同样排除 `layer==='rejected'`。
 
 ### 4. 写入管线（`lib/brain/write.js` + `lib/brain/service.js`）
 
 `commitNode` 是唯一写入口（`lib/brain/service.js: saveNode` → `commitNode`）：
 
 - **判重**：`contentHashOf(title, body)` 与同库已有节点相同 → `action: 'deduped'`，不新增、不落盘。
-- **冲突检测**：同 `layer` + 同 `type` 下相反断言（否定词/数值/日期差异，`conflictWith`）→ 默认 `action: 'deferred'`，候选写入 `.dsh-dev-knowledge/pending.json`；用户确认旧结论作废后传 `onConflict: 'override'` 才覆盖。
-- **元数据构建**：`buildNodeMeta` 生成 type/layer/state/tags/aliases/keywords/keywordLayers/inject/writeMode/source/sourcePath/contentHash。
+- **近似重复拦截**：`nearDuplicateOf`（`lib/brain/write.js:86`）在精确 `contentHash` 去重之后、冲突检测之前，对**仅新节点**（`!existing`，且 `onDuplicate`/`onConflict` 均非 `'override'`，L284-290）生效：同 `type`/`layer`、跳过 removed；标题归一化相等且长度≥4 → reason `title`，或 token 集合 Jaccard≥0.85 且双方 token 数≥8 → reason `body`。命中返回 `{action:'near-duplicate', similar, matches:[{id,title,reason}], message}` 且**不落盘**（`service.js:154-157` 提前返回 `{...result, base, created:false}`，不调用 `writeBaseFile`）；显式 `onDuplicate:'override'`（`devkb_write` 工具参数）或 `onConflict:'override'` 放行。
+- **冲突检测**：同 `layer` + 同 `type` 下相反断言（否定词/数值/日期差异，`conflictWith`）→ 默认 `action: 'deferred'`，候选写入 `.dsh-dev-knowledge/pending.json`（在 `serialize(pendingPath(cwd))` 内完成读→push→`writePendingFile`，L318-334；pending 项 id 带随机后缀 `'p'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6)`（L321）防同毫秒重复）；用户确认旧结论作废后传 `onConflict: 'override'` 才覆盖。
+- **元数据构建**：`buildNodeMeta`（L191）生成 type/layer/state/tags/aliases/keywords/keywordLayers/inject/writeMode/source/sourcePath/contentHash；其中 `keywords` 只取显式 `keywords`（`normalizeStringList(args?.keywords ?? existing?.keywords, 16)`），**不再把 `keywordLayers` 平铺进 `keywords`**。
+- **原子串行写与读改写事务（第 2 轮修复）**：新增 `lib/fsjson.js`：`writeText`（L20）、`writeJson`（L42）、`readJson`（L47）、`serialize`（L61）——写临时文件 `${path}.${pid}.${n}.tmp` 后 rename，遇到 EPERM/EACCES/EBUSY 最多重试 6 次（退避 `10*2**attempt` ms，失败清理 tmp），同 key 任务串行排队。**读—改—写事务按文件路径整体串行（含 pending.json）**：`lib/store.js:153` 新增底层 `writeBaseFile(path, base)`（只负责落盘，不加锁）；`saveBase`（L166）保留 `serialize(path, () => writeBaseFile(...))` 包装；`renameBase`（L65，serialize L70）与 `removeBase`（L89，serialize L91）读改写整体 `serialize`；`lib/brain/service.js:110 saveNode` 的 loadBase→upsertNode→commitNode→writeBaseFile 整体在 `serialize(path)` 内（L118），`reviewNode`（L236）在 `serialize(path)` 内（L250）；`lib/tools.js` 的 `devkb_link`（serialize L574）、`devkb_unlink`（L622）、`devkb_remove_node`（L654）都整段 `serialize(path)` 并调用 `writeBaseFile`（L585/591/625/657）；`lib/brain/write.js:158 pendingPath`、L169 `writePendingFile`（底层、不加锁）、L174 `writePending` 保留 `serialize` 包装（L175）。`devkb_select` 同样在 `serialize` 内读改写 `selection.json`（保留 order/inject/live/diary 等任意其它字段）。因 `writeBaseFile`/`writePendingFile` 不加锁，事务内只调用底层函数，避免同 key 嵌套死锁（write.js L316 注释）。
 - **事件流单一真值**：每次写入追加到 `events.jsonl`（append-only 哈希链，`prev`/`hash`），节点 JSON 是投影。`appendEvents` 写到全局数据目录 `<插件根>/.dsh-dev-knowledge/events.jsonl`（默认插件根；测试用 `DSH_DEV_KNOWLEDGE_ROOT` 隔离）。
 - **子代理隔离**：`isSubagentExec(exec)` 为真（delegationDepth>0）时拒绝写库，避免调研/RAG 污染。
 - **错误可修复**：`withFixSteps` 让拒绝/异常带修复步骤；`by`/`session_name` 是结构化事实，不接受空声明。
-- 复核：`reviewNode` 追加 `reviews: [{by, verdict, state, at, hash, evidence}]`、更新 `state`，并追加 `review` 事件。
+- 复核：`reviewNode`（`lib/brain/service.js:236`，整体在 `serialize(path)` 内 L250）追加 `reviews: [{by, verdict, state, at, hash, evidence}]`、更新 `state`，并追加 `review` 事件。
 
 ### 5. 文档入库（`lib/brain/ingest.js` + `service.js: ingestDocument`）
 
@@ -73,11 +76,11 @@
 | `devkb_search` | 两级检索（`query`/`base`/`layer`/`type`/`state`/`tag`/`keyword`/`limit`/`offset`/`include_body`） |
 | `devkb_list` | 无关键词枚举，按层/类型/状态/标签/关键词筛选 + 排序 |
 | `devkb_create_base` | 建库并自带根节点，写入全局库后对所有工作区/会话可用 |
-| `devkb_write` | 写/改节点，走 `commitNode` 管线；支持 `type/layer/state/tags/aliases/keywords/inject/onConflict`，返回分类摘要 |
+| `devkb_write` | 写/改节点，走 `commitNode` 管线；支持 `type/layer/state/tags/aliases/keywords/inject/onConflict/onDuplicate`，返回分类摘要 |
 | `devkb_ingest` | 把当前会话工作区内的文件（`path`，相对会话工作区解析并校验越界）或文本（`text`）导入为全局库的 doc-rag 节点 |
 | `devkb_verify` | 复核节点（verified/doubted/expired，需 `by`）；不带 `node` 时校验事件链并列出待复核队列 |
-| `devkb_link` / `devkb_unlink` | 连/断关联线，注释必填 |
-| `devkb_remove_node` | 标记移除（可还原） |
+| `devkb_link` / `devkb_unlink` | 连/断关联线，注释必填；读改写整体在 `serialize(path)` 内（`lib/tools.js:574/622`） |
+| `devkb_remove_node` | 标记移除（可还原）；读改写整体在 `serialize(path)` 内（`lib/tools.js:654`） |
 | `devkb_select` / `devkb_remove_base` | 默认/会话开关 / 标记移除库 |
 | `devkb_show_images` | 把节点图片交给模型 |
 
@@ -89,7 +92,21 @@
 - `GET /state`（可选 `?session=<id>`）：返回 `{ok, bases, enabled, live, attachmentMode, inject, lingshu?}`，按全局根读取；`session` 只影响会话级选择/日记。`readPanelState` 只在真的读到灵枢记忆（`lingshu.base` 非空）时才挂虚拟只读库 `ls-lingshu`。
 - `GET /workspaces`：返回单一全局条目 `{global: true, scope: 'global', sessionId, name: '全局知识库', cwd, dataDir, bases: 非日记库, enabled, live, attachmentMode}`，保留旧字段兼容；`dataDir` 为全局根。
 - `GET /asset?path=assets/<16 位 hex>.<ext>`：从全局根 `.dsh-dev-knowledge/assets/` 读取附件（白名单路径）。
-- `PUT/POST /<action>`：要求 JSON `content-type`；动作全集：`selection`、`live`、`attachmentMode`、`search`、`list`、`ingest`、`verify`、`assetBytes`、`putAsset`、`createNode`、`purgeNode`、`removeNode`、`diary`、`diary-get`、`diaryreplies`、`diaryreply`、`revert`、`activity`、`parent`、`width`、`shape`、`collapse`、`color`、`order`、`nodeInject`、`inject`、`name`、`layout`、`rename`、`remove`、`linkNote`、`changes`。注意没有 `/diary-reply` 路径：读回复用动作 `diaryreplies`，写回复用 `diaryreply`（要求会话属于当前请求，拒绝携带 `workspace` 字段）。`pending`/`getNode`/`review` 不是 HTTP 动作名；动作清单以 `check/check-actions.mjs` 与 `lib/routes.js` 实际分支为准（见 `DESIGN.md` 契约表）。
+- `GET /ingestState`（可选 `?session=<id>`）：会话入库三色状态与进度，`state.active` 表示在途任务，`sessions` 列出各会话的 `color/phase/lastIngestedAt` 等；每个请求只读一次状态文件快照，列表与会话判定共用。带 `?session=` 时只实时计算目标会话（其它会话用进程内 `colorCache` 或记录推导为 green/red，未知会话直接 red 不读宿主快照）；无 `session` 的列表请求用 `Promise.all` 并发计算（见 8.1「状态文件读取与缓存策略」）。
+- `GET /ingestModel` / `PUT|POST /ingestModel`：读取/保存「知识库 Agent 模型」`{provider, model, reasoningEffort}`（存 `.dsh-dev-knowledge/session-ingest-model.json`，读时附宿主可用模型列表；列表优先取 `modelController.catalog()`，回退 `llm.listProviders()`/`listModels()`，真实宿主实测返回 32 个模型，见 8.1 与末尾 2026-12-17 task-22 记录）。
+- `PUT|POST /ingestRun`（`{session}`）：异步触发某会话入库并立即返回 `{started, reused}`；结果/失败进状态文件，之后用 `GET /ingestState` 查。
+- `PUT/POST /<action>`：要求 JSON `content-type`；动作全集：`selection`、`live`、`attachmentMode`、`search`、`list`、`ingest`、`verify`、`assetBytes`、`putAsset`、`createNode`、`purgeNode`、`removeNode`、`diary`、`diary-get`、`diaryreplies`、`diaryreply`、`revert`、`activity`、`parent`、`width`、`shape`、`collapse`、`color`、`order`、`nodeInject`、`inject`、`name`、`layout`、`rename`、`remove`、`linkNote`、`changes`、`ingestRun`、`ingestModel`。注意没有 `/diary-reply` 路径：读回复用动作 `diaryreplies`，写回复用 `diaryreply`（要求会话属于当前请求，拒绝携带 `workspace` 字段）。`pending`/`getNode`/`review` 不是 HTTP 动作名；动作清单以 `check/check-actions.mjs` 与 `lib/routes.js` 实际分支为准（见 `DESIGN.md` 契约表）。
+
+### 8.1 会话入库（`lib/session-ingest/*`）
+
+- **入口与三色圆点**：侧栏会话右键菜单项「入库到中枢」（`client.js` 的 `SessionIngestMenu`，7242–7410 行，注册于 slot `sidebar.workspaces.session.menu.item`，`data-kb-ingest-color`、`data-kb-ingest-status`）。三色语义不变：`red` 从未入库、`green` 已入库且无新对话、`yellow` 入库后有新对话（`lib/session-ingest/status.js` 的 `statusOf`/`colorOf`/`sessionColor`；游标对齐 `{seq,time}`，读不到游标不误判黄）；**`loading`/`error`/`none` 不是三色，用空心点表示、不占 red 语义**（`INGEST_HOLLOW`，`client.js:7244`：loading 灰 `#8a8f98`、error 红褐 `#b03a2e`、none 灰 `#8a8f98`；`color` 推导在 7312–7318 行：有 `sid` 但未拿到状态为 `loading`、读取失败为 `error`、无 sid 为 `none`，绝不把未知/失败伪装成 `red`）。菜单项内**内联显示状态文案**（`data-kb-ingest-status-text`，7390–7396 行；`statusText` 7347–7355 行）：无 sid「拿不到会话 id，无法入库」、读取中「读取中…」、读取失败「读取失败：<原因>」、入库中「入库中…」、提交中「提交中…」、提交失败「入库失败：<原因>」、三色状态「已入库」/「有新对话，可更新」/「未入库」；`title`（`reason` 7338–7346 行）同步给出更完整的提示。**读取中/读取失败禁点**（`disabled = !sid || busy || active || color === 'loading' || color === 'error'`，7367 行；`run` 入口 7321 行同样拦截），未入库（red）与有新对话（yellow）可点。点击调 `ingestRun` 启动（成功后先校验已挂载且仍是同一会话再复位 `busy` 并关闭菜单，7325–7334 行）；打开时拉一次并每 1.5s 轮询 `GET ingestState?session=<id>`（7295 行），**`refresh` 做 in-flight 去重**（`inflightRef`，7258/7273–7285 行：上一次未完成不再发新请求），**卸载保护** `mountedRef`（7257/7277/7281/7288–7296 行，卸载或切换会话后丢弃迟到响应）；`sid` 为空时不建定时器（7294 行）。
+- **服务端状态判定与颜色缓存（`routes.js`）**：`ingestState`（`lib/session-ingest/routes.js:467–533`）每请求只 `readStatus(cwd)` 一次并复用快照；带 `?session=` 时（487–519 行）只对目标会话实时调 `sessionColor`（494 行，已入库记录），结果写 `colorCache`（499 行）；未知会话不读宿主快照直接返回 `red`（501–512 行）；列表中其它会话依次用 `cachedColor`（TTL 内命中）或按记录推导 `recordIngested(record) ? 'green' : 'red'`（513–517 行，`recordIngested` 在 458–460 行：有 `lastIngestedAt` 或 `lastCursor` 非空即视为已入库），不再逐条 `await` 无关会话的快照。无 `session` 的列表请求用 `Promise.all` 并发计算各会话颜色并回填缓存（521–531 行）。`colorCache` 定义在 432–457 行：`COLOR_CACHE_TTL_MS = 5000`（432）、`COLOR_CACHE_MAX = 256`（433）、key 为 `String(cwd) + '\0' + String(sessionId)`（435–437 行，**含 cwd，不跨工作区串**）；`rememberColor` 写入并淘汰最旧（438–447 行），`cachedColor` 过期即删（448–457 行）。此前（诊断报告 `test-artifacts/diagnose/report.md`）首帧 `info=null` 即红、状态只藏在 `title`，且 `?session=` 请求对全部记录逐条 `await sessionColor` 单次 5.8–6.7 秒、客户端 1.5s 轮询无去重导致 8–16 个在途堆积；以上两处已分别修复并新增回归断言。
+- **进度球**：主面板右上角 `IngestBall`（`client.js`），同样 1.5s 拉 `GET ingestState`，取 `active/sessions`，按 `PHASES` 显示阶段文案与进度（`INGEST_PHASE_TEXT`/`INGEST_PROGRESS`，`role="status"`，`aria-label="入库进度：<阶段>（N 个会话）"`），空闲不渲染；叠加在主面板外壳上，不改动 `/panel` iframe 与 `demo.html`。
+- **设置页模型选择**：`KnowledgeSettings`（slot `settings.section`）内「知识库 Agent 模型」下拉（`aria-label` 同名），选项来自 `GET ingestModel` 注入的宿主模型列表（优先 `modelController.catalog()`，回退 `llm.listProviders()`/`listModels()`，真实宿主实测 32 个模型）；切换写 `ingestModel` `{provider, model}`；空 provider/model 表示使用宿主默认模型；说明文案「入库到中枢时，知识库 Agent 用这个模型提炼会话。」
+- **模块**：`lib/session-ingest/session-reader.js`（读会话事件/快照、`extractMessages` 默认过滤 tool/system 并按 id 去重、`cursorOf`/`hasNewEvents`/`createHostReader`）、`refine.js`（`buildRefinePrompt` 超长保留尾部并标注截断、`parseJsonLoose`/`normalizeCandidates` 只保留 `rules/solutions/apps` 且归一中英文大类、子分类白名单、`refineSession` 失败自动重试并校验候选全部被过滤视为失败）、`write.js`（候选写进三类库完整写入管线：`resolveBaseId`/`resolveParent`/`writeCandidates`，判重 deduped、冲突 deferred、近似重复 `near-duplicate`（第 2 轮修复：`counts` 新增 `nearDuplicate` 字段 L202、`action==='near-duplicate'` 计入 L230、未知 action 计入 `error` L231，保证 `counts` 各项之和恒等于 `total`）、目标库缺失自动建库或记错）、`status.js`（状态与 `runIngest` 进程内按 sessionId 去重/失败可重试）、`model-config.js`（模型配置读写与原子写）、`routes.js`（`ingestState`/`ingestRun`/`ingestModelGet`/`ingestModelSet`/`resolveCallModel`/`listIngestModels`，含 `ctxProperty`/`serviceOf` 安全读与 `readModelCatalog`/`catalogEntries`）。
+- **状态文件读取与缓存策略**：`lib/session-ingest/status.js` 的 `readStatus(cwd)`（76–91 行）读状态文件时，对非 `ENOENT` 错误（`EPERM`/`EACCES`/`EBUSY`/`EMFILE` 等）或 JSON 解析失败做短退避重试，`READ_RETRY_DELAYS_MS = [15, 40]`（58 行）即 2 次退避、共 3 次尝试；仍失败则回退进程内 last-known-good 缓存 `lastKnownGood`（56 行，按 `statusPath(cwd)` 为键，`rememberStatus(path,status)` 在 60–62 行写入），无缓存才返回 `emptyStatus()` 空结构，且失败不污染缓存。文件不存在（`ENOENT`）视为无记录，直接返回空结构且不改动缓存（84 行）。所有写路径同步缓存：`writeStatus`（123–131 行）、`setSessionStatus`（143–159 行）、`removeSessionStatus`（161–173 行）写盘后都调用 `rememberStatus`，所以移除会话后缓存不会让它「复活」为 green。`clearStatusCache(cwd?)`（65–68 行）清理指定 cwd 或全部缓存（测试/运维用）。`lib/session-ingest/routes.js` 的 `ingestState`（467–533 行）每请求只调用一次 `readStatus(cwd)`（474 行）取得整份快照，`colorOptions = { status, ...(reader ? { reader } : {}) }`（485 行）把它传给 `sessionColor`（带 `?session=` 目标会话 494 行、无 session 列表并发 525 行），避免并发入库写状态期间重复读盘或瞬时失败把已入库会话误判为 red；带 `?session=` 时其余会话不再调 `sessionColor`，改用 `colorCache`（TTL 5s / MAX 256 / key 含 cwd，432–457 行）或 `recordIngested` 记录推导（513–517 行），无 session 时用 `Promise.all` 并发（521–531 行）。`sessionColor(cwd, sessionId, options)`（`status.js` 468–498 行）在传入 `options.status`（整份内存快照）时直接使用该快照、不再读盘（469–471 行）。回归用例见 `test/test-session-ingest.mjs`（写坏状态文件回退缓存 / 恢复有效 JSON 优先于缓存 / 清缓存坏样本为空结构 / `options.status` 快照 / 并发 `setPhase` 期间 `ingestState` 仍为 green 或 yellow）。
+- **宿主 llm 服务流式调用与模型目录（task-22 修复）**：`lib/session-ingest/routes.js` 通过 `serviceOf(ctx, 'llm')`（先 `ctx.get('llm')`，安全回退直接属性读取）调 `llm.stream({provider, model, reasoningEffort?, system, messages, maxTokens})`（AsyncIterable）完成提炼。模型列表（`listIngestModels`）优先读宿主原生路由目录 `modelController.catalog()`（`catalogEntries` 把 `groups[].models[]` 展开为 `{provider: group.id, model: model.id, label}`，宿主原生 provider 可能不在 `llm.listProviders()` 中可见），回退 `llm.listProviders()`/`llm.listModels(providerId)`，再回退 `models`/`modelGateway` 服务；`resolveHostCallModel` 同样先看 catalog。真实宿主的 Cordis 反射代理在直接读取未 inject 属性时会抛 `cannot get property "<name>" without inject`，因此 `ctxProperty(ctx, name)`/`serviceOf(ctx, name)` 用 try/catch 吞掉异常按缺失处理（回归见 `test/test-session-ingest.mjs` 的 Cordis 代理 ctx 与 `catalogCtx` 断言）。配置读写、解析失败与重试均走测试覆盖的可读错误。
+- **文件**：状态 `<cwd|knowledgeRoot()>/.dsh-dev-knowledge/session-ingest-status.json`（顶层故意不含 id，避免被当成知识库；读取策略见上条）；模型 `<cwd|knowledgeRoot()>/.dsh-dev-knowledge/session-ingest-model.json`（`{provider, model, reasoningEffort}`，损坏读回默认值不抛错）。
 
 ### 8. 前端（`client.js`）
 
@@ -124,6 +141,8 @@
 
 ### 9. 保留既有能力
 
+分层注入预算：整库 `inject:'full'` 且全文总长超过 `INJECT_LIMIT = 24000`（`lib/outline.js:166`）时，改为按节点 DFS 顺序装填（`renderOutline` L351-358 调用 `renderMixedBase(base,'full',{}, {overBudget: whole.length})`，`renderMixedBase` L270）：`used + fullText.length <= 24000`（L307，`used` 只累计已装填节点的全文）的节点给全文，放不下的节点降级为摘要并带 `（全文额度不足，本节点暂按需读取）`，库头 `overBudget` 说明行（L288-289）提示整库超预算；不再整库回退摘要（旧「临时按摘要给…拆成几个库」提示取消）；`whole.length <= 24000` 仍整库全文（L351），always 3000 额度（L444）与节点 `nodeInject` 覆写逻辑不变。**rejected 默认从检索与注入两侧排除（第 2 轮修复）**：`flattenBase`（L175，跳过 rejected L190）、`renderMixedBase`（L270，`excluded` 集合 L273、跳过 rejected 子节点提升 L296-299、links 过滤 excluded L324）、`renderOutline`（L329，`excluded` L372、跳过 rejected 子节点提升 L378、父节点缺失的 rejected 仍下探 L410-414、父节点缺失列表跳过 excluded L418、`liveLinks` 过滤 L424）、always 常驻块（L440-442 过滤 removed 与 rejected）都跳过 `layer==='rejected'` 节点（子节点提升、被排除节点不输出标题/正文/id）；`freshnessOf`（L225）对 `base.nodes` 加 `Array.isArray` 防御（L228）且不计 rejected（L229）。回归见 `test/test-inject-budget.mjs` 场景 6（L90-158）。原有能力：
+
 全局知识库（插件根一份数据、所有工作区/会话共享，内置规则/方案/应用类目与教程随包分发）、知识画布（父子/关联线/四种布局/尺寸）、折叠与查找、分层注入（全文/按需 + 节点覆写）、改动审核、会话日记与回复（AES-256-GCM 密文）、附件（按需/必须读取）、灵枢只读投影、侧栏面板与单一全局设置页。
 
 ### 10. 明确不做
@@ -155,7 +174,7 @@
 
 1. 安装后重启，**左侧栏出现「中枢苏达」**（点击打开主面板；没有当前会话也能打开）。首次启动会在全局数据目录种下教程库「怎么用这个知识库」；所有工作区/会话共享同一份全局数据，首页固定三页「规则 → 方案 → 应用」。
 2. 让模型写入：`devkb_write`（工具会要求先给 `session_name`），或让模型/面板导入文档：`devkb_ingest` / 面板「导入文档」。写入统一落全局数据目录；`devkb_ingest` 的 `path` 相对当前会话工作区解析并校验越界。
-3. 模型检索：先 `devkb_search`（关键词分层预筛 + BM25 精排，可带 layer/type/state 筛选）再 `devkb_read` 读全文；不知道关键词时用 `devkb_list`。
+3. 模型检索：先 `devkb_search`（软加权预筛含正文命中 + 短语加分 + 去重 + BM25 精排，可带 layer/type/state 筛选）再 `devkb_read` 读全文；不知道关键词时用 `devkb_list`。
 4. 复核：`devkb_verify(base, node, verdict, by, evidence)` 改验证态；`devkb_verify()` 校验事件链并查看 `pending.json` 待复核队列。
 5. 面板：首页固定三张类目卡（规则 → 方案 → 应用），进入类目后二层子分类按配置固定顺序；顶部搜索框做两级关键词检索；节点徽章显示分类与验证态。设置 → 知识库只有一份「全局知识库」视图（显示全局数据目录、各库默认开关与注入方式）。
 
@@ -180,6 +199,8 @@
 
 `package.json` 的 `files` 显式包含 5 个默认数据 JSON（`welcome/rules/solutions/apps/selection`）与 `KNOWLEDGE.md`；`activity.log`、`events.jsonl`、`pending.json`、`layout.json`、`assets/` 等运行产物不进发布包（`scripts/prepublish-check.mjs` 与 `test/test-bundle-install.mjs` 校验）。
 
+**随包默认数据已恢复 HEAD（2026-12-17 第 2 轮修复）**：`apps.json`（12 节点）/`rules.json`（11 节点）/`solutions.json`（11 节点）已用 `git restore` 撤销此前 session-ingest 误追加的 2992 行节点（原 21/30/33 → 12/11/11），`welcome.json` 未动，`git diff --stat` 对这四个文件为空；测试隔离（`isolateProcess`）只写临时根、不写默认库（`test/test-session-ingest.mjs:106-111` 有两条隔离守卫断言：`knowledgeRoot()` 返回隔离根且不等于 `PLUGIN_ROOT`，数据目录落在隔离根下）。
+
 ### 回退与兼容
 
 旧版本/手工放入的库 JSON 没有 `type/layer/state/keywords` 字段：读取时按默认 `memory/project/unverified` 处理；`devkb_search`/`devkb_list` 仍能检索到它们（基于 title/body/tags）。`pending.json` 已加入 `NOT_A_BASE`，不会被当作知识库读取。
@@ -192,9 +213,10 @@ DSH 0.3 兼容回退：没有 `workingDirectory` 服务时一律用 `header.cwd`
 
 - 纯 Node 内置模块，**无第三方依赖、无构建步骤**，Node v24.x。
 - 入口：`index.js`（宿主插件，注册工具/路由/注入点）与 `client.js`（面板，只依赖 `react` 与宿主全局）。
-- 核心模块：`lib/brain/{taxonomy,bm25,events,write,search,ingest,service}.js`；全局根 `lib/home.js`；数据层 `lib/store.js`、`lib/state.js`、`lib/seed.js`；面板数据/模板 `lib/panel.js`、`lib/panel-config.json`、`demo.html`；路由 `lib/routes.js`；工具 `lib/tools.js`；注入/大纲 `lib/outline.js`、`lib/inject.js`；日记 `lib/diary-replies.js`、`lib/session.js`；Office 提取 `lib/office.js`；灵枢只读投影 `lib/lingshu.js`。
+- 核心模块：`lib/brain/{taxonomy,bm25,events,write,search,ingest,service}.js`；全局根 `lib/home.js`；数据层 `lib/fsjson.js`（原子串行写）、`lib/store.js`、`lib/state.js`、`lib/seed.js`；面板数据/模板 `lib/panel.js`、`lib/panel-config.json`、`demo.html`；路由 `lib/routes.js`；工具 `lib/tools.js`；注入/大纲 `lib/outline.js`、`lib/inject.js`；日记 `lib/diary-replies.js`、`lib/session.js`；会话入库 `lib/session-ingest/{session-reader,refine,write,status,model-config,routes}.js`；Office 提取 `lib/office.js`；灵枢只读投影 `lib/lingshu.js`。
 - 自写静态检查（不依赖 acorn，位于 `check/`）：`check/check-client-loads.mjs`（client 可装载）、`check/check-scope.mjs`（作用域）、`check/check-actions.mjs`（client `post('x')` 与 routes `action === 'x'` 双向核对）、`check/check-identifiers.mjs`、`check/check-tdz.mjs`、`check/check-props.mjs`、`check/check-promise.mjs`、`check/check-duplicate-keys.mjs`、`check/check-placement.mjs`、`check/check-public.mjs`（发布文件不得含本机绝对路径、私人邮箱、个人节点 id）。
-- 测试脚本（`package.json` scripts.test，位于 `test/`）：`test/test-store.mjs`、`test/test-brain.mjs`、`test/test-tools.mjs`、`test/test-notebook.mjs`、`test/test-diary-replies.mjs`、`test/test-canvas-performance.mjs`、`test/test-cold-session-routes.mjs`、`test/test-mixed-injection.mjs`、`test/test-state-locks.mjs`、`test/test-subtrees.mjs`、`test/test-left-entry.mjs`、`test/test-bundle-install.mjs`、`test/test-panel-listing.mjs`、`test/test-panel-route.mjs`、`test/test-demo-seed.mjs`、`test/test-compat-03.mjs`（0.3 兼容回归 + 坏样本）。
+- 测试脚本（`package.json` scripts.test，位于 `test/`，共 21 个）：`test/test-store.mjs`、`test/test-brain.mjs`、`test/test-tools.mjs`、`test/test-notebook.mjs`、`test/test-diary-replies.mjs`、`test/test-canvas-performance.mjs`、`test/test-cold-session-routes.mjs`、`test/test-mixed-injection.mjs`、`test/test-state-locks.mjs`、`test/test-subtrees.mjs`、`test/test-left-entry.mjs`、`test/test-bundle-install.mjs`、`test/test-panel-listing.mjs`、`test/test-panel-route.mjs`、`test/test-demo-seed.mjs`、`test/test-compat-03.mjs`（0.3 兼容回归 + 坏样本）、`test/test-session-ingest.mjs`（会话入库：session-reader / refine / write / status / model-config / routes + Cordis 代理安全读与 `modelController.catalog` 回退 + 状态文件 last-known-good 缓存/单次快照回归；129 checks）、`test/test-keywords.mjs`（关键词清洗与逐层关键词；当前实测 25 passed / 0 failed）、`test/test-search-quality.mjs`（检索软预筛/短语加分/去重/rejected；当前实测 28 passed / 0 failed）、`test/test-storage-dedup.mjs`（原子写/串行/近似去重；当前实测 49 checks passed）、`test/test-inject-budget.mjs`（注入逐节点预算；passed）。
+- 存量关键词迁移脚本：`scripts/normalize-keywords.mjs`（纯 Node，无第三方依赖）——`node scripts/normalize-keywords.mjs --help`；`--root <知识库根>`（或环境变量 `DSH_DEV_KNOWLEDGE_ROOT`，两者都没有则拒绝运行并非零退出）；默认 `--dry-run` 只读，`--apply` 才经 `saveBase` 原子写回，`--json` 输出机器可读结果；重算每个非日记库节点的 `keywords` 与 `keywordLayers`，跳过 `diary-*` 与不可读文件，幂等（第二次 0 个节点变化）。
 - 真实 GUI 验证辅助：`scripts/gui-verify.ps1`（`-Action max|shot|click|esc|type|reload|list|foreground`，`-ProcessId <pid>`、`-Out <png>`）与 `test-artifacts/gui-fix-2026-12-17/gui.ps1`（本轮 GUI 操作脚本）；仅用于本机人工验证，不属于发布包（`_临时/` 已被忽略，不在仓库内）。
 
 ### 文件大小（>5000 token 不许提交）
@@ -212,7 +234,7 @@ DSH 0.3 兼容回退：没有 `workingDirectory` 服务时一律用 `header.cwd`
 改动插件后按以下步骤验证（本插件实际情况：纯 Node ESM、无编译/类型检查步骤、无第三方依赖）：
 
 1. **类型检查 / 构建**：本插件没有 `typecheck`/`build` 脚本（无构建步骤），以 `npm run check` 的 10 项静态检查（装载、作用域、动作双向、标识符、TDZ、props、promise、重复键、placement、发布物检查）代替；必须全部通过、无新增错误。
-2. **单元测试**：`npm test`（16 个脚本，顺序固定）全部通过；新功能必须带对应测试用例（全局化语义断言写进既有脚本，不新增依赖真实数据的用例）。
+2. **单元测试**：`npm test`（21 个脚本，顺序固定）全部通过；新功能必须带对应测试用例（全局化语义断言写进既有脚本，不新增依赖真实数据的用例）。
 3. **安装冒烟**：`test/test-bundle-install.mjs` 用 `npm pack` 打出 tarball 并安装到隔离 profile，按包名 import、加载 client factory、校验运行时文件与内置知识数据（welcome/rules/solutions/apps JSON 可读、`selection.enabled` 含 `rules/solutions/apps`、不含 `activity.log` 等运行产物）；真实 DSH 内加载需重启宿主后确认面板与设置页。
 4. **失败输出**：任何验证失败必须给出具体文件/用例/字段与期望值、实际值（脚本打印断言前缀与 `actual/expected`），不能只给 0/1 或「通过」。
 5. **已知坏样本**：每个关键检查配一个故意造出的违规样本，确认检查真的会失败，再恢复（见下方「已知坏样本」；坏样本不得留在真实文件中）。
@@ -221,15 +243,16 @@ DSH 0.3 兼容回退：没有 `workingDirectory` 服务时一律用 `header.cwd`
 
 ```powershell
 cd dsh-dev-knowledge
-npm run check:all          # 静态检查 + 全部测试（10 checks + 16 tests）
+npm run check:all          # 静态检查 + 全部测试（10 checks + 21 tests）
 npm run check              # 仅静态检查（含 check-public.mjs）
-npm test                   # 仅测试（16 个脚本）
+npm test                   # 仅测试（21 个脚本）
+node test/test-session-ingest.mjs   # 会话入库测试（146 checks）
 node scripts/prepublish-check.mjs   # 发布前置检查（tarball 含 5 个默认数据、.dsh-dev-knowledge 下不出现运行产物、CHANGELOG/seed 时间戳等）
 node check/check-public.mjs         # 发布文件不含本机绝对路径、私人邮箱、个人节点 id
 node test-artifacts/global-kb-2026-12-17/verify-settings.mjs   # 设置页全局视图运行时冒烟（假 React/fetch，非 npm test）
 ```
 
-**测试隔离方式（`DSH_DEV_KNOWLEDGE_ROOT`）**：知识数据默认落插件根 `.dsh-dev-knowledge/`，测试不能读写真实数据。`lib/home.js` 的 `knowledgeRoot()` 在 `DSH_DEV_KNOWLEDGE_ROOT` 非空时返回它（数据目录仍在其下拼 `.dsh-dev-knowledge`）；15 个测试脚本（store / brain / tools / notebook / diary-replies / canvas-performance / cold-session-routes / mixed-injection / state-locks / subtrees / left-entry / panel-listing / panel-route / demo-seed / compat-03）在开头调用 `test/test-support.mjs` 的 `isolateProcess(name)`：把 `TMP/TEMP/TMPDIR` 指向 `<插件根>/test-artifacts/tmp`，用 `mkdtemp` 建临时全局根赋给 `DSH_DEV_KNOWLEDGE_ROOT`，进程退出时删除临时目录并恢复环境变量；临时 workspace/工作区 fixture 也放在该临时目录。`test/test-bundle-install.mjs` 是 npm 打包/安装夹具，未接入该 helper，仍用 `os.tmpdir()` 建安装临时目录（不读写知识库数据）。手工调试单个脚本或本地复现时，可先在 PowerShell 设置隔离根（不要指向真实插件根）：
+**测试隔离方式（`DSH_DEV_KNOWLEDGE_ROOT`）**：知识数据默认落插件根 `.dsh-dev-knowledge/`，测试不能读写真实数据。`lib/home.js` 的 `knowledgeRoot()` 在 `DSH_DEV_KNOWLEDGE_ROOT` 非空时返回它（数据目录仍在其下拼 `.dsh-dev-knowledge`）；21 个测试脚本（store / brain / tools / notebook / diary-replies / canvas-performance / cold-session-routes / mixed-injection / state-locks / subtrees / left-entry / panel-listing / panel-route / demo-seed / compat-03 / session-ingest / bundle-install / keywords / search-quality / storage-dedup / inject-budget）均调用 `test/test-support.mjs` 的 `isolateProcess(name)`：把 `TMP/TEMP/TMPDIR` 指向 `<插件根>/test-artifacts/tmp`，用 `mkdtemp` 建临时全局根赋给 `DSH_DEV_KNOWLEDGE_ROOT`，进程退出时删除临时目录并恢复环境变量；临时 workspace/工作区 fixture 也放在该临时目录。`test/test-bundle-install.mjs` 是 npm 打包/安装夹具，已接入 `isolateProcess('bundle-install')`，其 npm 安装临时目录同样落在隔离临时根下（不读写真实知识库数据）。`test/test-session-ingest.mjs` 是第 17 个测试脚本（紧接着 `compat-03`），其后注册了 `keywords`/`search-quality`/`storage-dedup`/`inject-budget` 四个新测试（第 18–21 个）。手工调试单个脚本或本地复现时，可先在 PowerShell 设置隔离根（不要指向真实插件根）：
 
 ```powershell
 $root = Join-Path (Get-Location) ('test-artifacts\tmp\devkb-isolate-' + [guid]::NewGuid())
@@ -240,7 +263,7 @@ Remove-Item Env:DSH_DEV_KNOWLEDGE_ROOT
 Remove-Item -Recurse -Force $root
 ```
 
-（接入 `isolateProcess` 的测试脚本自身隔离优先级高于外部环境变量；`DSH_DEV_KNOWLEDGE_ROOT` 只改「根」，插件根下的 `.dsh-dev-knowledge` 目录名不变。`test-bundle-install.mjs` 的 npm 安装临时目录不属于知识库数据。）
+（接入 `isolateProcess` 的测试脚本自身隔离优先级高于外部环境变量；`DSH_DEV_KNOWLEDGE_ROOT` 只改「根」，插件根下的 `.dsh-dev-knowledge` 目录名不变。`test-bundle-install.mjs` 的 npm 安装临时目录同样放在 `isolateProcess('bundle-install')` 建的临时目录下，不属于真实知识库数据。）
 
 通过标准（逐项）：
 
@@ -255,7 +278,12 @@ Remove-Item -Recurse -Force $root
    - `test-panel-route.mjs`：`node:vm` 假 DOM 不改真实浏览器，验证 `/panel` 200 HTML + 注入全局数据 `#demo-data` + `</script>` 转义 + 无 hash 启动 `historyCalls===0` + hash 路由；有/无/未知 `session` 的 `/panel` 都返回同一份全局数据且首页三卡为 `rules → solutions → apps`；类目页二层子分类固定序：`rules` 根节点故意乱序（`r-collab, r-extra, r-project, r-agent`，`r-extra` 为额外根并带子节点）时 `.sub-card` 的 `data-sub-id` 严格为 `['r-agent','r-project','r-collab','r-extra']`，头部/列表头子分类计数为 4；缺 `r-collab` 数据时 DOM 不出现 `r-collab`、其余固定根仍在前；配置少一个固定根时未配置根保持相对顺序接尾；未配置类目 `custom` 根节点保持原始顺序。
    - `test-left-entry.mjs`：apply() 注册 `sidebar.panellist`（id `zhongshu-suda`、label「中枢苏达」、order 30）与 `main`（同 key）；`LeftIcon` 按 size 渲染 svg 且用 `currentColor`；`pickMainSession` 按 `ids` 顺序只认 `retainedBy.mainView > 0`，空列表/null 返回 null；`MainPanel` **无会话也渲染指向 `/dsh-dev-knowledge/panel` 的全局 iframe（不带 session 参数），有主会话渲染 `/dsh-dev-knowledge/panel?session=<id>`**；`NoSession` 仍导出但 `MainPanel` 不再渲染空态。
    - `test-compat-03.mjs`：当前实测 `27 checks passed, 10 deliberately broken sample(s) rejected and restored`；覆盖全局契约（index.js/routes 用 `knowledgeRoot`、tools 仅 `sourceRootOf` 用 `sessionWorkspace`、`MainPanel` 无 Session 渲染全局 iframe、`listWorkspaces` 单一全局条目）、`sessionWorkspace` 优先 `workingDirectory.get` 与 `header.cwd` 回退（来源路径语义）、宿主 routes/tools/index 全量接线（读写全局根）、13 个工具在 `ctx.effect` 内注册且带 per-tool label、webServer 路由显式 `auth=required`、post-execute 读取 `exec.name/exec.arguments`（并拒绝 0.2 旧形状）、`ctx.sessions` 只用 `get/list`、changes 帧 `ready` 忽略/`change` 刷新/旧 `changed` 兼容/`$stream` 拒绝回退、`unwrap` 的 `ok:false` 抛错、三个 slots 与主面板会话选择；每个关键检查都配了故意造出的坏样本（内存变异源码或假宿主），断言检查会失败。
-   - 其余（notebook / diary-replies / canvas-performance / mixed-injection / state-locks / subtrees / panel-listing）均须打印 passed 且退出 0，不访问真实 `.dsh-dev-knowledge`；当前实测全部 passed，`test-bundle-install.mjs` 安装/检查 42 files。
+    - `test-session-ingest.mjs`：当前实测 `session-ingest: 146 checks passed, 0 failed`（会话入库：session-reader 游标/事件提取与宿主读取、refine 提示词与候选规范化/解析/重试、write 写入管线判重/冲突 DEFER/自动建库、status 三色与并发去重/失败重试、model-config 读写与损坏回退、routes 的 `GET ingestState`/`PUT ingestRun`/`GET|PUT ingestModel` 端到端与失败路径；task-22 新增 Cordis 反射代理 ctx 安全读取与 `modelController.catalog()` 模型目录回退断言；新增状态文件瞬时失败回退 last-known-good 缓存、恢复有效 JSON 后最新文件优先、`clearStatusCache` 后损坏文件空结构坏样本、ENOENT 不清缓存、`removeSessionStatus` 清缓存回 red、`sessionColor(options.status)` 内存快照、并发 `setPhase` 期间 `ingestState` 仍为 green/yellow 共 10 条断言；第 2 轮修复新增 L106-111 两条隔离守卫（`knowledgeRoot()` 返回隔离根且不等于 `PLUGIN_ROOT`，数据目录在隔离根下）与 L437/L441 两条 near-duplicate 计数断言（`counts.nearDuplicate` 计入、`counts` 各项之和等于 `total`）；第 3 轮修复（verify）新增服务端断言：`ingestState` 带 `?session=` 只实时算目标会话（无关会话 reader 永不返回也 <800ms、不读其它已入库会话、不受其它会话 reader 抛错影响，L914/L920/L935）、无 session 列表 `Promise.all` 并发（`maxInflight>=2`，L956）、`colorCache` TTL 5s / MAX 256 / key 含 cwd（不跨 cwd 串、列表复用缓存仍返回完整字段、带 `?session=` 目标会话总实时重算，L969/L974/L983）、未知会话直接 `red`（L797）；客户端源码断言（`client.js:989-1021`）：`SessionIngestMenu` 源码区段可定位（非恒真前提）、旧 bug「info 为空/失败一律 red 且只藏在 title」已移除、loading/error/none 空心状态（`INGEST_HOLLOW`）与内联状态文案（`data-kb-ingest-status-text`，含「读取中…」「读取失败：」「拿不到会话 id，无法入库」「已入库」「有新对话，可更新」「未入库」）、`inflightRef` 请求去重 + `finally` 复位与 `mountedRef` 卸载保护、loading/error 禁点而 red/yellow 仍可点、`ingestRun` 成功后先校验已挂载/同一会话再复位 `busy` 并关闭菜单；隔离：`isolateProcess('session-ingest')`）。
+    - `test-keywords.mjs`：当前实测 `25 passed, 0 failed`（`extractKeywords` 清洗：去 Markdown/标点碎片、单字、type/layer 元数据词与停用词；`buildKeywordLayers` 的 L1 单值类型词、L2 缺失为 `[]` 不回退层名、L3 清洗后的主题词、`all` 合并去重写入 `node.keywords`）。
+    - `test-search-quality.mjs`：当前实测 `46 passed, 0 failed`（`tier1Prefilter` 软加权含正文命中与候选上限 80；`searchDocs` 短语加分 title 1.6×/keywords 1.25×、中文单字降噪 ×0.6；`dedupeRanked` 标题归一化相等或正文相似度≥0.75 只留最高分、无查询分支同样去重；`rejected` 默认排除与 `includeRejected`/`filters.layer==='rejected'` 纳入规则；第 2 轮新增 f 段 18 项（L247 起）：`cleanKeyword`/`usableKeywords`/`flatKeywords` 行为、`keywordFlat` 不含 L1 类型词/层名、只有 L2/L3 清洗词，坏样本反证「未清洗文本会被仅元数据查询（如『记忆』『项目层』『规范层』『规则·规范』）命中、清洗后不命中」，清洗后查询『复用』『写库』『检索』仍命中，`counts.keywords` 用清洗后关键词）。
+    - `test-storage-dedup.mjs`：当前实测 `67 checks passed`（`lib/fsjson.js` 原子写序列化、临时文件+rename、重试与失败清理、按 key 串行队列；`saveBase`/`writePending`/`devkb_select` 走原子写；`nearDuplicateOf` 标题归一化相等与 token Jaccard≥0.85 近似重复拦截、`onDuplicate`/`onConflict:'override'` 放行、命中不落盘；第 2 轮新增第 4 节 21 checks（L238 起）：并发 saveNode 14 条不丢节点/不重复 id/无 tmp 残留、并发 DEFER 10 库 pending 项全保留且 id 唯一、直接并发 commitNode 8 条不丢 pending、deduped/near-duplicate/deferred 不落盘（base 文件字节不变）、deferred 只写 pending.json；第 5 节 devkb_select 保留 order/inject/live/diary/自定义字段且并发 select 正确；隔离：`isolateProcess('storage-dedup')`）。
+    - `test-inject-budget.mjs`：当前实测 passed（整库 `inject:'full'` 超过 `INJECT_LIMIT = 24000` 时按节点 DFS 顺序装填：放得下的给全文、放不下的降级摘要并带 `（全文额度不足，本节点暂按需读取）`，`overBudget` 说明行存在；`whole.length <= 24000` 仍整库全文，always 3000 额度与 `nodeInject` 覆写不变；第 2 轮新增场景 6（L90-158）：`layer==='rejected'` 节点在 `renderOutline`/`renderMixedBase`/always 常驻块/links/父节点缺失列表里默认被跳过（子节点提升，被排除节点不输出标题/正文/id），`freshnessOf` 对非数组 `base.nodes` 不抛错；隔离：`isolateProcess('inject-budget')`）。
+    - 其余（notebook / diary-replies / canvas-performance / mixed-injection / state-locks / subtrees / panel-listing）均须打印 passed 且退出 0，不访问真实 `.dsh-dev-knowledge`；当前实测全部 passed，`test-bundle-install.mjs` 安装/检查 49 files。
 3. `node check/check-public.mjs`：`ok nothing machine-specific or personal in the published files`。
 4. 安装冒烟：`test-bundle-install.mjs` 通过即认为隔离 profile 安装与包名解析冒烟通过；真实 DSH 内加载在本机 profile 由用户按「使用方法」重启后验证（宿主侧改动需重启，尤其 `lib/routes.js` 的全局化改动）。
 5. 已知坏样本：每个关键检查配一个故意造出的违规样本，确认检查真的会失败，再恢复；恢复后重跑相关检查通过（见下）。
@@ -333,7 +361,7 @@ Remove-Item -Recurse -Force $root
 
 - 实现事实（文档同步时按源码核对）：`lib/home.js` 的 `knowledgeRoot()` 支持 `DSH_DEV_KNOWLEDGE_ROOT` 覆盖；`index.js`、`lib/routes.js`、`lib/tools.js`、`lib/panel.js`、`lib/seed.js`（`SEED_VERSION = 24`）与 `client.js` 已改为全局根/全局面板；`package.json` 的 `files` 显式包含默认数据；`scripts/prepublish-check.mjs` 与 `test/test-bundle-install.mjs` 已有打包数据断言。产品定位与理念见 `KNOWLEDGE.md`。
 - 验收命令与通过标准：与上方「验证命令与通过标准」相同——`npm run check:all` 退出 0（10 个 check + 16 个 test 脚本），`npm run check` / `node check/check-public.mjs` / `node scripts/prepublish-check.mjs` 通过，`test-bundle-install.mjs` 的 tarball 数据断言通过。
-- 全局化回归测试（2026-12-17 已完成，task-12）：`npm run check:all` 退出 0；10 个 check 全过、16 个测试脚本全过；日志 `test-artifacts/check-all.log`。摘要：`test-store.mjs` 536 passed / 0 failed；`test-brain.mjs` 70 passed / 0 failed；`test-tools.mjs` 37 assertions passed；`test-compat-03.mjs` 27 checks passed + 10 deliberately broken samples rejected and restored；`test-bundle-install.mjs` 42 files；notebook / diary-replies / canvas-performance / cold-session-routes / mixed-injection / state-locks / subtrees / left-entry / panel-listing / panel-route / demo-seed 均 passed。测试前后真实插件根 `.dsh-dev-knowledge/` 文件一致（仍只有原 6 个文件，size/mtime tick 未变），`test-artifacts/tmp` 在测试运行后不存在。隔离：15 个测试脚本调用 `isolateProcess(name)`（详见上方「测试隔离方式」）；`test-bundle-install.mjs` 未改隔离。未新增测试文件、未改 `package.json`，`npm test` 仍为 16 个脚本、顺序不变。关键回归断言：`/panel` 有/无/未知 session 与不同工作区返回 byte-identical 全局 HTML、首页三卡 `rules → solutions → apps`；`/state` 不同工作区会话读同一全局 `bases`；`/workspaces` 单一 `global` 条目；`test-left-entry` 中 `MainPanel` 无 Session 渲染全局 iframe（无 session 参数）、有 main Session 带 `?session=main`，`NoSession` 仍导出但不再使用；`test-tools` 中 ingest/image 来源按会话工作区解析、数据/附件落全局根、越界拒绝、另一工作区可读；`test-demo-seed` 首页只列 `rules/solutions/apps` 并过滤 `welcome`；`test-panel-route` 固定配置 `s-tools/s-method/s-formula` 但数据只有 `c-b/c-a` 时不虚构固定根、按原顺序展示。旧工作区假设用例（`/panel` 缺 session 400、`MainPanel` 无会话 `NoSession`、`/workspaces` 多工作区、按会话 cwd 解析库、`bases.length === 1` 作为全局根断言等）已改为全局语义。
+- 全局化回归测试（2026-12-17 已完成，task-12）：`npm run check:all` 退出 0；10 个 check 全过、16 个测试脚本全过；日志 `test-artifacts/check-all.log`。摘要：`test-store.mjs` 536 passed / 0 failed；`test-brain.mjs` 70 passed / 0 failed；`test-tools.mjs` 37 assertions passed；`test-compat-03.mjs` 27 checks passed + 10 deliberately broken samples rejected and restored；`test-bundle-install.mjs` 48 files；notebook / diary-replies / canvas-performance / cold-session-routes / mixed-injection / state-locks / subtrees / left-entry / panel-listing / panel-route / demo-seed 均 passed。测试前后真实插件根 `.dsh-dev-knowledge/` 文件一致（仍只有原 6 个文件，size/mtime tick 未变），`test-artifacts/tmp` 在测试运行后不存在。隔离：15 个测试脚本调用 `isolateProcess(name)`（详见上方「测试隔离方式」）；`test-bundle-install.mjs` 未改隔离。未新增测试文件、未改 `package.json`，`npm test` 仍为 16 个脚本、顺序不变。关键回归断言：`/panel` 有/无/未知 session 与不同工作区返回 byte-identical 全局 HTML、首页三卡 `rules → solutions → apps`；`/state` 不同工作区会话读同一全局 `bases`；`/workspaces` 单一 `global` 条目；`test-left-entry` 中 `MainPanel` 无 Session 渲染全局 iframe（无 session 参数）、有 main Session 带 `?session=main`，`NoSession` 仍导出但不再使用；`test-tools` 中 ingest/image 来源按会话工作区解析、数据/附件落全局根、越界拒绝、另一工作区可读；`test-demo-seed` 首页只列 `rules/solutions/apps` 并过滤 `welcome`；`test-panel-route` 固定配置 `s-tools/s-method/s-formula` 但数据只有 `c-b/c-a` 时不虚构固定根、按原顺序展示。旧工作区假设用例（`/panel` 缺 session 400、`MainPanel` 无会话 `NoSession`、`/workspaces` 多工作区、按会话 cwd 解析库、`bases.length === 1` 作为全局根断言等）已改为全局语义。
 - 真实 GUI 截图证据（相对插件目录 `test-artifacts/global-kb-2026-12-17/`）：
   - `07-panel-open.png`：真实 DSH 窗口中打开「中枢苏达」，首页显示规则 / 方案 / 应用三张类目卡（规则卡含 r-agent/r-project/r-collab 计数，方案卡 s-tools/s-method/s-formula，应用卡 a-guide/a-plugin/a-api）。
   - `08-panel-after-switch-session.png`：切换会话后的界面截图（当前主会话不是知识库会话时看到的是会话界面，不是知识库卡片）。
@@ -344,4 +372,52 @@ Remove-Item -Recurse -Force $root
 - 已知限制：
   - 宿主 `lib/routes.js`、`lib/home.js` 等宿主侧改动必须重启 DSH（或 `plugin_manager` 禁用再启用）才生效；仅刷新客户端页面不会更新宿主路由。重启前旧进程可能仍按 session 工作区显示空态或旧设置页（见 `09-panel-from-github-workspace-session.png`）。
   - 面板 iframe 只在挂载时加载 `/panel`，知识文件变化不会自动重挂（切换左侧入口再切回或刷新宿主页面后看到最新内容）；主面板 `/panel` 为只读展示页，真实写入走宿主路由或 `devkb_*` 工具。
-  - 旧工作区数据不会自动迁移；跨会话精华自动汇总/归档、向量检索、云端同步均未实现。
+  - 旧工作区数据不会自动迁移；跨会话精华自动汇总/归档（会话入库为按会话手动触发「入库到中枢」）、向量检索、云端同步均未实现。
+
+### 本次改造已验证记录（2026-12-17，会话入库 task-21 收尾）
+
+- 新增测试 `test/test-session-ingest.mjs`（初版 113 checks，task-22 修复后 119 checks，`isolateProcess('session-ingest')` 隔离），已加入 `package.json` 的 `scripts.test`（排在 `test-compat-03.mjs` 之后，第 17 个脚本）。
+- 测试命令与结果（在插件目录 `dsh-dev-knowledge` 下）：
+  - `node --check test/test-session-ingest.mjs` → 无输出，退出码 0。
+  - `node test/test-session-ingest.mjs` → task-21 初版 `session-ingest: 113 checks passed, 0 failed`，task-22 修复后 `session-ingest: 119 checks passed, 0 failed`，退出码 0（修复前 3 个失败均为测试断言与实现不符：tool call/result 共用 id 去重后为 3 条；`normalizeCandidates` 对同类同标题去重后 5→4 条；`buildRefinePrompt` 超长截断取最后 `maxChars` 字符 `fghij`）。
+  - `npm run check` → 10 个 check 全 `ok`，退出码 0（`check/check-identifiers.mjs` 修复：import/export 语句先整体置空再扫描使用，避免把 `import { x as y }` 里的 `as` 与别名当作未声明标识符）。
+  - `npm test` / `npm run check:all` → 见本节最终实测（收尾时执行）。
+- 文档同步：`DESIGNER.md`（功能 8.1 会话入库、路由动作、开发工具模块/测试清单、测试方法 16→17 与通过标准、本条记录）、`DESIGN.md`（会话入库约定与路由动作）、`CHANGELOG.md`（未发布节新增条目）；`check/check-actions.mjs` 无需改（入库请求走 `ingestFetch`，不经 `client.js` 的 `post()`，不触发双向核对）。
+- 真实 GUI 截图证据（相对插件目录 `test-artifacts/`，2026-12-17 task-22/round2 验证阶段产出，补齐 task-21 时未点击验证的界面入口）：
+  - `gui-real-shell-panel.png`：真实 DSH 窗口打开「中枢苏达」主面板，首页显示规则 / 方案 / 应用三张类目卡（含计数与摘要）。
+  - `gui-real-shell-menu.png`：侧栏会话右键菜单展开，可见「入库到中枢」菜单项与会话前的红色状态圆点（红色=从未入库）。
+  - `gui-real-settings-kb.png`：设置 → 知识库页，显示「全局知识库」视图与「知识库 Agent 模型」选择器；该截图是 task-22 修复前的旧证据，下拉当时显示「暂无可用模型」。
+  - round2 新增截图（`test-artifacts/round2/`，由 round2-ui-evidence 在真实 GUI 中点击验证）：`gui-settings-model-dropdown.png`（设置页模型下拉展开）、`gui-settings-model-selected.png`（选中模型后的回显）、`gui-ingest-running.png`（入库中进度球）、`gui-status-green.png`（入库完成后的绿色状态点）、`gui-status-yellow.png`（入库后产生新对话的黄色状态点）、`evidence.md`（每步 HTTP 响应/回显/截图要点）。这些文件以 round2-ui-evidence 的最终交付为准，本记录定稿时按实际取得情况填写；未取得的文件标注「待补/未取得」，不编造。
+
+### 本次改造已验证记录（2026-12-17，知识库质量问题修复）
+
+- 实现事实（按源码核对，行号为 2026-12-17 改后源码）：
+  - 关键词：`lib/brain/taxonomy.js:147 buildKeywordLayers`（L1 单值类型词；L2 缺失为 `[]` 不回退层名；L3 经 `lib/brain/bm25.js:161 extractKeywords` 清洗去 Markdown/标点碎片、单字、type/layer 元数据词与停用词；`all` 合并去重写入 `node.keywords`）；`lib/brain/write.js:191 buildNodeMeta` 的 `keywords` 只取显式 `keywords`（`normalizeStringList(args?.keywords ?? existing?.keywords, 16)`），不再把 `keywordLayers` 平铺进 `keywords`。
+  - 检索：`lib/brain/search.js` 的 `matchesFilters` L144 / `resolveIncludeRejected` L165（默认排除 `layer==='rejected'`，仅 `options.includeRejected===true`、`filters.includeRejected===true` 或 `filters.layer==='rejected'` 纳入）/ `tier1Prefilter` L179（软加权预筛含正文命中与候选上限 80，返回 `{candidates, scanned, filtered, matched, ms}`）/ `searchDocs` L295（短语加分 title 1.6×、keywords 1.25×；中文短语未整体出现且命中 token 全为单字时 ×0.6 降噪，L330/L347）/ `normalizeForDedup` L410 / `textSimilarity` L415（Dice bigram，一方≥20 字且被包含视为 1）/ `dedupeRanked` L438（同归一化标题或正文相似度≥0.75 只留最高分）/ `listDocs` L498；查询与无查询分支均去重，`counts`（L373）与 `listDocs` 同规则排除 rejected；`lib/brain/service.js` 的 `gatherDocs` 同步 `includeRejected`。注意：`includeRejected` 目前只在库 API 层（`options`/`filters`）可用，`devkb_search`/`devkb_list` 工具参数未加 `includeRejected`，模型侧查 rejected 需用 `filters.layer:'rejected'`。
+  - 存储与写入：新增 `lib/fsjson.js`（`writeText` L20、`writeJson` L42、`readJson` L47、`serialize` L61：临时文件 `${path}.${pid}.${n}.tmp` + rename，EPERM/EACCES/EBUSY 最多 6 次重试，退避 `10*2**attempt` ms，失败清理 tmp，按 key 串行队列）；`lib/store.js` 的 `saveBase` 走 `serialize`+`writeBaseFile`（L166/L167，日记库仍 `seal`）；`lib/brain/write.js` 的 `writePending` 走 `serialize`+`writePendingFile`（L174/L175）；`devkb_select` 在 `serialize` 内读改写 `selection.json`（保留 order/inject/live/diary 等任意字段）。`lib/brain/write.js`：`nearDuplicateOf` L86；`commitNode` L234 在精确 `contentHash` 去重后、冲突检测前，对仅新节点（`!existing`，且 `onDuplicate!=='override' && onConflict!=='override'`，L284-290）做近似重复拦截（同 type/layer、跳过 removed；标题归一化相等且长度≥4 → reason `title`；或 token 集合 Jaccard≥0.85 且双方 token 数≥8 → reason `body`），命中返回 `{action:'near-duplicate', similar, matches:[{id,title,reason}], message}` 且不落盘（`service.js:154-157` 返回 `created:false`），`onDuplicate:'override'` 或 `onConflict:'override'` 放行；`lib/tools.js:387` 的 `devkb_write` 新增 `onDuplicate`（defer|override）参数透传，L473 返回 near-duplicate 文案。
+  - 注入预算：`lib/outline.js` 的 `INJECT_LIMIT = 24000`（L166）；`renderMixedBase` L270 第 4 参 `options = {}`，`overBudget` 说明行 L288-289；`renderOutline` L351-358 整库 `inject:'full'` 且 `whole.length > INJECT_LIMIT` 时改走 `renderMixedBase(base,'full',{}, {overBudget: whole.length})`，按节点 DFS 顺序装填，`used + fullText.length <= 24000`（L307，`used` 只累计已装填节点全文），放不下的节点降级摘要并带 `（全文额度不足，本节点暂按需读取）`；不再整库回退摘要；`whole.length <= 24000` 仍整库全文（L351），always 3000 额度（L444）与 `nodeInject` 覆写逻辑不变。
+  - 测试注册：`package.json` `scripts.test` 末尾注册 `test-keywords.mjs`、`test-search-quality.mjs`、`test-storage-dedup.mjs`、`test-inject-budget.mjs`（共 21 个脚本）；21 个脚本（含 `test-bundle-install.mjs`，`isolateProcess('bundle-install')`）都调用 `test/test-support.mjs` 的 `isolateProcess(name)`。
+- 本轮验证（在插件目录 `dsh-dev-knowledge` 下执行，2026-12-17 实测）：
+  - `node scripts/normalize-keywords.mjs --help` → 退出 0，打印用法与选项（`--root`/`--dry-run`/`--apply`/`--json`/`--help`）。
+  - 迁移脚本隔离冒烟（临时根 `test-artifacts/tmp/normalize-probe2`，复制 `rules.json`/`solutions.json`/`apps.json`，隔离目录由 `isolateProcess` 同层 `test-artifacts/tmp` 承载）：`--root <tmp> --dry-run` 退出 0，三个库文件 SHA256 前后不变（`合计：3 个库，84 个节点，84 个节点将变化（未写任何文件）`）；`--apply` 退出 0（`84 个节点已更新，写回 3 个库`）；连续第二次 `--apply` 退出 0（`0 个节点已更新，写回 0 个库`，幂等）。
+  - `npm test` → 退出 0，21 个脚本全部通过（第 2 轮修复后实测；括号内为第 1 轮时数字）：`test-keywords.mjs` `25 passed, 0 failed`（25）；`test-search-quality.mjs` `46 passed, 0 failed`（28）；`test-storage-dedup.mjs` `67 checks passed`（49）；`test-inject-budget.mjs` passed（含 rejected 场景 6）；`test-store.mjs` `536 passed, 0 failed`；`test-brain.mjs` `70 passed, 0 failed`；`test-tools.mjs` `37 assertions passed`；`test-session-ingest.mjs` `141 checks passed, 0 failed`（129）；`test-compat-03.mjs` `27 checks passed, 10 deliberately broken sample(s) rejected and restored`；`test-bundle-install.mjs` 通过（49 files）。
+  - `npm run check` → 退出 0，10 项全 `ok`。
+  - `node scripts/prepublish-check.mjs` → 通过；`node check/check-public.mjs` → `ok`。
+- 未验证点：未在真实 DSH 窗口中对本轮改动做界面点击验收（前序 GUI 证据见上文各节，本轮仅跑命令与隔离脚本验证）；未对真实插件根 `.dsh-dev-knowledge/` 执行 `--apply` 迁移（冒烟只在隔离临时根进行，真实数据是否迁移由用户决定）。
+
+### 本次改造已验证记录（2026-12-17，第 2 轮修复：rejected 排除 / 读改写事务串行 / 默认数据回退 / 检索关键词清洗）
+
+- 第 2 轮修复事实（行号按 2026-12-17 改后源码逐个 grep 核对）：
+  - **注入侧排除 rejected（fix-rejected）**：`lib/outline.js` 的 `flattenBase`（L175，跳过 rejected L190）、`renderMixedBase`（L270，`excluded` L273、跳过 rejected 子节点提升 L296-299、links 过滤 L324）、`renderOutline`（L329，`excluded` L372、跳过 rejected L378/L410-414/L418、`liveLinks` 过滤 L424）和 always 常驻块（L440-442 过滤 removed 与 rejected）默认跳过 `layer==='rejected'` 节点（子节点提升，被排除节点不输出标题/正文/id）；`freshnessOf`（L225）对 `base.nodes` 加 `Array.isArray` 防御（L228）且不计 rejected（L229）。`test/test-inject-budget.mjs` 追加场景 6（L90-158，rejected 排除）。
+  - **读改写事务整体串行（fix-storage-tx）**：`lib/store.js:153 writeBaseFile(path, base)` 底层落盘（不加锁），`saveBase`（L166）保留 `serialize` 包装（L167），`renameBase`（L65，serialize L70）/`removeBase`（L89，serialize L91）读改写整体 `serialize`；`lib/brain/service.js:110 saveNode` 的 loadBase→upsertNode→commitNode→writeBaseFile 整体 `serialize(path)`（L118，落盘 L158），deduped/deferred/near-duplicate 在 L154 返回 `created:false` 不落盘，`reviewNode`（L236，serialize L250）整体串行；`lib/tools.js:574/622/654` 的 `devkb_link`/`devkb_unlink`/`devkb_remove_node` 整段 `serialize(path)` 写 `writeBaseFile`（L585/591/625/657）；`lib/brain/write.js:158 pendingPath`、L169 `writePendingFile`、L174 `writePending`（serialize L175）保留包装，`commitNode` L318-334 的 pending 读→push→`writePendingFile` 在 `serialize(pendingPath(cwd))` 内整体执行，pending 项 id 带随机后缀（L321：`'p'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6)`）防同毫秒重复。`lib/session-ingest/write.js:202` `counts` 新增 `nearDuplicate`，L230 对 `action==='near-duplicate'` 计数、L231 未知 action 计 `error`，保证 `counts` 合计等于 `total`。测试：`test/test-storage-dedup.mjs` 新增第 4 节 21 checks（L238 起，总 67），`test/test-session-ingest.mjs` 新增隔离守卫 2 条（L106-111：`knowledgeRoot()` 返回隔离根且不等于 `PLUGIN_ROOT`）+ near-duplicate 计数 2 条（L437/L441，总 141）。
+  - **默认数据回退（fix-default-data）**：`dsh-dev-knowledge/.dsh-dev-knowledge/{apps,rules,solutions}.json` 已用 `git restore` 恢复 HEAD，撤销 2992 行 session-ingest 追加节点（apps 21→12、rules 30→11、solutions 33→11），`welcome.json` 未动；`git diff --stat` 对这三个文件为空，`git status --porcelain` 该目录无条目。随包默认数据已恢复 HEAD，测试隔离不写默认库。
+  - **检索关键词清洗（fix-search-keywords）**：`lib/brain/bm25.js` 导出 `isMetadataKeyword`（L146）、`cleanKeyword`（L152）；`FIELD_WEIGHTS` 去掉 `layer`/`type`（L72-80，`title 3/keywords 3/keywordLayers 2/tags 2/aliases 2/body 1`），`KEYWORD_FIELDS = keywords/keywordLayers`（L83），`documentTokens`（L86）对 keywords/keywordLayers 先 `cleanKeyword` 再切词。`lib/brain/search.js` 新增 `usableKeywords`（L73）与 `flatKeywords`（L90，只取 `keywordLayers` 的 L2/L3 清洗去重，L1 类型词不参与）；`docsOfBases` 的 `keywordFlat`（L116）、`matchesKeyword`（L129）、`tier1Prefilter` 的 `kw`（L192-195）、`searchDocs` 的 BM25 输入（L320-321）与短语加分（L338-341）、`countsOf`（L276）均用清洗后关键词。`test/test-search-quality.mjs` 追加 f 段 18 项（L247 起，总 46）。
+- 第 2 轮验证命令与真实结果（在插件目录 `dsh-dev-knowledge` 下执行，2026-12-17 16:55，日志 `test-artifacts/tmp/fix-docs-round2-test.log`）：
+  - `npm run check` → 退出 0，10 项全 `ok`（含 `nothing machine-specific or personal in the published files`）。
+  - `npm test` → 退出 0，21 个脚本全部通过，未重跑、无失败项：`test-keywords.mjs` `25 passed, 0 failed`；`test-search-quality.mjs` `46 passed, 0 failed`；`test-storage-dedup.mjs` `67 checks passed`；`test-inject-budget.mjs` passed（含 rejected exclusion）；`test-session-ingest.mjs` `141 checks passed, 0 failed`；`test-store.mjs` `536 passed, 0 failed`；`test-brain.mjs` `70 passed, 0 failed`；`test-tools.mjs` `37 assertions passed`；`test-compat-03.mjs` `27 checks passed, 10 deliberately broken sample(s) rejected and restored`；`test-bundle-install.mjs` `49 files`。
+  - 默认数据核验：`git diff --stat -- dsh-dev-knowledge/.dsh-dev-knowledge/{apps,rules,solutions}.json` 输出为空（退出 0），`git status --porcelain -- dsh-dev-knowledge/.dsh-dev-knowledge/` 无条目；`package.json` `scripts.test` 已含 keywords/search-quality/storage-dedup/inject-budget 四个新测试（`node -e` 校验均 true，未改 `package.json`）。
+
+### 第 3 轮复验记录（2026-12-17，会话入库右键菜单状态显示，真实 GUI 复验）
+
+- 证据目录 `test-artifacts/verify/`（`report.md`、`evidence.json`、`npm-test.log` 与截图 `ingested-loading.png` / `ingested-loading-menu.png` / `ingested-final.png` / `ingested-final-menu.png` / `uningested-loading-menu.png` / `uningested-red.png` / `uningested-red-menu.png` / `error-state.png` / `error-state-menu.png`）：`npm test` 退出 0（21 脚本全过，`session-ingest: 146 checks passed, 0 failed`）；`npm run check` 退出 0（10 项全 `ok`）。真实 DSH GUI（57710）：已入库会话 loading 空心灰「读取中…」→ yellow「有新对话，可更新」；未入库 loading → red「未入库」；CDP 注入 500 → error 空心红褐「读取失败：…」；10.5s 内 `maxInFlight=1`（轮询去重生效）。
+- 已知局限：复验时宿主进程 37280 启动于 15:40:45，早于 `lib/session-ingest/routes.js` 修改时间 16:59:09，运行中服务端仍是旧代码（客户端 bundle 已含新标记），宿主侧响应仍 5.3–5.6s、未知会话约 5.5s；服务端 `colorCache`/`?session=` 只算目标会话的线上收益需重启 DSH 或重载插件后复测，不声称 <1s。诊断与根因见 `test-artifacts/diagnose/report.md`，修复条目见 `CHANGELOG.md`「修复（会话入库右键菜单状态显示）」。

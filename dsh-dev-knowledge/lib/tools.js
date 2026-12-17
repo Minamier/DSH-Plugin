@@ -15,8 +15,9 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
+import { serialize, writeJson } from './fsjson.js'
 import { log } from './log.js'
 import { attachmentPage, attachmentPaths } from './attachments.js'
 import {
@@ -33,10 +34,11 @@ import {
   pathFor,
   removeBase,
   removeLink,
+  saveBase,
   setLinkNote,
   removeNode,
-  saveBase,
   upsertNode,
+  writeBaseFile,
 } from './store.js'
 import {
   pruneNodeInject, pruneCollapsed, readAttachmentMode, DIARY_BASE_ID, diaryBaseFor, isDiaryBase, readDiary, readLive, readNames, readSelection, readSessionSelection, writeName,
@@ -383,6 +385,13 @@ const writeNode = {
           + 'defer (default) puts it in the pending review queue; override writes anyway — use only after the '
           + 'user explicitly confirmed the old conclusion is wrong.',
       },
+      onDuplicate: {
+        type: 'string',
+        enum: ['defer', 'override'],
+        description: 'What to do when a new node is a near-duplicate (same base/type/layer, normalized title equal '
+          + 'or body token Jaccard >= 0.85) of an existing node. defer (default) returns near-duplicate without writing; '
+          + 'override writes anyway — use only after reading the existing node and confirming the new one is needed.',
+      },
     },
     required: ['base'],
     additionalProperties: false,
@@ -455,11 +464,18 @@ const writeNode = {
         keywords: args?.keywords,
         inject: args?.inject,
         onConflict: args?.onConflict,
+        onDuplicate: args?.onDuplicate,
       },
     })
     if (result.action === 'deduped') {
       return `未新增：内容与已有节点 ${result.node.id} "${result.node.title}" 完全相同（deduped=true，base "${base.id}"，未写入）。`
         + '需要修改请传入该 node id 做更新；不要重复写。'
+    }
+    if (result.action === 'near-duplicate') {
+      return `未新增：与已有节点 ${(result.similar || [result.node.id]).join('、')} 疑似重复`
+        + `（${result.reason === 'title' ? '标题归一化相同' : '正文高度相似（Jaccard ≥ 0.85）'}，base "${base.id}"，未写入）。`
+        + `请先 devkb_read 查看 ${result.node.id} "${result.node.title}"，补充该节点；`
+        + '确认要新建时再带 onDuplicate:"override"（或 onConflict:"override"）重写。'
     }
     if (result.action === 'deferred') {
       return `未写入：与节点 ${result.node.id} "${result.node.title}" 可能冲突（同层同类型相反结论），已进入待复核队列`
@@ -527,8 +543,9 @@ const link = {
   async execute(args, exec) {
     const cwd = cwdOf(exec)
     // A base that is switched off is off for the model, not merely out of sight.
-    await assertEnabled(cwd, assertId(String(args?.base ?? '').trim(), 'base id'), sessionIdOf(exec), 'linked in')
-    const { base, path } = await loadBase(cwd, assertId(String(args?.base ?? '').trim(), 'base id'))
+    const baseId = assertId(String(args?.base ?? '').trim(), 'base id')
+    await assertEnabled(cwd, baseId, sessionIdOf(exec), 'linked in')
+    const path = pathFor(cwd, baseId)
     // The schema requires the key; it cannot require that the key says anything. An empty note is exactly the
     // failure this requirement exists to prevent, and it would otherwise pass silently — the same shape as the
     // missing trigger line, and the same reason it is checked here rather than trusted.
@@ -553,24 +570,28 @@ const link = {
     //
     // The note stays required, including on an update: an empty one is still exactly the failure the
     // requirement exists to prevent.
-    const pair = (link) => (link.from === from && link.to === to) || (link.from === to && link.to === from)
-    const existing = base.links.find(pair)
-    if (existing) {
-      const before = typeof existing.note === 'string' ? existing.note : ''
-      if (before === note) {
-        return `${existing.from} <-> ${existing.to} in base "${base.id}" already carries exactly that note. `
-          + 'Nothing changed.'
+    // 读—改—写整体串行，避免与并发写入互相覆盖。
+    return serialize(path, async () => {
+      const { base } = await loadBase(cwd, baseId)
+      const pair = (link) => (link.from === from && link.to === to) || (link.from === to && link.to === from)
+      const existing = base.links.find(pair)
+      if (existing) {
+        const before = typeof existing.note === 'string' ? existing.note : ''
+        if (before === note) {
+          return `${existing.from} <-> ${existing.to} in base "${base.id}" already carries exactly that note. `
+            + 'Nothing changed.'
+        }
+        setLinkNote(base, { from, to, note })
+        await writeBaseFile(path, base)
+        invalidate(cwd)
+        return `Updated the note on ${existing.from} <-> ${existing.to} in base "${base.id}".`
       }
-      setLinkNote(base, { from, to, note })
-      await saveBase(path, base)
-      invalidate(cwd)
-      return `Updated the note on ${existing.from} <-> ${existing.to} in base "${base.id}".`
-    }
 
-    const added = addLink(base, { from, to, note })
-    await saveBase(path, base)
-    invalidate(cwd)
-    return `Linked ${added.from} <-> ${added.to} in base "${base.id}".`
+      const added = addLink(base, { from, to, note })
+      await writeBaseFile(path, base)
+      invalidate(cwd)
+      return `Linked ${added.from} <-> ${added.to} in base "${base.id}".`
+    })
   },
 }
 
@@ -595,13 +616,16 @@ const unlink = {
     const cwd = cwdOf(exec)
     const id = assertId(String(args?.base ?? '').trim(), 'base id')
     await assertEnabled(cwd, id, sessionIdOf(exec), 'unlinked')
-    const { base, path } = await loadBase(cwd, id)
+    const path = pathFor(cwd, id)
     const from = String(args?.from ?? '').trim()
     const to = String(args?.to ?? '').trim()
-    removeLink(base, { from, to })
-    await saveBase(path, base)
-    invalidate(cwd)
-    return `Removed the link between ${from} and ${to} in base "${base.id}". The nodes are unchanged.`
+    return serialize(path, async () => {
+      const { base } = await loadBase(cwd, id)
+      removeLink(base, { from, to })
+      await writeBaseFile(path, base)
+      invalidate(cwd)
+      return `Removed the link between ${from} and ${to} in base "${base.id}". The nodes are unchanged.`
+    })
   },
 }
 
@@ -624,12 +648,16 @@ const remove = {
   async execute(args, exec) {
     const cwd = cwdOf(exec)
     // A base that is switched off is off for the model, not merely out of sight.
-    await assertEnabled(cwd, assertId(String(args?.base ?? '').trim(), 'base id'), sessionIdOf(exec), 'changed')
-    const { base, path } = await loadBase(cwd, assertId(String(args?.base ?? '').trim(), 'base id'))
-    const node = removeNode(base, String(args?.node ?? '').trim())
-    await saveBase(path, base)
-    invalidate(cwd)
-    return `Marked node ${node.id} "${node.title}" as removed in base "${base.id}".`
+    const baseId = assertId(String(args?.base ?? '').trim(), 'base id')
+    await assertEnabled(cwd, baseId, sessionIdOf(exec), 'changed')
+    const path = pathFor(cwd, baseId)
+    return serialize(path, async () => {
+      const { base } = await loadBase(cwd, baseId)
+      const node = removeNode(base, String(args?.node ?? '').trim())
+      await writeBaseFile(path, base)
+      invalidate(cwd)
+      return `Marked node ${node.id} "${node.title}" as removed in base "${base.id}".`
+    })
   },
 }
 
@@ -668,24 +696,35 @@ const select = {
     }
 
     const path = join(cwd, DIRNAME, 'selection.json')
-    let current = []
-    try {
-      const raw = JSON.parse(await readFile(path, 'utf8'))
-      if (raw && Array.isArray(raw.enabled)) current = raw.enabled.map(String)
-    } catch {
-      // No selection file yet: start from every base being on, which is what the outline
-      // module assumes while the file is missing.
-      current = bases.map((base) => base.id)
-    }
-    const on = new Set(current)
-    const wanted = typeof args?.enabled === 'boolean' ? args.enabled : !on.has(id)
-    if (wanted) on.add(id)
-    else on.delete(id)
+    // 按文件路径串行读—改—写，并用 fsjson 原子写；保留 selection.json 中 order/inject/live/diary 等既有字段。
+    const result = await serialize(path, async () => {
+      let raw = {}
+      let current = []
+      try {
+        const parsed = JSON.parse(await readFile(path, 'utf8'))
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          raw = parsed
+          if (Array.isArray(raw.enabled)) current = raw.enabled.map(String)
+          else current = bases.map((base) => base.id)
+        } else {
+          current = bases.map((base) => base.id)
+        }
+      } catch {
+        // No selection file yet: start from every base being on, which is what the outline
+        // module assumes while the file is missing.
+        current = bases.map((base) => base.id)
+      }
+      const on = new Set(current)
+      const wanted = typeof args?.enabled === 'boolean' ? args.enabled : !on.has(id)
+      if (wanted) on.add(id)
+      else on.delete(id)
 
-    const enabled = bases.map((base) => base.id).filter((candidate) => on.has(candidate))
-    await writeFile(path, JSON.stringify({ version: 1, enabled }, null, 2) + '\n', 'utf8')
+      const nextEnabled = bases.map((base) => base.id).filter((candidate) => on.has(candidate))
+      await writeJson(path, { ...raw, version: 1, enabled: nextEnabled })
+      return { enabled: nextEnabled, wanted }
+    })
     invalidate(cwd)
-    return `Base "${id}" is now ${wanted ? 'on' : 'off'}. Enabled: ${enabled.join(', ') || '(none)'}.`
+    return `Base "${id}" is now ${result.wanted ? 'on' : 'off'}. Enabled: ${result.enabled.join(', ') || '(none)'}.`
   },
 }
 

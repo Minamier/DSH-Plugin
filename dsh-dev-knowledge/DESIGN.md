@@ -36,7 +36,7 @@
 
 - 数据属于「中枢苏达」插件自身：默认在插件根目录下 `<插件根>/.dsh-dev-knowledge/`（`lib/home.js` 导出 `PLUGIN_ROOT` 与 `knowledgeRoot()`；store/state/outline 在传入 root 下再拼 `.dsh-dev-knowledge`）。
 - 测试隔离：非空的 `DSH_DEV_KNOWLEDGE_ROOT` 覆盖 `knowledgeRoot()` 返回的根（未设置或空串时回落到插件根）；不改变数据目录名 `.dsh-dev-knowledge`。
-- 目录内容：随包默认数据 `welcome.json`、`rules.json`、`solutions.json`、`apps.json`、`selection.json`；运行期产物 `layout.json`、`events.jsonl`、`pending.json`、`.sessions/<id>.json`、`.diary-replies/<owner>.json`、`assets/`（导入文档与附件原文）、`activity.log`、`.attachment-settings.json`（附件读取方式）、`.settings/node-injection.json`（节点注入设定）以及删除节点/库后的 `.removed/`。`pending.json` 不是库（`NOT_A_BASE`），`diary-*` 库按会话隔离。
+- 目录内容：随包默认数据 `welcome.json`、`rules.json`、`solutions.json`、`apps.json`、`selection.json`；运行期产物 `layout.json`、`events.jsonl`、`pending.json`、`.sessions/<id>.json`、`.diary-replies/<owner>.json`、`assets/`（导入文档与附件原文）、`activity.log`、`.attachment-settings.json`（附件读取方式）、`.settings/node-injection.json`（节点注入设定）以及删除节点/库后的 `.removed/`。`pending.json` 不是库（`NOT_A_BASE`），`diary-*` 库按会话隔离。会话入库的运行期产物：`session-ingest-status.json`（各会话入库状态/游标/阶段，顶层不含 id 不是库）、`session-ingest-model.json`（「知识库 Agent 模型」`{provider, model, reasoningEffort}`，空表示宿主默认模型）。
 - 打包/发布：`package.json` 的 `files` 显式列出 5 个默认数据 JSON 与文档/运行时文件；`scripts/prepublish-check.mjs` 校验 `npm pack --dry-run` 含默认数据且 `.dsh-dev-knowledge/` 下不出现非 `.json` 运行产物；`test/test-bundle-install.mjs` 在隔离 profile 安装 tarball 后校验数据文件存在、可解析、`selection.enabled` 含 `rules/solutions/apps`，且不含 `activity.log` 等运行产物；仓库根 `.gitignore` 对插件内置数据做白名单（运行产物仍忽略）。
 
 ### 入口与固定三页
@@ -61,7 +61,9 @@
 | `GET /state` | `{ok, bases, enabled, live, attachmentMode, inject, lingshu?}`，按全局根读取；`session` 只影响日记/会话级选择，缺省也返回同一全局状态 |
 | `GET /workspaces` | `{ok, dataDir, workspaces:[{global:true, scope:'global', sessionId, name:'全局知识库', cwd, dataDir, bases, enabled, live, attachmentMode}]}`；单一全局条目（日记库被排除），保留旧字段兼容旧客户端 |
 | `GET /asset?path=assets/<16位hex>.<ext>` | 从全局根 `.dsh-dev-knowledge/assets/` 读取附件（路径白名单，无 `..` 可滤） |
-| `PUT/POST /<action>` | 需 `content-type: application/json`；动作：`selection`（含 `live` 顺带写入）、`live`、`attachmentMode`、`search`、`list`、`ingest`、`verify`、`assetBytes`、`putAsset`、`createNode`、`purgeNode`、`removeNode`、`diary`、`diary-get`、`diaryreplies`、`diaryreply`、`revert`、`activity`、`parent`、`width`、`shape`、`collapse`、`color`、`order`、`nodeInject`、`inject`、`name`、`layout`、`rename`、`remove`、`linkNote`、`changes` |
+| `PUT/POST /<action>` | 需 `content-type: application/json`；动作：`selection`（含 `live` 顺带写入）、`live`、`attachmentMode`、`search`、`list`、`ingest`、`verify`、`assetBytes`、`putAsset`、`createNode`、`purgeNode`、`removeNode`、`diary`、`diary-get`、`diaryreplies`、`diaryreply`、`revert`、`activity`、`parent`、`width`、`shape`、`collapse`、`color`、`order`、`nodeInject`、`inject`、`name`、`layout`、`rename`、`remove`、`linkNote`、`changes`、`ingestRun`、`ingestModel` |
+| `GET /ingestState?session=<id>` | 会话入库状态：`state.active`/`state.color`/`state.phase` 与 `sessions` 列表（红=从未入库、绿=已入库无新对话、黄=入库后有新对话） |
+| `GET /ingestModel` | 读取「知识库 Agent 模型」配置并附宿主 `llm` 模型列表 |
 
 说明：日记回复动作是 `diaryreplies`（读）与 `diaryreply`（写），不是带连字符路径；两者都要求会话归属当前请求，`diaryreply` 拒绝携带 `workspace` 字段。动作名以 `check/check-actions.mjs` 双向核对与 `lib/routes.js` 实际分支为准。跨工作区同步机制、云端同步、向量检索均不存在。
 
@@ -80,6 +82,7 @@
 - 卡片长按 300ms 进入拖动排序；右键或 ⋯ 打开重命名/删除；删除仍走确认行。
 - 搜索/筛选生效时主体换成结果列表；点结果会清空检索、打开对应库并定位到该节点（阅读视图）。
 - 无障碍：按钮有 `aria-label`/`title`；焦点环用 `--zs-accent`；`prefers-reduced-motion` 下取消位移与过渡。
+- **会话入库约定（2026-12-17）**：三色圆点语义固定 —— 红=从未入库、绿=已入库且无新对话、黄=入库后有新对话；侧栏会话右键菜单「入库到中枢」带 7px 圆点（`data-kb-ingest-color`）与「入库中…」状态，主面板右上角进度球（`role="status"`，`aria-label="入库进度：<阶段>（N 个会话）"`，空闲隐藏）叠加在主面板外壳上、不改 `/panel` iframe 与 `demo.html`；两者每 1.5s 轮询 `GET /dsh-dev-knowledge/ingestState`。设置页 `settings.section` 内「知识库 Agent 模型」下拉（`aria-label` 同名）选项来自 `GET ingestModel`，切换写 `ingestModel`；空 provider/model = 宿主默认模型。
 
 ## 已验证
 

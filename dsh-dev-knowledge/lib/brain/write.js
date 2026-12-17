@@ -13,8 +13,9 @@
 
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { readJson, serialize, writeJson } from '../fsjson.js'
 import { appendEvents, hashOfNode } from './events.js'
-import { extractKeywords } from './bm25.js'
+import { extractKeywords, tokenize } from './bm25.js'
 import {
   buildKeywordLayers,
   LAYER_LABELS,
@@ -47,6 +48,56 @@ export function contentHashOf(title, body) {
 function words(text) {
   const tokens = extractKeywords(text, { limit: 20 })
   return new Set(tokens.map((word) => word.toLowerCase()))
+}
+
+/** 近似重复阈值：正文 token 集合（中文单字+bigram，英文整词）的 Jaccard 相似度。 */
+export const NEAR_DUPLICATE_JACCARD = 0.85
+/** 过短的泛化标题（如「测试」「根」）不作为重复依据。 */
+export const NEAR_DUPLICATE_MIN_TITLE = 4
+/** 正文 token 数过少（如一句占位「正文。」）时不做正文相似判断，避免误伤短正文。 */
+export const NEAR_DUPLICATE_MIN_BODY_TOKENS = 8
+
+/** 标题归一化：去掉空白、标点与符号并小写，只比较文字本身。 */
+export function normalizeTitle(title) {
+  return String(title || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+
+/** 正文 token 集合（复用 bm25.tokenize：中文单字+相邻 bigram，英文/数字整词小写）。 */
+function bodyTokenSet(text) {
+  return new Set(tokenize(text || ''))
+}
+
+/** 两个正文 token 集合的 Jaccard 相似度；任一方为空视为 0（避免两个空正文被判相似）。 */
+export function bodyJaccard(a, b) {
+  const setA = bodyTokenSet(a)
+  const setB = bodyTokenSet(b)
+  if (!setA.size || !setB.size) return 0
+  let shared = 0
+  for (const token of setA) if (setB.has(token)) shared += 1
+  const union = setA.size + setB.size - shared
+  return union > 0 ? shared / union : 0
+}
+
+/**
+ * 判断新节点是否近似重复既有节点：同库（调用方限定同一 base）、同 type、同 layer，
+ * 标题归一化相等，或正文 token 集合 Jaccard >= NEAR_DUPLICATE_JACCARD。
+ * 命中返回原因字符串（'title' | 'body'），否则 null。已标记 removed 的节点不参与比较。
+ */
+export function nearDuplicateOf(newNode, existing) {
+  if (!existing || existing.change === 'removed') return null
+  if ((existing.type || 'memory') !== (newNode.type || 'memory')) return null
+  if ((existing.layer || 'project') !== (newNode.layer || 'project')) return null
+  const newTitle = normalizeTitle(newNode.title)
+  const existingTitle = normalizeTitle(existing.title)
+  if (newTitle.length >= NEAR_DUPLICATE_MIN_TITLE && newTitle === existingTitle) return 'title'
+  const setA = bodyTokenSet(newNode.body)
+  const setB = bodyTokenSet(existing.body)
+  if (setA.size < NEAR_DUPLICATE_MIN_BODY_TOKENS || setB.size < NEAR_DUPLICATE_MIN_BODY_TOKENS) return null
+  let shared = 0
+  for (const token of setA) if (setB.has(token)) shared += 1
+  const union = setA.size + setB.size - shared
+  if (union > 0 && shared / union >= NEAR_DUPLICATE_JACCARD) return 'body'
+  return null
 }
 
 /** 冲突/结论判断用的词表。纯代码、不调 LLM。 */
@@ -103,21 +154,25 @@ export function findConflict(base, meta, title, body, excludeId = '') {
   return null
 }
 
+/** 待复核队列文件路径。 */
+export function pendingPath(cwd) {
+  return join(cwd, '.dsh-dev-knowledge', PENDING_FILE)
+}
+
 /** 待复核队列：`<cwd>/.dsh-dev-knowledge/pending.json`。 */
 export async function readPending(cwd) {
-  const { readFile } = await import('node:fs/promises')
-  try {
-    const raw = JSON.parse(await readFile(join(cwd, '.dsh-dev-knowledge', PENDING_FILE), 'utf8'))
-    return Array.isArray(raw?.items) ? raw.items : []
-  } catch {
-    return []
-  }
+  const raw = await readJson(pendingPath(cwd))
+  return Array.isArray(raw?.items) ? raw.items : []
+}
+
+/** 底层写盘：不自己加 serialize，供已持有 pending.json 事务的调用方使用。 */
+async function writePendingFile(cwd, items) {
+  // 原子写：临时文件 + rename，避免并发/中断留下半截 pending.json。
+  await writeJson(pendingPath(cwd), { version: 1, items })
 }
 
 export async function writePending(cwd, items) {
-  const { mkdir, writeFile } = await import('node:fs/promises')
-  await mkdir(join(cwd, '.dsh-dev-knowledge'), { recursive: true })
-  await writeFile(join(cwd, '.dsh-dev-knowledge', PENDING_FILE), JSON.stringify({ version: 1, items }, null, 2) + '\n', 'utf8')
+  return serialize(pendingPath(cwd), () => writePendingFile(cwd, items))
 }
 
 /** 给写入错误加可执行修复步骤。 */
@@ -154,16 +209,13 @@ export function buildNodeMeta(args, { existing = null, source = '', sourcePath =
   }, extractKeywords)
   const keywords = normalizeStringList(args?.keywords ?? existing?.keywords, 16)
   const keywordLayers = args?.keywordLayers && typeof args.keywordLayers === 'object' ? args.keywordLayers : built.layers
-  const finalKeywords = keywords.length
-    ? keywords
-    : [...new Set([...(keywordLayers.L1?.keywords || []), ...(keywordLayers.L2?.keywords || []), ...(keywordLayers.L3?.keywords || [])])]
   return {
     type,
     layer,
     state,
     tags,
     aliases,
-    keywords: finalKeywords,
+    keywords,
     keywordLayers,
     inject,
     writeMode: mode,
@@ -177,7 +229,7 @@ export function buildNodeMeta(args, { existing = null, source = '', sourcePath =
  * 写入一个节点到 base（含去重/冲突/待复核/事件流）。
  *
  * @param options { base, baseId, args, existing, created, title, body, by, exec, source, sourcePath, writeMode, precheck }
- * @returns { action: 'added'|'updated'|'deduped'|'deferred', node, base, pending? }
+ * @returns { action: 'added'|'updated'|'deduped'|'deferred'|'near-duplicate', node, base, pending?, similar? }
  */
 export async function commitNode(cwd, options) {
   const {
@@ -229,27 +281,59 @@ export async function commitNode(cwd, options) {
     }
   }
 
+  // ②b 近似重复：同库、同 type、同 layer 下，标题归一化相同或正文 token 集合 Jaccard 高度重叠。
+  // 仅对新节点生效；命中时不落盘，返回既有节点与候选 id，需显式 onDuplicate/onConflict: 'override' 才写入。
+  if (!existing && args.onDuplicate !== 'override' && args.onConflict !== 'override') {
+    const matches = []
+    for (const entry of base.nodes || []) {
+      if (entry === target) continue
+      const reason = nearDuplicateOf({ type: meta.type, layer: meta.layer, title, body }, entry)
+      if (reason) matches.push({ entry, reason })
+    }
+    if (matches.length > 0) {
+      // 本次新建但近似重复：从内存里撤回（与精确判重一致，调用方即使执行 saveBase 也不会把新节点落盘）。
+      if (options.created === true && target) base.nodes = base.nodes.filter((entry) => entry !== target)
+      const first = matches[0].entry
+      const ids = matches.map((match) => match.entry.id)
+      return {
+        action: 'near-duplicate',
+        node: first,
+        similar: ids,
+        matches: matches.map((match) => ({ id: match.entry.id, title: match.entry.title, reason: match.reason })),
+        reason: matches[0].reason,
+        base,
+        message: `疑似重复：与已有节点 ${ids.join('、')} 标题或正文高度相似，未写入。请先 devkb_read 查看 ${first.id}，补充该节点；确认要新建时带 onDuplicate:"override"（或 onConflict:"override"）重写。`,
+      }
+    }
+  }
+
   // ③ 判冲突：同层同类型、相反断言 → DEFER 入待复核，不覆盖既有节点。
   // 只有调用方显式声明 onConflict === 'override'（人工已确认旧结论作废）才跳过。
   if (typeof conflictCheck === 'function' && args.onConflict !== 'override') {
     const clash = conflictCheck(meta, title, body)
     if (clash) {
-      const pending = await readPending(cwd)
-      const item = {
-        id: 'p' + Date.now().toString(36),
-        at: new Date().toISOString(),
-        candidate: {
-          node: target || undefined,
-          title,
-          body,
-          ...meta,
-          by,
-        },
-        conflictsWith: clash.id,
-        reason: '同层同类型下出现相反结论，已暂缓，需复核',
-      }
-      pending.push(item)
-      await writePending(cwd, pending)
+      // pending 的读—改—写整体放进同一 pending 文件的串行队列，避免并发 DEFER 丢项；
+      // 事务内只调用底层 writePendingFile，不再调用 writePending（否则同 key 嵌套死锁）。
+      // 同时 base 文件事务与 pending 事务嵌套：两者都是按路径排队，所有写入方顺序一致（base → pending）。
+      const item = await serialize(pendingPath(cwd), async () => {
+        const pending = await readPending(cwd)
+        const entry = {
+          id: 'p' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+          at: new Date().toISOString(),
+          candidate: {
+            node: target || undefined,
+            title,
+            body,
+            ...meta,
+            by,
+          },
+          conflictsWith: clash.id,
+          reason: '同层同类型下出现相反结论，已暂缓，需复核',
+        }
+        pending.push(entry)
+        await writePendingFile(cwd, pending)
+        return entry
+      })
       if (options.created === true && target) base.nodes = base.nodes.filter((entry) => entry !== target)
       const result = { action: 'deferred', node: clash, base, pending: item, message: `检测到与节点 ${clash.id} 可能冲突，已进入待复核队列（未写入既有节点）` }
       return result

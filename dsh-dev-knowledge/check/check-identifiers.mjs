@@ -138,7 +138,15 @@ function blankLiterals(source) {
 
 /** Every name one file declares, from the blanked source and from the raw one. */
 function declaredIn(raw) {
-  const code = blankLiterals(raw)
+  const blanked = blankLiterals(raw)
+  // Import/export statements declare names; the names on the left of `a as b` and the `as` keyword
+  // are not uses. Blank the whole statement (offsets kept) so an aliased import does not get
+  // reported as an undeclared identifier. Strings are already blanked, so a side-effect import
+  // (`import './x.js'`) is matched through its `import` keyword plus trailing spaces.
+  const code = blanked.replace(
+    /\b(?:import|export)\s*(?:\{[\s\S]*?\}|[A-Za-z_$][\w$]*|\*\s*as\s+[A-Za-z_$][\w$]*)?\s*(?:from\b|(?=\s*$))/gm,
+    (statement) => statement.replace(/[^\n]/g, ' '),
+  )
   const declared = new Set()
   for (const source of [code, raw]) {
     for (const match of source.matchAll(/\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)) {

@@ -8,6 +8,7 @@
  *
  * 一旦被 Node 模块或浏览器复用，会保留所有排序/深度的字段，便于后续接 RRF。
  */
+import { LAYER_LABELS, LAYERS, TYPE_LABELS, TYPES } from './taxonomy.js'
 
 /** BM25 词频饱和参数。 */
 export const K1 = 1.2
@@ -75,10 +76,11 @@ export const FIELD_WEIGHTS = {
   keywordLayers: 2,
   tags: 2,
   aliases: 2,
-  layer: 1,
-  type: 1,
   body: 1,
 }
+
+/** 关键词类字段：写入索引前先清洗，避免 type/layer 元数据词、Markdown/标点碎片参与匹配。 */
+const KEYWORD_FIELDS = new Set(['keywords', 'keywordLayers'])
 
 /** 收集一份文档的全部 token（带权重）。 */
 export function documentTokens(doc) {
@@ -87,7 +89,10 @@ export function documentTokens(doc) {
     const weight = FIELD_WEIGHTS[field]
     const value = doc ? doc[field] : ''
     if (Array.isArray(value)) {
-      for (const item of value) {
+      const items = KEYWORD_FIELDS.has(field)
+        ? value.map((item) => (typeof item === 'string' ? cleanKeyword(item) : '')).filter(Boolean)
+        : value
+      for (const item of items) {
         for (let i = 0; i < weight; i += 1) tokens.push(...tokenize(item))
       }
     } else if (typeof value === 'string' && value) {
@@ -101,13 +106,57 @@ export function documentTokens(doc) {
 /**
  * 从一组文本中提取高频中文词（用于逐层关键词的自动生成）。
  * 做法：标题/关键词切词后取长度 >= 2 的中文 token（优先 bigram）以及英文/数字词，
- * 去掉停用词，按频次与首次出现顺序取前 n 个。
+ * 去掉停用词、type/layer 固定元数据词与 Markdown/标点碎片，按频次与首次出现顺序取前 n 个。
  */
 const STOPWORDS = new Set([
   '什么', '怎么', '时候', '可以', '需要', '使用', '一个', '这个', '那个', '我们', '你们', '他们',
   '以及', '或者', '如果', '因为', '所以', '但是', '而且', '进行', '通过', '关于', '对于', '没有',
-  '不是', '就是', '还是', '已经', '正在', 'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'are', 'is', 'to', 'of', 'in', 'on', 'a', 'an',
+  '不是', '就是', '还是', '已经', '正在',
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'are', 'was', 'were', 'be', 'been', 'to', 'of',
+  'in', 'on', 'a', 'an', 'is', 'as', 'by', 'or', 'at', 'it', 'its', 'if', 'not', 'but', 'than', 'then',
+  'there', 'their', 'they', 'you', 'your', 'we', 'our', 'can', 'will', 'must', 'should', 'could', 'may',
+  'might', 'do', 'does', 'did', 'have', 'has', 'had', 'into', 'over', 'under', 'about', 'after', 'before',
+  'between', 'through', 'during', 'without', 'within', 'also', 'more', 'most', 'some', 'any', 'all',
+  'each', 'every', 'no', 'yes',
 ])
+
+/**
+ * type/layer 的固定元数据词：中英文名称本身，以及它们的切词碎片
+ * （例如「规则·规范」→「规则」「规范」，「项目层」→「项目」「目层」）。
+ * 这些词已经由 type/layer 字段表达，不应再进关键词。
+ */
+const METADATA_WORDS = (() => {
+  const out = new Set()
+  const add = (value) => {
+    const text = normalize(value)
+    if (!text) return
+    out.add(text)
+    for (const token of tokenize(text)) out.add(token)
+  }
+  for (const value of [...TYPES, ...LAYERS, ...Object.values(TYPE_LABELS), ...Object.values(LAYER_LABELS)]) add(value)
+  return out
+})()
+
+/** 去掉首尾标点/符号（Markdown 标记、句读、列表符等）。 */
+const EDGE_PUNCT = /^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu
+/** 清洗后的关键词只允许字母、数字、CJK、下划线与少量代码/路径连接符。 */
+const KEYWORD_BODY = /^[\p{L}\p{N}][\p{L}\p{N} _\-./+]*$/u
+
+/** 是否是 type/layer 固定元数据词（含切词碎片，如「记忆」「规范」「项目层」）。 */
+export function isMetadataKeyword(raw) {
+  const token = normalize(raw).replace(EDGE_PUNCT, '')
+  return Boolean(token) && METADATA_WORDS.has(token)
+}
+
+/** 清洗单个候选关键词；不合格返回空串（纯标点、Markdown 碎片、单字、停用词、元数据词）。 */
+export function cleanKeyword(raw) {
+  const token = normalize(raw).replace(EDGE_PUNCT, '')
+  if (!token || token.length < 2) return ''
+  if (!KEYWORD_BODY.test(token)) return ''
+  if (STOPWORDS.has(token)) return ''
+  if (METADATA_WORDS.has(token)) return ''
+  return token
+}
 
 export function extractKeywords(text, options = {}) {
   const { limit = 8, extra = [] } = options
@@ -118,18 +167,12 @@ export function extractKeywords(text, options = {}) {
     if (!freq.has(token)) { freq.set(token, 0); seenOrder.push(token) }
     freq.set(token, freq.get(token) + 1)
   }
-  for (const token of tokenize(text)) {
-    const code = token.codePointAt(0)
-    if (STOPWORDS.has(token)) continue
-    if (isCJK(code)) {
-      // 只保留长度 >= 2 的 bigram，避免单字噪声。
-      if (token.length >= 2) bump(token)
-    } else if (token.length >= 2) {
-      bump(token)
-    }
+  for (const raw of tokenize(text)) {
+    const token = cleanKeyword(raw)
+    if (token) bump(token)
   }
   for (const item of extra) {
-    const token = normalize(item)
+    const token = cleanKeyword(item)
     if (token) bump(token)
   }
   seenOrder.sort((a, b) => (freq.get(b) - freq.get(a)) || (seenOrder.indexOf(a) - seenOrder.indexOf(b)))

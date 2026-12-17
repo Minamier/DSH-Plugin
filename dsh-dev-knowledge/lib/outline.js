@@ -180,9 +180,20 @@ function flattenBase(base) {
     children.get(key).push(node)
   }
   const out = []
+  const skipped = new Set()
   const walk = (parent, depth) => {
     for (const node of children.get(parent) || []) {
       if (node.change === 'removed') continue
+      // A rejected node is not knowledge to inject: the user ruled it out. Its children, if any,
+      // keep their place at this level so live knowledge is not swallowed with it — and the node's
+      // own id, title and body never reach the output.
+      if (node.layer === 'rejected') {
+        if (!skipped.has(node.id)) {
+          skipped.add(node.id)
+          walk(node.id, depth)
+        }
+        continue
+      }
       const when = ageOf(node.at)
       // The review marker goes in, because full injection is the mode where it matters most: the bodies are
       // all present, so the only thing the reader still cannot see is which of them the user has not looked
@@ -212,7 +223,10 @@ function flattenBase(base) {
  * Node count is included because it moves for the same reason and costs nothing.
  */
 function freshnessOf(base) {
-  const nodes = base.nodes || []
+  // Rejected nodes are excluded from injection, so they must not be counted or dated in the
+  // heading either: the heading is part of the injected text.
+  const rawNodes = Array.isArray(base.nodes) ? base.nodes : []
+  const nodes = rawNodes.filter((node) => node && node.layer !== 'rejected')
   let newest = ''
   for (const node of nodes) {
     if (typeof node.at === 'string' && node.at > newest) newest = node.at
@@ -245,10 +259,18 @@ export function briefOf(node) {
   return `${node.id}  ${node.title}${flag}${gist ? ' — ' + gist : ''}`
 }
 
-/** Mixed policies apply to this node only. Removed subtrees stay retired even with an override. */
-function renderMixedBase(base, defaultMode, overrides) {
+/**
+ * Mixed policies apply to this node only. Removed subtrees stay retired even with an override.
+ *
+ * `options.overBudget` is the flattened length of a base whose whole-base injection exceeded
+ * INJECT_LIMIT. Such a base is routed here too, so nodes are still filled one at a time in order:
+ * the ones that fit keep their full text, and the rest degrade to summaries instead of the whole
+ * base falling back to the index.
+ */
+function renderMixedBase(base, defaultMode, overrides, options = {}) {
   const nodes = base.nodes || []
   const byId = new Map(nodes.map((node) => [node.id, node]))
+  const excluded = new Set(nodes.filter((node) => node.layer === 'rejected').map((node) => node.id))
   const children = new Map()
   for (const node of nodes) {
     const key = node.parent ?? null
@@ -263,10 +285,19 @@ function renderMixedBase(base, defaultMode, overrides) {
   }
   for (const node of nodes) if (node.change === 'removed') retire(node.id)
   const lines = [`「${base.name}」(${base.id}) —— 分层注入${freshnessOf(base)}`]
+  if (options.overBudget) {
+    lines.push(`  （这一库标记了全文注入，但有 ${options.overBudget} 字，超过 ${INJECT_LIMIT} —— 按节点顺序装填：放得下的节点给全文，放不下的节点降级为摘要。）`)
+  }
   const seen = new Set()
   let used = 0
   const walk = (node, depth) => {
     if (seen.has(node.id) || retired.has(node.id)) return
+    // Rejected nodes never enter the output; their children still show at this node's level.
+    if (node.layer === 'rejected') {
+      seen.add(node.id)
+      for (const child of children.get(node.id) || []) walk(child, depth)
+      return
+    }
     seen.add(node.id)
     const mode = Object.hasOwn(overrides, node.id) ? overrides[node.id] : defaultMode
     const body = String(node.body || '').trim()
@@ -286,9 +317,11 @@ function renderMixedBase(base, defaultMode, overrides) {
   for (const node of nodes) if (node.parent == null || !byId.has(node.parent)) walk(node, 0)
   // Malformed cycles must neither recurse forever nor hide otherwise live knowledge.
   for (const node of nodes) walk(node, 0)
-  const removed = nodes.filter((node) => node.change === 'removed')
+  const removed = nodes.filter((node) => node.change === 'removed' && node.layer !== 'rejected')
   if (removed.length) lines.push('  已废弃（不要再用）：' + removed.map((node) => node.id + ' ' + node.title).join('，'))
-  const links = (base.links || []).filter((link) => !retired.has(link.from) && !retired.has(link.to))
+  // A link reaching a rejected node would leak its id (and let the reader infer its title through the note).
+  const links = (base.links || []).filter((link) => !retired.has(link.from) && !retired.has(link.to)
+    && !excluded.has(link.from) && !excluded.has(link.to))
   if (links.length) lines.push('  关联：' + links.map((link) => `${link.from}<->${link.to}（${link.note || '无注释：说明什么时候该顺着它走'}）`).join('，'))
   return lines.join('\n')
 }
@@ -314,19 +347,19 @@ export function renderOutline(bases, enabled, inject, nodeInject = {}) {
       continue
     }
     const whole = full[base.id] === 'full' ? flattenBase(base) : null
-    if (whole && whole.length <= INJECT_LIMIT) {
-      lines.push(`「${base.name}」(${base.id}) —— 全文${freshnessOf(base)}`)
-      lines.push('')
-      lines.push(whole)
+    if (whole) {
+      if (whole.length <= INJECT_LIMIT) {
+        lines.push(`「${base.name}」(${base.id}) —— 全文${freshnessOf(base)}`)
+        lines.push('')
+        lines.push(whole)
+      } else {
+        // Marked full but over budget: fill node by node with the same order and budget rule
+        // renderMixedBase uses, rather than dropping the whole base to the index.
+        lines.push(renderMixedBase(base, 'full', {}, { overBudget: whole.length }))
+      }
       continue
     }
     lines.push(`「${base.name}」(${base.id})${freshnessOf(base)}`)
-    if (whole) {
-      // Marked full but too large. Saying so is the honest option: silently injecting it would spend the
-      // budget, and silently indexing it would look like the setting did not apply.
-      lines.push(`  （这一库标记了全文注入，但有 ${whole.length} 字，超过 ${INJECT_LIMIT} —— 临时按摘要给。`)
-      lines.push('   如果它是重要的，把它拆成几个库；如果它不重要，把全文注入关掉。）')
-    }
     const children = new Map()
     for (const node of base.nodes || []) {
       const key = node.parent === undefined ? null : node.parent
@@ -335,8 +368,20 @@ export function renderOutline(bases, enabled, inject, nodeInject = {}) {
     }
     const removed = []
     const emitted = new Set()
+    const excluded = new Set()
+    for (const node of base.nodes || []) if (node.layer === 'rejected') excluded.add(node.id)
+    const skipped = new Set()
     const walk = (parent, depth) => {
       for (const node of children.get(parent) || []) {
+        // Rejected nodes are excluded from injection entirely: no line, no id, no title, no body.
+        // Children are still shown at this level, so excluding a node does not hide live knowledge.
+        if (node.layer === 'rejected') {
+          if (!skipped.has(node.id)) {
+            skipped.add(node.id)
+            walk(node.id, depth)
+          }
+          continue
+        }
         // A node marked removed is not current knowledge: injecting it as part of the tree
         // would tell the model to keep using something the user has retired. It is reported
         // separately instead, so the model knows it exists and does not simply re-add it.
@@ -359,16 +404,25 @@ export function renderOutline(bases, enabled, inject, nodeInject = {}) {
       }
     }
     walk(null, 0)
+    // A rejected node whose own parent is missing never enters the tree walk above; still descend
+    // into it so its children are not lost.
+    for (const node of base.nodes || []) {
+      if (node.layer === 'rejected' && !skipped.has(node.id)) {
+        skipped.add(node.id)
+        walk(node.id, 0)
+      }
+    }
     // Anything unreachable — a hand edit that left a node under a missing parent — still has
     // to appear, or the model would never learn it exists.
     for (const node of base.nodes || []) {
-      if (emitted.has(node.id) || node.change === 'removed') continue
+      if (emitted.has(node.id) || node.change === 'removed' || excluded.has(node.id)) continue
       lines.push(`  - ${node.id}  ${node.title}  (父节点缺失)`)
     }
     if (removed.length) {
       lines.push(`  已废弃（不要再用）：${removed.map((node) => `${node.id} ${node.title}`).join('，')}`)
     }
-    if ((base.links || []).length) {
+    const liveLinks = (base.links || []).filter((link) => !excluded.has(link.from) && !excluded.has(link.to))
+    if (liveLinks.length) {
       // The note, not just the ids.
       //
       // A line saying `o3<->o2` tells a reader that two nodes are connected and nothing about whether
@@ -376,7 +430,7 @@ export function renderOutline(bases, enabled, inject, nodeInject = {}) {
       // absent. The note is the whole reason the link exists, and it is also the only part another session
       // could act on. Links drawn before this reach the outline without one; they are marked rather than
       // hidden, on the same reasoning as the missing-trigger mark above.
-      lines.push('  关联：' + base.links.map((link) => {
+      lines.push('  关联：' + liveLinks.map((link) => {
         const ends = `${link.from}<->${link.to}`
         return link.note ? `${ends}（${link.note}）` : `${ends}（无注释：说明什么时候该顺着它走）`
       }).join('，'))
@@ -385,7 +439,7 @@ export function renderOutline(bases, enabled, inject, nodeInject = {}) {
     // 用户显式标了 always 的就常驻（成本高但模型一定知道），否则按需检索，不默认把正文塞满 prompt。
     const rawNodes = Array.isArray(base.nodes) ? base.nodes : []
     const always = rawNodes.filter((node) => node && node.inject === 'always'
-      && node.change !== 'removed' && !emitted.has(node.id))
+      && node.change !== 'removed' && node.layer !== 'rejected' && !emitted.has(node.id))
     if (always.length) {
       const room = 3000
       let usedNow = 0

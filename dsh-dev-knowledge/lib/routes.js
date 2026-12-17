@@ -39,6 +39,12 @@ import { knowledgeRoot } from './home.js'
 import { DEFAULT_COLLAPSED, LINGSHU_BASE_ID, readLingshuBase } from './lingshu.js'
 import { renderPanelHtml } from './panel.js'
 import {
+  ingestState as readIngestState,
+  ingestRun as startIngestRun,
+  ingestModelGet as readIngestModel,
+  ingestModelSet as saveIngestModel,
+} from './session-ingest/routes.js'
+import {
   ingestDocument,
   listKnowledge,
   reviewNode,
@@ -639,6 +645,22 @@ export function createHandler(ctx) {
         return
       }
 
+      // 会话入库：状态/三色查询与「知识库 Agent 模型」配置回显。
+      // 任何内部异常都在 handler 内降级为已存状态或空列表，这里不向 500/404 抛出。
+      if (req.method === 'GET' && action === 'ingestState') {
+        const cwd = knowledgeRoot()
+        send(res, 200, await readIngestState(ctx, cwd, {
+          session: url.searchParams.get('session') || '',
+        }))
+        return
+      }
+
+      if (req.method === 'GET' && action === 'ingestModel') {
+        const cwd = knowledgeRoot()
+        send(res, 200, await readIngestModel(ctx, cwd))
+        return
+      }
+
       // 节点附件属于全局知识库：路径走白名单（没有 ".." 可滤），直接从全局根读取，无需 session/workspace。
       // 图片白名单形状之外的路径一律拒绝。
   if (action === 'asset') {
@@ -698,6 +720,18 @@ export function createHandler(ctx) {
 
       // 所有写入与读取都落在插件全局知识根；请求里的 workspace/session 不再解析目录。
       const cwd = rootForWrite()
+
+      // 会话入库：异步触发某个会话的入库任务，立刻返回 {started, reused}；状态见 GET /ingestState。
+      if (action === 'ingestRun') {
+        send(res, 200, await startIngestRun(ctx, cwd, payload))
+        return
+      }
+
+      // 保存「知识库 Agent 模型」全局配置（请求体只接受 provider/model/reasoningEffort）。
+      if (action === 'ingestModel') {
+        send(res, 200, await saveIngestModel(cwd, payload))
+        return
+      }
 
       if (action === 'search') {
         // 面板搜索：与 devkb_search 同一套两层检索；面板看得到被关掉的库（用户仍可浏览/检索），

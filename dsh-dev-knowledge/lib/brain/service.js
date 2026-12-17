@@ -10,9 +10,11 @@ import {
   DIRNAME,
   assertId,
   loadBase,
-  saveBase,
+  pathFor,
   upsertNode,
+  writeBaseFile,
 } from '../store.js'
+import { serialize } from '../fsjson.js'
 import {
   basesInOrder,
   readDiary,
@@ -44,9 +46,11 @@ function dataDir(cwd) {
 /**
  * 收集本次可检索的文档。
  *
- * @param options { sessionId?, onlyEnabled?, hideOtherDiaries? }
+ * @param options { sessionId?, onlyEnabled?, hideOtherDiaries?, includeRejected?, filters? }
  * - 工具侧：onlyEnabled=true，模型看不到被关掉的库；
  * - 面板侧：hideOtherDiaries=true，列出全部可见库（含被关掉的，用户仍可浏览/搜索）。
+ * - rejected 语义：否证层节点默认排除；只有显式 includeRejected === true 或
+ *   filters.layer === 'rejected'（明确只看否证层）时才纳入。
  */
 export async function gatherDocs(cwd, options = {}) {
   const all = await basesInOrder(cwd)
@@ -61,7 +65,9 @@ export async function gatherDocs(cwd, options = {}) {
     const selection = await readSelection(cwd, sessionId)
     if (selection !== null) bases = bases.filter((base) => selection.has(base.id))
   }
-  return { bases, docs: docsOfBases(bases) }
+  const includeRejected = options.includeRejected === true || options.filters?.layer === 'rejected'
+  const docs = docsOfBases(bases).filter((doc) => includeRejected || doc.layer !== 'rejected')
+  return { bases, docs }
 }
 
 /** 两级检索（Tier1 关键词/筛选预筛 → Tier2 BM25 精排）。 */
@@ -70,12 +76,15 @@ export async function searchKnowledge(cwd, query, options = {}) {
     sessionId: options.sessionId,
     onlyEnabled: options.onlyEnabled,
     hideOtherDiaries: options.hideOtherDiaries,
+    includeRejected: options.includeRejected === true,
+    filters: options.filters || {},
   })
   const result = searchDocs(docs, query, {
     filters: options.filters || {},
     limit: options.limit,
     offset: options.offset,
     includeBody: options.includeBody,
+    includeRejected: options.includeRejected === true,
   })
   return { ...result, searchedBases: bases.map((base) => base.id) }
 }
@@ -86,6 +95,8 @@ export async function listKnowledge(cwd, options = {}) {
     sessionId: options.sessionId,
     onlyEnabled: options.onlyEnabled,
     hideOtherDiaries: options.hideOtherDiaries,
+    includeRejected: options.includeRejected === true,
+    filters: options.filters || {},
   })
   const result = listDocs(docs, options)
   return { ...result, searchedBases: bases.map((base) => base.id) }
@@ -101,48 +112,53 @@ export async function saveNode(cwd, options = {}) {
     throw new Error('子代理/委派会话不写知识库；请由主会话合并结论后再写，避免调研/RAG 污染')
   }
   const baseId = assertId(String(options.baseId ?? options.base ?? '').trim(), 'base id')
-  const { base, path } = await loadBase(cwd, baseId)
-  const nodeId = typeof options.node === 'string' && options.node.trim() ? options.node.trim() : undefined
-  const before = nodeId ? base.nodes.find((entry) => entry.id === nodeId) : null
-  if (nodeId && !before) throw new Error(`node "${nodeId}" is not in this base`)
-  // upsertNode 会原地改原节点；先留一份旧值给 buildNodeMeta / 判重 / 冲突判断用。
-  const existing = before ? { ...before } : null
-  const upserted = upsertNode(base, {
-    node: nodeId,
-    title: options.title,
-    body: options.body,
-    parent: options.parent,
-    reviewed: options.reviewed,
-    by: options.by,
+  const path = pathFor(cwd, baseId)
+  // 整个 loadBase → upsertNode → commitNode → 落盘 事务按 base 文件路径串行：
+  // 并发写入各自排队，后一个读到的是前一个落盘后的快照，不会再丢节点。
+  return serialize(path, async () => {
+    const { base } = await loadBase(cwd, baseId)
+    const nodeId = typeof options.node === 'string' && options.node.trim() ? options.node.trim() : undefined
+    const before = nodeId ? base.nodes.find((entry) => entry.id === nodeId) : null
+    if (nodeId && !before) throw new Error(`node "${nodeId}" is not in this base`)
+    // upsertNode 会原地改原节点；先留一份旧值给 buildNodeMeta / 判重 / 冲突判断用。
+    const existing = before ? { ...before } : null
+    const upserted = upsertNode(base, {
+      node: nodeId,
+      title: options.title,
+      body: options.body,
+      parent: options.parent,
+      reviewed: options.reviewed,
+      by: options.by,
+    })
+    const eventBy = options.eventBy !== undefined
+      ? options.eventBy
+      : (options.by === null || options.by === undefined ? 'user' : options.by)
+    const result = await commitNode(cwd, {
+      base,
+      baseId: base.id,
+      node: upserted.node,
+      upsertedNode: upserted.node,
+      existing,
+      created: upserted.created,
+      args: options.args || {},
+      title: upserted.node.title,
+      body: upserted.node.body,
+      by: eventBy,
+      exec: options.exec || null,
+      source: options.source || existing?.source || '',
+      sourcePath: options.sourcePath || existing?.sourcePath || '',
+      writeMode: options.writeMode || 'agent',
+      conflictCheck: (meta, title, body) => findConflict(base, meta, title, body, upserted.node.id),
+      previousHash: existing ? (existing.contentHash || contentHashOf(existing.title, existing.body)) : undefined,
+    })
+    if (result.action === 'deduped' || result.action === 'deferred' || result.action === 'near-duplicate') {
+      // 新的内存节点已由 commitNode 撤回（near-duplicate 同样未写入）；不落盘。
+      return { ...result, base, created: false }
+    }
+    await writeBaseFile(path, base)
+    invalidate(cwd)
+    return { ...result, base, created: upserted.created }
   })
-  const eventBy = options.eventBy !== undefined
-    ? options.eventBy
-    : (options.by === null || options.by === undefined ? 'user' : options.by)
-  const result = await commitNode(cwd, {
-    base,
-    baseId: base.id,
-    node: upserted.node,
-    upsertedNode: upserted.node,
-    existing,
-    created: upserted.created,
-    args: options.args || {},
-    title: upserted.node.title,
-    body: upserted.node.body,
-    by: eventBy,
-    exec: options.exec || null,
-    source: options.source || existing?.source || '',
-    sourcePath: options.sourcePath || existing?.sourcePath || '',
-    writeMode: options.writeMode || 'agent',
-    conflictCheck: (meta, title, body) => findConflict(base, meta, title, body, upserted.node.id),
-    previousHash: existing ? (existing.contentHash || contentHashOf(existing.title, existing.body)) : undefined,
-  })
-  if (result.action === 'deduped' || result.action === 'deferred') {
-    // 新的内存节点已由 commitNode 撤回；不落盘。
-    return { ...result, base, created: false }
-  }
-  await saveBase(path, base)
-  invalidate(cwd)
-  return { ...result, base, created: upserted.created }
 }
 
 /**
@@ -230,33 +246,36 @@ export async function reviewNode(cwd, options = {}) {
   const state = ['doubted', 'reject', 'rejected', 'refuted'].includes(verdict)
     ? 'doubted'
     : (verdict === 'expired' ? 'expired' : 'verified')
-  const { base, path } = await loadBase(cwd, baseId)
-  const node = base.nodes.find((entry) => entry.id === nodeId)
-  if (!node) throw new Error(`node "${nodeId}" is not in base "${baseId}"`)
-  const at = new Date().toISOString()
-  const hash = contentHashOf(node.title, node.body)
-  const previousState = node.state || 'unverified'
-  const review = {
-    by,
-    verdict,
-    state,
-    at,
-    hash,
-    ...(typeof options.evidence === 'string' && options.evidence.trim() ? { evidence: options.evidence.trim() } : {}),
-  }
-  node.reviews = [...(Array.isArray(node.reviews) ? node.reviews : []), review]
-  node.state = state
-  node.updatedAt = at
-  await saveBase(path, base)
-  invalidate(cwd)
-  await appendEvents(dataDir(cwd), [{
-    baseId,
-    node: node.id,
-    actor: by,
-    type: 'review',
-    payload: { verdict, from: previousState, to: state, hash, evidence: review.evidence || '' },
-  }])
-  return { ok: true, baseId, node, base, review, previousState }
+  const path = pathFor(cwd, baseId)
+  return serialize(path, async () => {
+    const { base } = await loadBase(cwd, baseId)
+    const node = base.nodes.find((entry) => entry.id === nodeId)
+    if (!node) throw new Error(`node "${nodeId}" is not in base "${baseId}"`)
+    const at = new Date().toISOString()
+    const hash = contentHashOf(node.title, node.body)
+    const previousState = node.state || 'unverified'
+    const review = {
+      by,
+      verdict,
+      state,
+      at,
+      hash,
+      ...(typeof options.evidence === 'string' && options.evidence.trim() ? { evidence: options.evidence.trim() } : {}),
+    }
+    node.reviews = [...(Array.isArray(node.reviews) ? node.reviews : []), review]
+    node.state = state
+    node.updatedAt = at
+    await writeBaseFile(path, base)
+    invalidate(cwd)
+    await appendEvents(dataDir(cwd), [{
+      baseId,
+      node: node.id,
+      actor: by,
+      type: 'review',
+      payload: { verdict, from: previousState, to: state, hash, evidence: review.evidence || '' },
+    }])
+    return { ok: true, baseId, node, base, review, previousState }
+  })
 }
 
 /** 校验事件哈希链，并返回事件统计与待复核队列。 */
