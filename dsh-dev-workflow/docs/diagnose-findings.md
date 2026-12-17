@@ -215,3 +215,42 @@ Length        : 25981
 3. **点击第一个 hide 按钮**（`document.querySelector('button[data-dsh-dw-subagent-hide]').click()`），等约 800ms 后检查：被点行出现 `[data-dsh-dw-hidden="1"]`（隐藏由行上 `data-dsh-dw-hidden` 属性 + 注入 CSS 生效）、该行按钮文案变为「恢复」、区块标题出现「已隐藏 N」，且 `hidden` 数量与 `localStorage["dsh-dev-workflow:subagent-hide:<parentId>"]` 一致；再点击 `[data-dsh-dw-subagent-show-all]`，确认行恢复显示、`data-dsh-dw-hidden` 消失、按钮消失。
 4. 把每步的 `Runtime.evaluate` 返回值原文（`outerHTML`/`count`/`localStorage` 值）与截图路径记入本报告；只有这些检查全部通过，才能把第 8.3 的「未完成」改为「已通过」。
 
+
+## 10. 第 2 轮审核返工记录（finalizer）
+
+> 记录人：finalizer-1（Team 成员）；说明：本小节是在第 2 轮独立审核未产出结构化结果后，对「运行态验证仍未完成」状态的固化记录，**不声称任何测试通过**。
+
+### 10.1 审核轮 2 状态：结构化结果缺失，非功能回归
+
+- 第 2 轮独立审核子agent被用户中止（stopReason=aborted），未产出结构化审核结果；dev_status 的审核记录因此停在「第 1 轮 fail（revision 4）」，**不是**代码/功能回归，也不代表审核通过。
+- 第 1 轮 6 条阻断中第 1、5、6 条已处理；第 2、3、4 条（真机复测、目标 UI 截图、端到端点验）仍未被满足，正是当前卡点。禁止把「审核子agent中止」当作「审核通过」或跳过阻断。
+
+### 10.2 运行态验证阻塞与复现
+
+- Web 端口 65120：`GET http://127.0.0.1:65120/` 返回 **401**（需 session token，token 只在内部 IPC），`/index.html`、`/api/health` 同为 401。
+- 无 CDP endpoint：探测 `9222 / 9223 / 9333 / 9334 / 65121 / 65122` 的 `/json/version` 与 `/json/list` 全部连接失败；`65120/json/list` 返回 404（该端口是 DSH Web 服务，不是 CDP）。
+- 运行中的 `DSH NEXT.exe` 未带 `--remote-debugging-port` 启动（进程命令行可用 `Get-CimInstance Win32_Process -Filter "Name='DSH NEXT.exe'" | Select CommandLine` 复核）。
+- 两次 9333 启动尝试未生效：`Start-Process -ArgumentList '--remote-debugging-port=9333'`（等待 16+20s 后 9333 仍无监听）；以及临时 `.lnk` 快捷方式带 `--remote-debugging-port=9333 --user-data-dir=...\cdp-profile`（20s 后 9333/9222/65121/65122/65123 均拒连、cdp-profile 未生成、无新窗口进程）。因此 **DOM 读取与点击链路（展开子智能体区块 → 看到隐藏按钮 → 点击隐藏 → 出现已隐藏 N → 恢复）没有任何一条证据，仍属未验证，不能宣称通过**。
+
+### 10.3 证据清单：四张 PNG 的 sha256 与尺寸（均为非目标 UI 截图）
+
+> 快照说明：四张 PNG 曾在 2026-12-16 20:39 / 19:45 存在于 `H:\DSH\github\dsh-dev-workflow\test-artifacts\`，后被 2026-12-17 的仓库整理会话移出/删除；此处保留 12-16 实测的 sha256 与尺寸快照作为历史证据。**四张均非目标 UI 截图**（不含隐藏按钮 / 「已隐藏 N」 / 展开的子智能体区块）。
+
+| 文件 | 字节数 | 尺寸 | SHA256 | 说明 |
+| --- | --- | --- | --- | --- |
+| `dsh-window-printwindow.png` | 59248 | 1376x922 | `D6A8CE362D1E8CA750731DD1BE30269198E7D45CFCE004825382BDBD0599A632` | 19:38:06 抓的 DSH 主窗口（对话页「开发规范插件」），非目标 UI |
+| `e2e-verify-window.png` | 59248 | 1376x922 | `D6A8CE362D1E8CA750731DD1BE30269198E7D45CFCE004825382BDBD0599A632` | 19:45:19，与上一张字节完全相同，非目标 UI |
+| `round2-hidden-state.png` | 118163 | 1395x939 | `C651631EF16C780B15FB31AE59D4954B906893181713148D61D26779F899C8D6` | 20:39:29 主窗口（知识库会话页）；`cdp-round2-result.json` 标 `isTargetHiddenState: false` |
+| `round2-subagents-expanded.png` | 118163 | 1395x939 | `C651631EF16C780B15FB31AE59D4954B906893181713148D61D26779F899C8D6` | 20:39:29，与上一张字节完全相同；未展开「子智能体」区块，`isTargetExpandedState: false` |
+
+- 当前 `test-artifacts` 目录仅剩 `gui-metrics-badsamples.txt`（1699B，2026-12-17 11:22 新写入）；上述四张 PNG 以及 `cdp-round2-result.json`、`probe-cdp.mjs`、`cdp-window-shot.ps1` 已不在目录中。
+
+### 10.4 端口现状（2026-12-17 11:22 复核）
+
+- `GET http://127.0.0.1:65120/` → **无法连接到远程服务器**（DSH 已停或换端口；此前为 401）。
+- `9222 / 9223 / 9333 / 9334 / 65121 / 65122` 的 `/json/version` → **均 FAIL**；`65120/json/list` 同样拒连。
+
+### 10.5 下一步唯一可执行路径（引用第 9 节）
+
+- 按第 9 节《本机 CDP 验证的操作步骤》执行：用带 `--remote-debugging-port=9333` 的方式运行 DSH（使 `http://127.0.0.1:9333/json/list` 可访问、拿到 `type: "page"` 的 target），再用 `Runtime.evaluate` 检查 `button[data-dsh-dw-subagent-hide]`、`[data-dsh-dw-subagent-hide-driver]`、`[data-dsh-dw-subagent-show-all]`、`style#dsh-dev-workflow-subagent-hide-style`，并完成 hide → 出现 `data-dsh-dw-hidden` → 「已隐藏 N」→ show-all 恢复的点击链，逐步留 `outerHTML`/`count`/`localStorage` 原文与截图路径。
+- 只有第 9 节全部检查通过，才能把第 8.3 的「未完成」改为「已通过」；否则保持「已修复但运行态未验证」状态，由用户确认是否接受。

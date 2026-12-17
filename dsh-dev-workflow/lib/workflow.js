@@ -1,3 +1,6 @@
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import {
   WorkflowError,
   requireText,
@@ -10,12 +13,19 @@ import {
   formatError,
   isCDriveLocation,
 } from './util.js'
-import { WorkflowStore } from './state.js'
+import {
+  WorkflowStore,
+  normalizeFlowShape,
+  normalizeKnownIssues,
+  normalizeReviewMemory,
+  normalizeBlockingIssues,
+} from './state.js'
 import {
   createSubagentHideStore,
   resolveSubagentHideConfig,
 } from './subagent-hide-store.js'
-import { normalizeReviewResult, runReview } from './review.js'
+import { normalizeReviewResult, runReview, statusLabel } from './review.js'
+import { classifyStopReason } from './token-guard.js'
 import {
   EVALUATION_SCHEMA,
   buildEvaluationPrompt,
@@ -29,6 +39,156 @@ import {
   formatReasonablePercent,
   describeMetrics,
 } from './metrics.js'
+
+/** 超长文本截断：超出 max 时取前 max 字符并追加省略号（与 review.js 的预算口径一致），不抛错。 */
+export const TEST_SUMMARY_MAX = 200
+export const NOTES_MAX = 200
+export const FLOW_SUMMARY_MAX = 500
+
+/** quick 通道公共入口/依赖清单黑名单（scope 的字面 basename 或 glob 命中即拒绝）。 */
+export const QUICK_PUBLIC_ENTRIES = [
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'yarn.lock',
+  'cordis.patch.yml',
+  'index.js',
+  'tsconfig.json',
+]
+
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+/**
+ * 判断插件源码文件是否晚于当前进程启动时间更新（纯函数，便于 mtime 正反样单测）。
+ * @param {Array<{path: string, mtimeMs: number}>} entries
+ * @param {number} startedAt 进程/manager 启动时间戳（ms）
+ * @returns {{ stale: boolean, updatedFiles: string[] }}
+ */
+export function detectStaleCode(entries, startedAt) {
+  if (!Array.isArray(entries) || typeof startedAt !== 'number' || !Number.isFinite(startedAt)) {
+    return { stale: false, updatedFiles: [] }
+  }
+  const updatedFiles = []
+  for (const entry of entries) {
+    if (!entry || typeof entry.path !== 'string') continue
+    if (typeof entry.mtimeMs === 'number' && Number.isFinite(entry.mtimeMs) && entry.mtimeMs > startedAt) {
+      updatedFiles.push(entry.path)
+    }
+  }
+  return { stale: updatedFiles.length > 0, updatedFiles }
+}
+
+/** 收集插件源码文件清单（index.js 与 lib/*.js）及其 mtime；文件缺失/读取失败时跳过。 */
+export function collectPluginSourceEntries(pluginRoot = PLUGIN_ROOT) {
+  const entries = []
+  const candidates = [path.join(pluginRoot, 'index.js')]
+  let libFiles = []
+  try {
+    libFiles = fs.readdirSync(path.join(pluginRoot, 'lib')).filter((name) => name.endsWith('.js'))
+  } catch {
+    libFiles = []
+  }
+  for (const name of libFiles) candidates.push(path.join(pluginRoot, 'lib', name))
+  for (const file of candidates) {
+    try {
+      const stat = fs.statSync(file)
+      if (stat.isFile()) entries.push({ path: path.relative(pluginRoot, file).replace(/\\/g, '/'), mtimeMs: stat.mtimeMs })
+    } catch {
+      // 文件缺失或不可读时跳过
+    }
+  }
+  return entries
+}
+
+/**
+ * 把一次审核结论写入 flow.reviewMemory，并据 blockingIssues 维护 flow.knownIssues：
+ * - blockingIssues 按 id（若有）或 title 去重；重复项原地更新 detail/round；
+ * - 审核未通过时本轮阻断项标记 unresolved；审核通过时把此前未解决项标记 fixed；
+ * - reviewMemory.rounds 按 round+revision 覆盖/追加，reviewMemory.unresolved 为仍未解决的 id 列表。
+ */
+export function updateReviewMemory(flow, review, round, revision) {
+  if (!flow || typeof flow !== 'object') return
+  flow.knownIssues = normalizeKnownIssues(flow.knownIssues)
+  flow.reviewMemory = normalizeReviewMemory(flow.reviewMemory)
+  const verdict = review?.verdict === 'pass' ? 'pass' : 'fail'
+  const blockingIssues = normalizeBlockingIssues(review?.blockingIssues)
+  const roundNo = Number.isInteger(round) ? round : 0
+  const revisionNo = Number.isInteger(revision) ? revision : 0
+  const memory = flow.reviewMemory
+  const entry = { round: roundNo, revision: revisionNo, verdict, blockingIssues }
+  const existingIndex = memory.rounds.findIndex((item) => item.round === roundNo && item.revision === revisionNo)
+  if (existingIndex >= 0) memory.rounds[existingIndex] = entry
+  else memory.rounds.push(entry)
+
+  const known = flow.knownIssues
+  const findMatch = (issue) => {
+    if (issue.id) {
+      const byId = known.find((item) => item.id.toLowerCase() === issue.id.toLowerCase())
+      if (byId) return byId
+    }
+    const title = String(issue.title ?? '').trim().toLowerCase()
+    if (!title) return null
+    return known.find((item) => item.title.toLowerCase() === title) || null
+  }
+  let nextIndex = known.length + 1
+  const existingIds = new Set(known.map((item) => String(item.id).toLowerCase()))
+  const nextGeneratedId = () => {
+    while (existingIds.has(`ki-${nextIndex}`)) nextIndex += 1
+    const id = `KI-${nextIndex}`
+    existingIds.add(id.toLowerCase())
+    nextIndex += 1
+    return id
+  }
+  for (const issue of blockingIssues) {
+    const existing = findMatch(issue)
+    if (existing) {
+      existing.detail = issue.detail || existing.detail
+      existing.round = roundNo
+      existing.status = verdict === 'pass' ? 'fixed' : 'unresolved'
+    } else if (verdict === 'fail') {
+      known.push({
+        id: issue.id || nextGeneratedId(),
+        title: issue.title || '阻断问题',
+        detail: issue.detail || '',
+        status: 'unresolved',
+        source: 'review',
+        round: roundNo,
+      })
+      if (issue.id) existingIds.add(issue.id.toLowerCase())
+    }
+  }
+  if (verdict === 'pass') {
+    for (const issue of known) {
+      if (issue.status === 'unresolved' || issue.status === 'open') issue.status = 'fixed'
+    }
+  }
+  memory.unresolved = known
+    .filter((issue) => issue.status === 'unresolved' || issue.status === 'open')
+    .map((issue) => issue.id)
+}
+
+function truncateText(value, max) {
+  const text = String(value ?? '')
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+function formatDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '暂无'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60 * 1000) return `${(ms / 1000).toFixed(1)}s`
+  const minutes = Math.floor(ms / 60000)
+  const seconds = Math.round((ms % 60000) / 1000)
+  return seconds ? `${minutes}分${seconds}秒` : `${minutes}分`
+}
+
+function formatReviewUsage(usage) {
+  if (!usage || typeof usage !== 'object') return '暂无'
+  const tokens = typeof usage.tokens === 'number' && Number.isFinite(usage.tokens)
+    ? `${usage.tokens} tokens`
+    : '暂无'
+  return `${tokens}，用时 ${formatDuration(usage.durationMs)}`
+}
 
 function normalizePlanItem(raw, label) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -72,7 +232,45 @@ function normalizePlanItem(raw, label) {
   return item
 }
 
-function normalizeTests(value, label) {
+function validateEvidencePath(cwd, raw, label) {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new WorkflowError(`${label}.evidence 不能为空`)
+  }
+  const rawNormalized = raw.trim().replace(/\\/g, '/')
+  if (path.isAbsolute(rawNormalized) || /^[A-Za-z]:/.test(rawNormalized) || rawNormalized.startsWith('/') || rawNormalized.startsWith('~')) {
+    throw new WorkflowError(`${label}.evidence 必须是工作区内相对路径，不能是绝对路径：${raw.trim()}`)
+  }
+  const segments = rawNormalized.split('/')
+  if (segments.some((segment) => segment === '..')) {
+    throw new WorkflowError(`${label}.evidence 不能包含 ..（越出工作区）：${raw.trim()}`)
+  }
+  const base = path.resolve(cwd)
+  const resolved = path.resolve(base, rawNormalized)
+  const relative = path.relative(base, resolved)
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new WorkflowError(`${label}.evidence 越出工作区范围：${raw.trim()}`)
+  }
+  let stat
+  try {
+    stat = fs.statSync(resolved)
+  } catch {
+    throw new WorkflowError(`${label}.evidence 指向的证据文件不存在：${raw.trim()}`)
+  }
+  if (!stat.isFile()) {
+    throw new WorkflowError(`${label}.evidence 指向的不是普通文件：${raw.trim()}`)
+  }
+  if (stat.size <= 0) {
+    throw new WorkflowError(`${label}.evidence 指向的证据文件为空文件（size=0）：${raw.trim()}`)
+  }
+  try {
+    fs.accessSync(resolved, fs.constants.R_OK)
+  } catch {
+    throw new WorkflowError(`${label}.evidence 指向的证据文件不可读：${raw.trim()}`)
+  }
+  return relative.replace(/\\/g, '/')
+}
+
+function normalizeTests(value, label, cwd) {
   if (!Array.isArray(value)) throw new WorkflowError(`${label} 必须是测试记录数组`)
   if (value.length > 50) throw new WorkflowError(`${label} 最多 50 条测试记录`)
   return value.map((test, index) => {
@@ -86,11 +284,28 @@ function normalizeTests(value, label) {
     let summary = ''
     if (test.summary !== undefined && test.summary !== null) {
       if (typeof test.summary !== 'string') throw new WorkflowError(`${label}[${index}].summary 必须是字符串`)
-      if (test.summary.length > 1000) throw new WorkflowError(`${label}[${index}].summary 最长 1000 字符`)
-      summary = test.summary.trim()
+      summary = truncateText(test.summary.trim(), TEST_SUMMARY_MAX)
     }
-    return { command, result: test.result, summary }
+    const record = { command, result: test.result, summary }
+    if (test.evidence !== undefined && test.evidence !== null) {
+      if (typeof test.evidence !== 'string' || test.evidence.trim() === '') {
+        throw new WorkflowError(`${label}[${index}].evidence 必须是非空字符串路径`)
+      }
+      if (cwd === undefined || cwd === null) {
+        throw new WorkflowError(`${label}[${index}].evidence 无法校验：缺少工作区目录（cwd）`)
+      }
+      record.evidence = validateEvidencePath(cwd, test.evidence, `${label}[${index}]`)
+    }
+    return record
   })
+}
+
+function resolveScreenshotPath(cwd, raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new WorkflowError('截图路径不能为空')
+  }
+  const trimmed = raw.trim()
+  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(cwd, trimmed)
 }
 
 function topoOrder(items) {
@@ -129,6 +344,10 @@ function validateGraph(items) {
 
 function normalizePlanFlow(args, maxItems) {
   if (!args || typeof args !== 'object') throw new WorkflowError('dev_plan 参数必须是对象')
+  const channel = args.channel === undefined || args.channel === null ? 'full' : args.channel
+  if (channel !== 'full' && channel !== 'quick') {
+    throw new WorkflowError('channel 必须是 "full"（默认）或 "quick"')
+  }
   const goal = requireText(args.goal, 'goal', 500)
   const description = args.background === undefined || args.background === null
     ? ''
@@ -145,6 +364,7 @@ function normalizePlanFlow(args, maxItems) {
   return {
     goal,
     description,
+    channel,
     ui,
     requiresScreenshots,
     items,
@@ -157,8 +377,124 @@ function normalizePlanFlow(args, maxItems) {
     reviewForRevision: null,
     nudgedRevision: null,
     evidenceNudged: false,
+    eligibility: null,
+    knownIssues: [],
+    reviewMemory: { rounds: [], unresolved: [] },
     createdAt: now,
     updatedAt: now,
+  }
+}
+
+function hasGlobToken(scope) {
+  return /[*?[\]{}]/.test(scope)
+}
+
+/** quick 通道文件数估算：字面路径算 1；glob 按通配符 token 数 + 1 估算（至少 2），偏保守。 */
+export function estimateScopeFileCount(scope) {
+  const text = String(scope ?? '')
+  if (!hasGlobToken(text)) return 1
+  const tokens = text.match(/\*\*|\*|\?|\[[^\]]*\]|\{[^}]*\}/g) || []
+  return Math.min(100, Math.max(2, tokens.length + 1))
+}
+
+function globToRegExp(glob) {
+  let out = ''
+  for (let i = 0; i < glob.length; i += 1) {
+    const ch = glob[i]
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        out += '.*'
+        i += 1
+      } else {
+        out += '[^/]*'
+      }
+    } else if (ch === '?') {
+      out += '[^/]'
+    } else if ('\\^$.|+()[]{}'.includes(ch)) {
+      out += `\\${ch}`
+    } else {
+      out += ch
+    }
+  }
+  return new RegExp(`^${out}$`)
+}
+
+function scopeHitsPublicEntry(scope) {
+  const normalized = String(scope ?? '').replace(/\\/g, '/')
+  if (!hasGlobToken(normalized)) {
+    const base = normalized.split('/').pop()
+    return QUICK_PUBLIC_ENTRIES.includes(base) ? base : null
+  }
+  const regex = globToRegExp(normalized)
+  for (const entry of QUICK_PUBLIC_ENTRIES) {
+    const candidates = [entry, `a/${entry}`, `a/b/${entry}`, `a/b/c/${entry}`]
+    if (candidates.some((candidate) => regex.test(candidate))) return entry
+  }
+  return null
+}
+
+/**
+ * quick 通道准入评估（纯函数、可量化）：
+ * - items 恰好 1 个；无 dependsOn
+ * - writeScopes 估算文件数（字面路径 1，glob 按通配符 token 数 + 1）不超过 quickMaxFiles（默认 3）
+ * - 必须显式提供 estimatedMinutes 且不超过 quickMaxMinutes（默认 20）；缺省视为不满足（无法量化确认是轻量改动）
+ * - 无 UI：args.ui 不为 true 且无前端/UI scope
+ * - 不涉及公共入口/依赖清单（QUICK_PUBLIC_ENTRIES）
+ * 返回 { allowed, reasons, thresholds, estimatedFiles, estimatedMinutes }
+ */
+export function evaluateQuickEligibility(flow, thresholds = {}) {
+  const quickMaxFiles = Number.isInteger(thresholds.quickMaxFiles) && thresholds.quickMaxFiles > 0
+    ? thresholds.quickMaxFiles
+    : 3
+  const quickMaxMinutes = Number.isFinite(thresholds.quickMaxMinutes) && thresholds.quickMaxMinutes > 0
+    ? thresholds.quickMaxMinutes
+    : 20
+  const items = Array.isArray(flow?.items) ? flow.items : []
+  const reasons = []
+  if (items.length !== 1) {
+    reasons.push(`items 数量为 ${items.length}，quick 要求恰好 1 个工作包`)
+  }
+  let estimatedFiles = 0
+  let estimatedMinutes = null
+  const publicHits = new Set()
+  for (const item of items) {
+    if (Array.isArray(item.dependsOn) && item.dependsOn.length > 0) {
+      reasons.push(`工作包 ${item.id} 存在 dependsOn（${item.dependsOn.join(', ')}），quick 不允许模块依赖`)
+    }
+    for (const scope of Array.isArray(item.writeScopes) ? item.writeScopes : []) {
+      estimatedFiles += estimateScopeFileCount(scope)
+      if (isFrontendScope(scope)) {
+        reasons.push(`writeScopes 命中前端/UI 路径：${scope}（quick 不支持 UI 任务）`)
+      }
+      const hit = scopeHitsPublicEntry(scope)
+      if (hit) publicHits.add(hit)
+    }
+  }
+  if (items.length === 1 && typeof items[0].estimatedMinutes === 'number') {
+    estimatedMinutes = items[0].estimatedMinutes
+  }
+  if (estimatedFiles > quickMaxFiles) {
+    reasons.push(`writeScopes 估算文件数 ${estimatedFiles} 超过 quickMaxFiles=${quickMaxFiles}（字面路径算 1，glob 按通配符数+1 估算）`)
+  }
+  if (items.length === 1) {
+    if (estimatedMinutes === null) {
+      reasons.push(`未提供 estimatedMinutes：quick 要求显式提供且不超过 quickMaxMinutes=${quickMaxMinutes} 分钟`)
+    } else if (estimatedMinutes > quickMaxMinutes) {
+      reasons.push(`estimatedMinutes=${estimatedMinutes} 超过 quickMaxMinutes=${quickMaxMinutes}`)
+    }
+  }
+  if (flow?.ui === true) {
+    reasons.push('ui=true：quick 不支持 UI 任务（需要真实截图与独立审核）')
+  }
+  if (publicHits.size > 0) {
+    reasons.push(`writeScopes 涉及公共入口/依赖清单：${[...publicHits].join(', ')}（quick 不覆盖公共入口与依赖变更）`)
+  }
+  return {
+    allowed: reasons.length === 0,
+    reasons,
+    thresholds: { quickMaxFiles, quickMaxMinutes },
+    estimatedFiles,
+    estimatedMinutes,
   }
 }
 
@@ -294,12 +630,27 @@ function formatActualMetrics(flow) {
 
 function formatTests(item) {
   if (!item.tests.length) return '无'
-  return item.tests.map((test) => `\`${test.command}\`→${test.result}${test.summary ? `（${test.summary}）` : ''}`).join('；')
+  return item.tests.map((test) => `\`${test.command}\`→${test.result}${test.summary ? `（${test.summary}）` : ''}${test.evidence ? `；证据=${test.evidence}` : ''}`).join('；')
 }
 
 function formatPlanCreated(flow) {
   const lines = []
   lines.push(`开发流程已创建：${flow.goal}`)
+  const channel = flow.channel === 'quick' ? 'quick' : 'full'
+  lines.push(`通道：${channel}${channel === 'quick' ? '（轻量通道）' : '（完整通道）'}`)
+  if (channel === 'quick' && flow.eligibility) {
+    const eligibility = flow.eligibility
+    lines.push(`准入：${eligibility.allowed ? '通过' : '未通过'}；阈值 quickMaxFiles=${eligibility.thresholds?.quickMaxFiles}、quickMaxMinutes=${eligibility.thresholds?.quickMaxMinutes}；估算文件数=${eligibility.estimatedFiles}、estimatedMinutes=${eligibility.estimatedMinutes ?? '未提供'}`)
+    if (Array.isArray(eligibility.reasons) && eligibility.reasons.length) {
+      for (const reason of eligibility.reasons) lines.push(`- 未通过原因：${reason}`)
+    }
+    lines.push('quick 通道已跳过独立评估子agent与 Team 创建：无需委派队友，lead 可直接在登记工作包的 writeScopes 范围内修改代码并运行测试。')
+    lines.push(`任务栏已同步：`)
+    lines.push(...flow.items.map(formatItemLine))
+    lines.push(`- 截图要求：${flow.requiresScreenshots ? '需要（至少一张真实截图）' : '不需要'}`)
+    lines.push('完成后用 dev_update 把模块标记 completed 并提供 tests（至少一条 result=pass，可附 evidence）；quick 完成后不触发独立审核。')
+    return lines.join('\n')
+  }
   if (flow.evaluation && typeof flow.evaluation === 'object') {
     const evaluation = flow.evaluation
     const changes = describeEvaluationChanges(evaluation, flow.items)
@@ -335,8 +686,10 @@ function formatPlanCreated(flow) {
 
 function formatPlanUpdated(flow) {
   const completed = flow.items.filter((item) => item.status === 'completed').length
+  const quick = flow.channel === 'quick'
   const lines = []
   lines.push(`已更新开发流程「${flow.goal}」（revision ${flow.revision}，任务栏已同步）。`)
+  if (quick) lines.push('通道：quick')
   lines.push(`进度：${completed}/${flow.items.length} 个模块完成。`)
   for (const item of flow.items) {
     lines.push(`- [${item.status}] ${item.id} ${item.title}${item.module ? `（${item.module}）` : ''}；测试：${formatTests(item)}${item.teamTaskId ? `；teamTask=${item.teamTaskId}` : ''}`)
@@ -348,9 +701,15 @@ function formatPlanUpdated(flow) {
     lines.push(`空转指标已冻结：${formatPredictedMetrics(flow.metrics.predicted)}；${formatActualMetrics(flow)}`)
   }
   if (completed === flow.items.length) {
-    lines.push('全部模块已完成。现在结束本轮，插件会自动运行独立测试审核（最多 3 轮）。')
+    if (quick) {
+      lines.push('全部模块已完成。quick 通道不触发独立审核：结束本轮后流程会直接标记为完成。')
+    } else {
+      lines.push('全部模块已完成。现在结束本轮，插件会自动运行独立测试审核（最多 3 轮）。')
+    }
   } else {
-    lines.push('仍有未完成模块：继续委派队友完成，每完成一个立即调用 dev_update。')
+    lines.push(quick
+      ? '仍有未完成模块：继续在 writeScopes 范围内完成，每完成一个立即调用 dev_update。'
+      : '仍有未完成模块：继续委派队友完成，每完成一个立即调用 dev_update。')
   }
   return lines.join('\n')
 }
@@ -358,6 +717,9 @@ function formatPlanUpdated(flow) {
 function formatBlockingIssues(review) {
   if (!review) return ''
   const lines = [`审核结论：${review.summary}`]
+  if (review.status || review.statusLabel) {
+    lines.push(`结束状态：${review.statusLabel || statusLabel(review.status)}${review.status ? `（${review.status}）` : ''}`)
+  }
   const issues = Array.isArray(review.blockingIssues) ? review.blockingIssues : []
   if (issues.length) {
     lines.push('阻断问题：')
@@ -371,11 +733,26 @@ function formatBlockingIssues(review) {
 export class DevWorkflowManager {
   constructor(ctx, config = {}) {
     this.ctx = ctx
+    this.processStartTime = Date.now()
     this.config = {
       maxItems: Number.isInteger(config.maxItems) ? Math.min(Math.max(config.maxItems, 1), 100) : 50,
       maxReviewRounds: Number.isInteger(config.maxReviewRounds) ? Math.min(Math.max(config.maxReviewRounds, 1), 10) : 3,
       reviewTimeoutMs: Number.isFinite(config.reviewTimeoutMs) ? Math.max(config.reviewTimeoutMs, 30000) : 10 * 60 * 1000,
       evalTimeoutMs: Number.isFinite(config.evalTimeoutMs) && config.evalTimeoutMs > 0 ? config.evalTimeoutMs : 10 * 60 * 1000,
+      quickMaxFiles: Number.isInteger(config.quickMaxFiles) && config.quickMaxFiles > 0
+        ? Math.min(config.quickMaxFiles, 100)
+        : 3,
+      quickMaxMinutes: Number.isFinite(config.quickMaxMinutes) && config.quickMaxMinutes > 0
+        ? config.quickMaxMinutes
+        : 20,
+      // 审核子agent可选的 agentPreset 名称；仅非空字符串生效（透传给 runReview，由 runReview 再校验 provider 能力）
+      reviewAgentPreset: typeof config.reviewAgentPreset === 'string' && config.reviewAgentPreset.trim() !== ''
+        ? config.reviewAgentPreset.trim()
+        : undefined,
+      // 评估子agent可选的 agentPreset 名称；仅非空字符串生效（透传给 evaluatePlan 的激活参数，由 evaluatePlan 再校验 provider 能力）
+      evaluateAgentPreset: typeof config.evaluateAgentPreset === 'string' && config.evaluateAgentPreset.trim() !== ''
+        ? config.evaluateAgentPreset.trim()
+        : undefined,
       team: config.team !== false,
     }
     this.store = new WorkflowStore(config.stateDir)
@@ -391,10 +768,78 @@ export class DevWorkflowManager {
     }
     this.reviews = new Set()
     this.evalSequence = 0
+    // token 守护实例（registerTokenGuard 返回值或 guard 对象），由 index.js 注入，用于展示子agent累计用量与审核用量
+    this.tokenGuard = null
     // 观察到的子agent父子链：child session id -> parentSessionId（含评估/审核子agent，用于向上回溯树根）
     this.parentById = new Map()
     // 已记录到某个根 flow 的 runId -> root session id（仅内存加速；持久化记录在 flow.subagentRuns）
     this.rootByRunId = new Map()
+  }
+
+  /** 保存 token 守护实例（可传 registerTokenGuard 的返回值或 guard 对象；无 totals() 时忽略）。 */
+  setTokenGuard(guard) {
+    if (guard && typeof guard.totals === 'function') {
+      this.tokenGuard = guard
+      return true
+    }
+    if (guard && guard.guard && typeof guard.guard.totals === 'function') {
+      this.tokenGuard = guard.guard
+      return true
+    }
+    this.tokenGuard = null
+    return false
+  }
+
+  /** 读取 token 守护累计用量；无 guard 或 totals() 抛错时返回 null（不阻断流程）。 */
+  readTokenTotals() {
+    if (!this.tokenGuard || typeof this.tokenGuard.totals !== 'function') return null
+    try {
+      const totals = this.tokenGuard.totals()
+      return totals && typeof totals === 'object' ? totals : null
+    } catch (error) {
+      this.log('warn', `读取 token 累计用量失败：${formatError(error)}`)
+      return null
+    }
+  }
+
+  /** 读取 token 守护的最近结束会话摘要（含 status）；无 guard 或抛错时返回 null。 */
+  readLastEnded() {
+    if (!this.tokenGuard || typeof this.tokenGuard.lastEnded !== 'function') return null
+    try {
+      const summary = this.tokenGuard.lastEnded()
+      return summary && typeof summary === 'object' ? summary : null
+    } catch (error) {
+      this.log('warn', `读取 token 结束状态失败：${formatError(error)}`)
+      return null
+    }
+  }
+
+  /** 检测插件源码（index.js、lib/*.js）是否晚于本进程/manager 启动时间更新；返回提示文本或 null。 */
+  detectStaleCode() {
+    const startedAt = typeof this.processStartTime === 'number' ? this.processStartTime : null
+    if (startedAt === null) return null
+    const { stale } = detectStaleCode(collectPluginSourceEntries(), startedAt)
+    if (!stale) return null
+    return '检测到插件源码更新晚于当前进程启动，可能仍运行旧代码；请重载插件（plugin_manager）后再验证'
+  }
+
+  /**
+   * 计算一次子agent结束的状态（normal/tokenLimit/error），并附中文标签。
+   * 优先用 tokenGuard.lastEnded()（精确知道 notified/killed），并检查 sessionId 是否匹配；
+   * 不匹配或没有 guard 时回退到 classifyStopReason(info, {})。
+   */
+  resolveRunStatus(info, fallback) {
+    const stopReason = typeof info?.stopReason === 'string' ? info.stopReason : null
+    const lastEnded = this.readLastEnded()
+    if (lastEnded && typeof lastEnded.status === 'string' && lastEnded.status
+      && (!lastEnded.sessionId || !info?.id || lastEnded.sessionId === info.id)) {
+      return { status: lastEnded.status, statusLabel: statusLabel(lastEnded.status) }
+    }
+    if (fallback && typeof fallback.status === 'string' && fallback.status) {
+      return { status: fallback.status, statusLabel: statusLabel(fallback.status) }
+    }
+    const status = classifyStopReason({ stopReason }, {})
+    return { status, statusLabel: statusLabel(status) }
   }
 
   log(level, message) {
@@ -562,7 +1007,7 @@ export class DevWorkflowManager {
     let activation
     try {
       try {
-        activation = await subagents.startActivation({
+        const activationSpec = {
           provider: 'spawn',
           label: '任务评估',
           name,
@@ -571,7 +1016,16 @@ export class DevWorkflowManager {
           outputSchema: EVALUATION_SCHEMA,
           delivery: 'caller',
           signal: combo.signal,
-        })
+        }
+        if (
+          provider.capabilities
+          && provider.capabilities.agentPreset === true
+          && typeof this.config.evaluateAgentPreset === 'string'
+          && this.config.evaluateAgentPreset.trim().length > 0
+        ) {
+          activationSpec.agentPreset = this.config.evaluateAgentPreset
+        }
+        activation = await subagents.startActivation(activationSpec)
       } catch (error) {
         if (combo.didTimeout()) {
           throw new WorkflowError(`任务评估超时（${timeoutMs}ms），无法启动独立任务评估子agent：${formatError(error)}`)
@@ -590,8 +1044,13 @@ export class DevWorkflowManager {
       try {
         return normalizeEvaluationResult(result, sourceItems, this.config.maxItems)
       } catch (error) {
-        if (error instanceof WorkflowError) throw error
-        throw new WorkflowError(`评估结果校验失败：${formatError(error)}`)
+        const evalStatus = result?.status || (this.readLastEnded()?.status) || classifyStopReason({ stopReason: result?.stopReason }, {})
+        const evalTag = `结束状态：${statusLabel(evalStatus)}（${evalStatus}）`
+        if (error instanceof WorkflowError) {
+          if (String(error.message).includes('结束状态')) throw error
+          throw new WorkflowError(`${error.message}；${evalTag}`)
+        }
+        throw new WorkflowError(`评估结果校验失败（${evalTag}）：${formatError(error)}`)
       }
     } finally {
       combo.dispose()
@@ -616,6 +1075,31 @@ export class DevWorkflowManager {
       throw new WorkflowError(`已存在进行中的开发流程「${existing.flow.goal}」；请用 dev_update 更新进度，或用 dev_status 查看状态。不要在开发流程中直接改代码。`)
     }
     const flow = normalizePlanFlow(args, this.config.maxItems)
+    if (flow.channel === 'quick') {
+      const thresholds = { quickMaxFiles: this.config.quickMaxFiles, quickMaxMinutes: this.config.quickMaxMinutes }
+      const eligibility = evaluateQuickEligibility(flow, thresholds)
+      flow.eligibility = {
+        allowed: eligibility.allowed,
+        reasons: eligibility.reasons,
+        thresholds: eligibility.thresholds,
+        estimatedFiles: eligibility.estimatedFiles,
+        estimatedMinutes: eligibility.estimatedMinutes,
+      }
+      if (!eligibility.allowed) {
+        const reasonText = eligibility.reasons.map((reason, index) => `${index + 1}. ${reason}`).join('；')
+        throw new WorkflowError(`quick 通道准入未通过，已拒绝创建流程（未写入状态、未开启 Team、未创建团队任务）。不满足的原因：${reasonText}。请按完整流程改用 channel="full"（或省略 channel），或把任务缩减到满足 quick 阈值后重试。`)
+      }
+      // quick 通道：跳过独立评估子agent与 Team 创建，直接保存并同步任务栏。
+      flow.subagentRuns = []
+      flow.evaluation = null
+      flow.metrics = null
+      const state = this.store.ensure(root.id)
+      state.rootId = root.id
+      state.flow = flow
+      this.store.save(root.id, state)
+      this.syncTodo(root, flow)
+      return formatPlanCreated(flow)
+    }
     const sourceItems = flow.items.map((item) => ({
       id: item.id,
       title: item.title,
@@ -755,6 +1239,7 @@ export class DevWorkflowManager {
 
   async updatePlan(agent, args, signal) {
     const root = this.requireRoot(agent)
+    const cwd = workspaceCwd(root)
     const state = this.store.load(root.id)
     const flow = state?.flow
     if (!state || !flow) throw new WorkflowError('当前没有开发流程；请先调用 dev_plan')
@@ -764,6 +1249,8 @@ export class DevWorkflowManager {
     }
     if (!args || typeof args !== 'object') throw new WorkflowError('dev_update 参数必须是对象')
     const draft = structuredClone(flow)
+    normalizeFlowShape(draft)
+    const quick = draft.channel === 'quick'
     let changed = false
     if (args.items !== undefined) {
       if (!Array.isArray(args.items)) throw new WorkflowError('items 必须是数组')
@@ -785,7 +1272,7 @@ export class DevWorkflowManager {
           }
         }
         if (patch.tests !== undefined) {
-          const tests = normalizeTests(patch.tests, `items[${index}].tests`)
+          const tests = normalizeTests(patch.tests, `items[${index}].tests`, cwd)
           if (JSON.stringify(tests) !== JSON.stringify(item.tests)) {
             item.tests = tests
             itemChanged = true
@@ -793,8 +1280,7 @@ export class DevWorkflowManager {
         }
         if (patch.notes !== undefined) {
           if (typeof patch.notes !== 'string') throw new WorkflowError(`items[${index}].notes 必须是字符串`)
-          const notes = patch.notes.trim()
-          if (notes.length > 4000) throw new WorkflowError(`items[${index}].notes 最长 4000 字符`)
+          const notes = truncateText(patch.notes.trim(), NOTES_MAX)
           if (notes !== item.notes) {
             item.notes = notes
             itemChanged = true
@@ -806,6 +1292,9 @@ export class DevWorkflowManager {
     const newItems = []
     if (args.newItems !== undefined) {
       if (!Array.isArray(args.newItems)) throw new WorkflowError('newItems 必须是数组')
+      if (quick && args.newItems.length > 0) {
+        throw new WorkflowError('quick 通道不允许追加新工作包（quick 要求恰好 1 个工作包）；如需新增工作包，请用 channel="full" 新建流程')
+      }
       if (draft.items.length + args.newItems.length > this.config.maxItems) {
         throw new WorkflowError(`任务模块总数最多 ${this.config.maxItems} 个`)
       }
@@ -823,19 +1312,27 @@ export class DevWorkflowManager {
     if (args.screenshots !== undefined) {
       if (!Array.isArray(args.screenshots)) throw new WorkflowError('screenshots 必须是路径数组')
       if (args.screenshots.length > 20) throw new WorkflowError('screenshots 一次最多 20 张')
-      const cwd = workspaceCwd(root)
       for (const raw of args.screenshots) {
-        const resolved = validateScreenshot(cwd, raw)
-        if (!draft.screenshots.includes(resolved)) {
-          draft.screenshots.push(resolved)
+        const resolved = resolveScreenshotPath(cwd, raw)
+        // 路径当前不存在：视为清理已删除截图的残留路径，不抛错；只从列表中移除，不在列表则忽略。
+        if (!fs.existsSync(resolved)) {
+          const index = draft.screenshots.indexOf(resolved)
+          if (index !== -1) {
+            draft.screenshots.splice(index, 1)
+            changed = true
+          }
+          continue
+        }
+        const valid = validateScreenshot(cwd, raw)
+        if (!draft.screenshots.includes(valid)) {
+          draft.screenshots.push(valid)
           changed = true
         }
       }
     }
     if (args.summary !== undefined) {
       if (typeof args.summary !== 'string') throw new WorkflowError('summary 必须是字符串')
-      const summary = args.summary.trim()
-      if (summary.length > 4000) throw new WorkflowError('summary 最长 4000 字符')
+      const summary = truncateText(args.summary.trim(), FLOW_SUMMARY_MAX)
       if (summary !== draft.summary) {
         draft.summary = summary
         changed = true
@@ -850,9 +1347,9 @@ export class DevWorkflowManager {
       if (item.tests.some((test) => test.result !== 'pass')) {
         throw new WorkflowError(`模块 ${item.id} 存在未通过的测试；修复并重新验证通过后才能标记 completed`)
       }
-      if (this.config.team) await this.assertTeamDone(root, item)
+      if (this.config.team && !quick) await this.assertTeamDone(root, item)
     }
-    if (newItems.length) await this.createTeamTasks(root, draft.items, newItems, signal)
+    if (newItems.length && !quick) await this.createTeamTasks(root, draft.items, newItems, signal)
     if (newItems.length) this.refreshPredictedMetrics(draft)
     const allCompleted = draft.items.length > 0 && draft.items.every((item) => item.status === 'completed')
     if (allCompleted) this.freezeActualMetrics(draft)
@@ -869,11 +1366,21 @@ export class DevWorkflowManager {
     const state = this.store.load(root.id)
     const flow = state?.flow
     if (!flow) return '当前没有开发流程。开发任务请先调用 dev_plan；纯问答不需要。'
+    normalizeFlowShape(flow)
     const teamEnabled = this.teamEnabled(root)
     const tasks = await this.getTeamTasks(root)
     const lines = []
     lines.push(`开发流程：${flow.goal}`)
     if (flow.description) lines.push(`说明：${flow.description}`)
+    const channel = flow.channel === 'quick' ? 'quick' : 'full'
+    lines.push(`通道：${channel}${channel === 'quick' ? '（轻量通道，未开启 Team、不触发独立审核）' : '（完整通道）'}`)
+    if (channel === 'quick' && flow.eligibility) {
+      const eligibility = flow.eligibility
+      lines.push(`quick 准入：${eligibility.allowed ? '通过' : '未通过'}；阈值 quickMaxFiles=${eligibility.thresholds?.quickMaxFiles}、quickMaxMinutes=${eligibility.thresholds?.quickMaxMinutes}；估算文件数=${eligibility.estimatedFiles}、estimatedMinutes=${eligibility.estimatedMinutes ?? '未提供'}`)
+      if (Array.isArray(eligibility.reasons) && eligibility.reasons.length) {
+        for (const reason of eligibility.reasons) lines.push(`- 未通过原因：${reason}`)
+      }
+    }
     lines.push(`状态：${flow.status}；审核轮次：${flow.round}/${this.config.maxReviewRounds}；revision：${flow.revision}`)
     lines.push(`需要截图：${flow.requiresScreenshots ? '是' : '否'}；已提供截图：${flow.screenshots.length}`)
     if (flow.screenshots.length) {
@@ -885,7 +1392,9 @@ export class DevWorkflowManager {
       lines.push(`- [${item.status}] ${item.id} ${item.title}${item.module ? `（${item.module}）` : ''}；依赖=${item.dependsOn.join(',') || '无'}；范围=${item.writeScopes.join(', ')}；teamTask=${item.teamTaskId || '无'}；测试=${formatTests(item)}${item.notes ? `；备注=${item.notes}` : ''}`)
     }
     lines.push('任务评估：')
-    if (flow.evaluation && typeof flow.evaluation === 'object') {
+    if (channel === 'quick') {
+      lines.push('- quick 通道跳过独立评估子agent（不拆分/合并工作包）')
+    } else if (flow.evaluation && typeof flow.evaluation === 'object') {
       const evaluation = flow.evaluation
       const changes = describeEvaluationChanges(evaluation, flow.items)
       lines.push(`- 原模块 ${changes.moduleCount} 个 → 最终工作包 ${changes.packageCount} 个；项目复杂度 ${evaluation.projectComplexity}/5`)
@@ -930,11 +1439,66 @@ export class DevWorkflowManager {
         lines.push(`- ${task.id} [${task.status}] ${task.subject}；owner=${task.ownerName || task.ownerId || '未认领'}；blockedBy=${(task.blockedBy || []).join(',') || '无'}`)
       }
     }
-    if (flow.review) {
+    if (flow.review && !(channel === 'quick' && flow.review.quick === true)) {
       lines.push(`最近审核（第 ${flow.review.round} 轮，revision ${flow.review.revision}）：${flow.review.verdict === 'pass' ? '通过' : '未通过'}`)
+      const reviewStatus = flow.review.status || flow.review.statusLabel
+        ? `${flow.review.statusLabel || statusLabel(flow.review.status)}（${flow.review.status || 'unknown'}）`
+        : '未知'
+      lines.push(`- 结束状态：${reviewStatus}`)
+      lines.push(`- 上次审核用量：${formatReviewUsage(flow.review.usage)}`)
       lines.push(formatBlockingIssues(flow.review))
+    } else if (channel === 'quick' && flow.review && flow.review.quick === true) {
+      lines.push('最近审核：无（quick 通道不触发独立审核，完成即通过）')
     } else {
       lines.push('最近审核：无')
+    }
+    lines.push('已知问题与轮次记忆：')
+    const knownIssues = flow.knownIssues || []
+    if (knownIssues.length === 0) {
+      lines.push('- 已知问题：无')
+    } else {
+      lines.push(`- 已知问题：${knownIssues.length} 条（未解决 ${knownIssues.filter((issue) => issue.status !== 'fixed').length} 条）`)
+      for (const issue of knownIssues) {
+        lines.push(`  - [${issue.status}] ${issue.id} ${issue.title}${issue.round ? `（第 ${issue.round} 轮）` : ''}`)
+      }
+    }
+    const reviewMemory = flow.reviewMemory || { rounds: [], unresolved: [] }
+    if (reviewMemory.rounds.length === 0) {
+      lines.push('- 审核轮次记忆：无')
+    } else {
+      lines.push(`- 审核轮次记忆：${reviewMemory.rounds.length} 轮；未解决 ${reviewMemory.unresolved.length} 项${reviewMemory.unresolved.length ? `（${reviewMemory.unresolved.join(', ')}）` : ''}`)
+      for (const entry of reviewMemory.rounds) {
+        lines.push(`  - 第 ${entry.round} 轮（revision ${entry.revision}）：${entry.verdict === 'pass' ? '通过' : '未通过'}，阻断 ${entry.blockingIssues.length} 项`)
+      }
+    }
+    if (flow.subagentRuns && Array.isArray(flow.subagentRuns)) {
+      const endedRuns = flow.subagentRuns.filter((run) => run && typeof run.status === 'string' && run.status)
+      if (endedRuns.length) {
+        const lastRun = endedRuns[endedRuns.length - 1]
+        lines.push(`最近结束：${lastRun.statusLabel || statusLabel(lastRun.status)}（${lastRun.status}）`)
+      }
+    }
+    const stale = this.detectStaleCode()
+    if (stale) {
+      lines.push(`- 代码新鲜度：${stale}`)
+    }
+    lines.push('子agent累计 token 用量：')
+    const totals = this.readTokenTotals()
+    if (!totals) {
+      lines.push('- 暂无（token 守护未启用）')
+    } else {
+      const last = totals.last && typeof totals.last === 'object' ? totals.last : null
+      const lastStatus = last && typeof last.status === 'string' && last.status
+        ? `，结束状态：${statusLabel(last.status)}（${last.status}）`
+        : ''
+      const lastText = last
+        ? `${last.sessionId ?? '未知'}（${last.tokens ?? 0} tokens，用时 ${formatDuration(last.durationMs)}${lastStatus}）`
+        : '暂无'
+      lines.push(`- 会话 ${totals.sessions ?? 0} 个（活跃 ${totals.active ?? 0}，已结束 ${totals.completed ?? 0}）；累计 ${totals.tokens ?? 0} tokens；最近会话：${lastText}`)
+      const lastEnded = this.readLastEnded()
+      if (lastEnded && typeof lastEnded.status === 'string' && lastEnded.status) {
+        lines.push(`- 最近结束会话：${lastEnded.sessionId ?? '未知'}，结束状态：${statusLabel(lastEnded.status)}（${lastEnded.status}）`)
+      }
     }
     return lines.join('\n')
   }
@@ -1000,6 +1564,8 @@ export class DevWorkflowManager {
         endedAt: null,
         complete: false,
         stopReason: null,
+        status: null,
+        statusLabel: '',
       })
       this.rootByRunId.set(runId, rootId)
       this.store.save(rootId, state)
@@ -1030,6 +1596,9 @@ export class DevWorkflowManager {
       run.endedAt = Date.now()
       run.complete = info.stopReason === 'completed'
       run.stopReason = typeof info.stopReason === 'string' ? info.stopReason : null
+      const resolved = this.resolveRunStatus(info, info)
+      run.status = resolved.status
+      run.statusLabel = resolved.statusLabel
       this.store.save(rootId, state)
     } catch (error) {
       this.log('warn', `记录子agent结束事件失败：${formatError(error)}`)
@@ -1045,7 +1614,7 @@ export class DevWorkflowManager {
       } else if (item.tests.some((test) => test.result !== 'pass')) {
         issues.push(`模块 ${item.id} 有未通过的测试`)
       }
-      if (this.config.team) {
+      if (this.config.team && flow.channel !== 'quick') {
         try {
           const view = await this.ctx.agentTeams.getTask(root, item.teamTaskId)
           if (!view) issues.push(`模块 ${item.id} 的团队任务不存在`)
@@ -1095,7 +1664,10 @@ export class DevWorkflowManager {
           flow.nudgedRevision = flow.revision
           flow.updatedAt = new Date().toISOString()
           this.store.save(root.id, state)
-          this.steer(root, `[开发流程] 所有模块已标记完成，但还缺少完成证据：${evidenceIssue}。请用 dev_update 补齐证据（状态仍为 active），然后结束本轮触发独立测试审核。`)
+          const nextStep = flow.channel === 'quick'
+            ? '然后结束本轮完成 quick 流程'
+            : '然后结束本轮触发独立测试审核'
+          this.steer(root, `[开发流程] 所有模块已标记完成，但还缺少完成证据：${evidenceIssue}。请用 dev_update 补齐证据（状态仍为 active），${nextStep}。`)
         } else {
           const now = new Date().toISOString()
           flow.status = 'exhausted'
@@ -1120,14 +1692,37 @@ export class DevWorkflowManager {
         const previous = flow.review
         const now = new Date().toISOString()
         flow.status = 'exhausted'
-        flow.review = {
-          ...previous,
-          summary: `审核未通过后未修改任务证据（revision ${flow.revision} 未变化），流程终止：${previous.summary}`,
-          at: now,
-        }
-        flow.updatedAt = now
+          flow.review = {
+            ...previous,
+            summary: `审核未通过后未修改任务证据（revision ${flow.revision} 未变化），流程终止：${previous.summary}`,
+            at: now,
+          }
+          updateReviewMemory(flow, flow.review, flow.round, flow.revision)
+          flow.updatedAt = now
         this.store.save(root.id, state)
         this.steer(root, `[开发流程] 上一轮独立审核未通过，且本轮停轮前任务证据没有变化（revision ${flow.revision}）。流程已终止（未通过）。请停止修改与重试，如实向用户汇报审核阻断问题；若修复需要新工作，请通过 dev_plan 新建流程。`)
+        return
+      }
+      if (flow.channel === 'quick') {
+        // quick 通道：全部模块 completed 且测试全 pass 即直接完成，不触发独立审核。
+        const now = new Date().toISOString()
+        flow.status = 'passed'
+        flow.review = flow.review && typeof flow.review === 'object'
+          ? flow.review
+          : {
+            quick: true,
+            verdict: 'pass',
+            summary: 'quick 通道：全部模块已完成且测试通过，未触发独立审核',
+            tests: '',
+            screenshots: '',
+            blockingIssues: [],
+            round: flow.round || 0,
+            revision: flow.revision,
+            at: now,
+          }
+        flow.updatedAt = now
+        this.store.save(root.id, state)
+        this.steer(root, '[开发流程] quick 通道：全部模块已完成且测试通过，流程已直接完成（不触发独立审核）。请向用户汇报完成的模块、测试记录与证据路径。')
         return
       }
       flow.status = 'reviewing'
@@ -1137,6 +1732,8 @@ export class DevWorkflowManager {
       flow.updatedAt = new Date().toISOString()
       this.store.save(root.id, state)
       this.reviews.add(root.id)
+      const reviewStartedAt = Date.now()
+      const tokensBeforeReview = this.readTokenTotals()?.tokens
       try {
         const teamTasks = this.config.team ? await this.getTeamTasks(root) : []
         const result = await runReview({
@@ -1146,10 +1743,14 @@ export class DevWorkflowManager {
           teamTasks: teamTasks ?? [],
           signal: payload?.signal,
           timeoutMs: this.config.reviewTimeoutMs,
+          agentPreset: this.config.reviewAgentPreset,
         })
-        const normalized = normalizeReviewResult(result)
+        const normalized = normalizeReviewResult(result, this.readLastEnded()?.status)
         const now = new Date().toISOString()
-        flow.review = { ...normalized, round: flow.round, revision: flow.revision, at: now }
+        const tokensAfterReview = this.readTokenTotals()?.tokens
+        const usage = this.buildReviewUsage(reviewStartedAt, tokensBeforeReview, tokensAfterReview)
+        flow.review = { ...normalized, round: flow.round, revision: flow.revision, at: now, usage }
+        updateReviewMemory(flow, normalized, flow.round, flow.revision)
         flow.reviewForRevision = flow.revision
         flow.updatedAt = now
         if (normalized.verdict === 'pass') {
@@ -1175,6 +1776,10 @@ export class DevWorkflowManager {
           return
         }
         const message = `独立测试审核执行失败：${formatError(error)}`
+        const tokensAfterReview = this.readTokenTotals()?.tokens
+        const usage = this.buildReviewUsage(reviewStartedAt, tokensBeforeReview, tokensAfterReview)
+        const endedStatus = this.readLastEnded()?.status
+        const failureStatus = endedStatus || 'error'
         flow.review = {
           verdict: 'fail',
           summary: message,
@@ -1184,7 +1789,13 @@ export class DevWorkflowManager {
           round: flow.round,
           revision: flow.revision,
           at: now,
+          usage,
+          status: failureStatus,
+          statusLabel: statusLabel(failureStatus),
+          failureTag: 'review-execution-error',
+          reason: formatError(error),
         }
+        updateReviewMemory(flow, flow.review, flow.round, flow.revision)
         flow.reviewForRevision = flow.revision
         flow.updatedAt = now
         if (flow.round >= this.config.maxReviewRounds) {
@@ -1202,5 +1813,16 @@ export class DevWorkflowManager {
     } catch (error) {
       this.log('warn', `agent/turn-stopping 处理失败：${formatError(error)}`)
     }
+  }
+
+  /** 审核耗时与 token 差值（token 守护不可用/读取失败时 tokens 为 undefined，不抛错）。 */
+  buildReviewUsage(startedAt, tokensBefore, tokensAfter) {
+    const durationMs = Math.max(0, Date.now() - (Number.isFinite(startedAt) ? startedAt : Date.now()))
+    let tokens
+    if (typeof tokensBefore === 'number' && Number.isFinite(tokensBefore)
+      && typeof tokensAfter === 'number' && Number.isFinite(tokensAfter)) {
+      tokens = Math.max(0, tokensAfter - tokensBefore)
+    }
+    return { durationMs, tokens }
   }
 }

@@ -356,7 +356,7 @@ test('compat 0.3: serviceFor 抛错时静默回退 agent.ctx，不破坏事件�
   assert.equal(world.logs.filter((line) => /preset realm not ready/.test(line)).length, 0, 'serviceFor 抛错不应泄漏为事件告警')
 })
 
-test('坏样本：无 agentPresets 且 host 无 compaction 时必须告警且 2.5M 不 kill', async (t) => {
+test('坏样本：无 agentPresets 且 host 无 compaction 时必须告警且 3M 仍 interrupt 终止', async (t) => {
   const world = makeWorld(t)
   const stateDir = makeTmp(t, 'dsh-compat-bad-guard-')
   overrideServices(world, { compaction: undefined })
@@ -373,10 +373,13 @@ test('坏样本：无 agentPresets 且 host 无 compaction 时必须告警且 2.
   ])
   await flush()
   assert.equal(world.compaction.calls.length, 0)
-  feed(world, world.sub, [[500000, 0]])
+  feed(world, world.sub, [[1000000, 0]])
   await flush()
-  assert.equal(world.interrupts.length, 0, 'compaction 不可用时不得 kill')
-  assert.ok(world.logs.some((line) => /已跳过本次 interrupt 终止/.test(line)))
+  assert.equal(world.interrupts.length, 1, 'compaction 不可用时 3M 必须 interrupt 终止（不得被跳过）')
+  assert.equal(world.interrupts[0].targetSessionId, 'sub1')
+  assert.equal(world.interrupts[0].authority.kind, 'ancestor')
+  assert.equal(world.interrupts[0].authority.agent, world.root)
+  assert.ok(world.logs.some((line) => /compaction 服务不可用，直接 interrupt 终止/.test(line)))
 })
 
 /* ------------------------------ 客户端：slots 注入 ----------------------------- */

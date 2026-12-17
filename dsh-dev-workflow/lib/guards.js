@@ -1,5 +1,6 @@
 import { SHELL_TOOL_NAMES, classifyShellCommand } from './shell.js'
 import { isCodeFile, isCDriveLocation } from './util.js'
+import { isAbsolute, resolve as resolvePath } from 'node:path'
 
 const FILE_WRITE_TOOLS = new Set([
   'write', 'edit', 'multi_edit', 'create_file', 'replace_file_content', 'str_replace',
@@ -48,7 +49,9 @@ export function detectCDriveWrites(name, rawArgs, cwd) {
     const kind = classifyShellCommand(command)
     if (kind === 'read') return []
     const hits = []
-    if (C_DRIVE_IN_COMMAND.test(command)) hits.push('命令包含 C 盘路径')
+    // 只读/验证（测试、构建、lint 等）不因命令行里出现 C 盘路径误判红线；
+    // 但真正会写盘的 write 命令仍拦截。工作区本身在 C 盘时仍按原规则提示。
+    if (kind !== 'verify' && C_DRIVE_IN_COMMAND.test(command)) hits.push('命令包含 C 盘路径')
     if (cwd && isCDriveLocation(cwd)) hits.push(`当前工作区在 C 盘（${cwd}）`)
     return hits
   }
@@ -97,6 +100,7 @@ export function classifyToolMutation(name, rawArgs) {
     const kind = classifyShellCommand(command)
     if (kind === 'verify') return { kind: 'verify', tool: name, command }
     if (kind === 'write') return { kind: 'code-write', tool: name, command }
+    if (kind === 'sync') return { kind: 'sync', tool: name, command }
     return { kind: 'none', tool: name }
   }
   if (name === 'apply_patch') {
@@ -121,6 +125,81 @@ function describeAction(name, cls) {
   return name
 }
 
+function normalizeForScope(filePath, cwd) {
+  const raw = String(filePath ?? '').trim().replace(/^["']|["']$/g, '')
+  if (!raw) return ''
+  const abs = isAbsolute(raw) ? resolvePath(raw) : resolvePath(cwd || process.cwd(), raw)
+  return abs.replace(/\\/g, '/').toLowerCase()
+}
+
+function globToRegExp(glob) {
+  let re = ''
+  for (let i = 0; i < glob.length; i += 1) {
+    const ch = glob[i]
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        re += '.*'
+        i += 1
+        if (glob[i + 1] === '/') i += 1
+      } else {
+        re += '[^/]*'
+      }
+    } else if (ch === '?') {
+      re += '[^/]'
+    } else {
+      re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(`^${re}$`)
+}
+
+function scopePatterns(flow, cwd) {
+  const items = Array.isArray(flow?.items) ? flow.items : []
+  const patterns = []
+  for (const item of items) {
+    const scopes = Array.isArray(item?.writeScopes) ? item.writeScopes : []
+    for (const scope of scopes) {
+      const normalized = String(scope ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '')
+      if (!normalized) continue
+      const base = normalizeForScope(normalized, cwd)
+      if (!base) continue
+      const hasGlob = /[*?]/.test(normalized)
+      if (hasGlob) {
+        patterns.push(globToRegExp(base))
+      } else {
+        patterns.push(new RegExp(`^${base.replace(/[.+^${}()|[\]\\]/g, '\\$&')}(?:/.*)?$`))
+      }
+    }
+  }
+  return patterns
+}
+
+// quick 通道：lead 直接写文件时，登记工作包的 writeScopes 内才允许。
+// 返回违规路径列表；空数组表示允许。
+function quickScopeViolations(name, args, flow, cwd) {
+  const patterns = scopePatterns(flow, cwd)
+  const paths = []
+  if (name === 'apply_patch') {
+    paths.push(...extractPatchPaths(patchTextFrom(args)))
+    if (paths.length === 0) return ['<无法解析 apply_patch 路径>']
+  } else if (FILE_WRITE_TOOLS.has(name)) {
+    for (const key of PATH_ARG_KEYS) {
+      const value = args[key]
+      if (typeof value === 'string' && value.trim() !== '') paths.push(value)
+    }
+    if (paths.length === 0) return ['<未提供写入路径>']
+  } else {
+    // shell 写命令无法可靠归因到具体文件；C 盘红线仍在 detectCDriveWrites 中拦截。
+    return []
+  }
+  const violations = []
+  for (const filePath of paths) {
+    const normalized = normalizeForScope(filePath, cwd)
+    if (!normalized || !patterns.some((pattern) => pattern.test(normalized))) violations.push(filePath)
+  }
+  return violations
+}
+
 export function registerGuards(ctx, manager) {
   return ctx.tools.guard((execution) => {
     try {
@@ -131,10 +210,12 @@ export function registerGuards(ctx, manager) {
       const cwd = executionCwd(agent, manager)
       const cDriveTargets = detectCDriveWrites(name, args, cwd)
       if (cDriveTargets.length > 0) {
-        return `[开发红线] 禁止在 C 盘进行任何开发或写入（包括 DSH 配置/状态文件）：${cDriveTargets.join('；')}。请改用非 C 盘的项目目录；DSH 配置只能通过 plugin_manager 等管理接口调整，不要手改 C 盘文件。`
+        return `[开发红线] 禁止在 C 盘进行任何开发或写入（包括 DSH 配置/状态文件）：${cDriveTargets.join('；')}。替代写法：用 workdir 参数把工作目录指定到仓库所在的非 C 盘目录，路径参数改用仓库所在盘符（如 H:\\...），不要在命令或参数里手写 C:\\...；DSH 配置只能通过 plugin_manager 等管理接口调整，不要手改 C 盘文件。`
       }
       const cls = classifyToolMutation(name, args)
-      if (cls.kind === 'none') return undefined
+      // sync（git fetch/pull/ls-remote/remote update）与 none 都不触发开发流程拦截；
+      // 未开启流程时也不拦截，Team 模式下 lead 也可以执行同步/拉取。
+      if (cls.kind === 'none' || cls.kind === 'sync') return undefined
       let root
       try {
         root = manager.rootOf(agent)
@@ -145,15 +226,24 @@ export function registerGuards(ctx, manager) {
       const state = manager.store.load(root.id)
       const flow = state?.flow
       const active = flow?.status === 'active'
+      const quick = active && flow?.channel === 'quick'
+      const isLead = agent.id === root.id
       if (cls.kind === 'code-write') {
         if (!active) {
           return `[开发流程] 修改代码或项目配置前必须先走开发流程：请调用 dev_plan 列出模块化任务（自动开启 Team、创建团队任务并同步任务栏），再委派子agent实现。当前被拦截的操作：${describeAction(name, cls)}`
         }
-        if (manager.config.team && manager.teamEnabled(root) && agent.id === root.id) {
+        if (quick) {
+          const violations = quickScopeViolations(name, args, flow, cwd)
+          if (violations.length > 0) {
+            return `[开发流程] quick 通道：本次写入超出登记工作包的 writeScopes，已阻止。违规路径：${violations.join(', ')}。当前被拦截的操作：${describeAction(name, cls)}`
+          }
+          return undefined
+        }
+        if (manager.config.team && manager.teamEnabled(root) && isLead) {
           return `[开发流程] Team 协作模式已开启：lead 不得直接修改代码或运行写操作，请用 subagent/subagent_fork 把模块团队任务交给子agent（队友认领并完成 team_task）。当前被拦截的操作：${describeAction(name, cls)}`
         }
       } else if (cls.kind === 'verify') {
-        if (active && manager.config.team && manager.teamEnabled(root) && agent.id === root.id) {
+        if (active && !quick && manager.config.team && manager.teamEnabled(root) && isLead) {
           return `[开发流程] Team 协作模式已开启：测试/构建/安装等验证命令必须交给子agent执行，lead 只做规划、协调与汇总审核结论。当前被拦截的命令：${cls.command}`
         }
       }

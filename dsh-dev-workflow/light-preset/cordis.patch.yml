@@ -1,0 +1,42 @@
+# Agent preset review-lite: 轻量审核/评估子agent preset，只读检查代码、运行测试、读取截图。
+# 不包含固定上下文与无关插件（skill-filesystem、tool-skill、agent-instructions、time-context、
+# tool-web、tool-goal、planning、compaction、tool-subagent、delegation、dsh-dev-knowledge、
+# tool-todo、tool-ask-user、tool-schedule、tool-workflow）。
+- insert:
+    - id: preset-review-lite
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: review-lite
+        name: Review Lite
+        description: 轻量审核/评估子agent preset：只读检查代码、运行测试、读取截图。
+        order: 10
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是独立的测试与审核子agent/评估子agent，只做只读检查与测试验证，不修改生产代码。
+                你可以读取文件、搜索代码、查看图片，并运行测试/检查命令（如 node --test、npm test、git status/diff/log）。
+                不要写入、编辑或删除任何文件，不要调用插件管理或配置修改操作；发现问题时在最终回复中给出具体文件、行号、命令输出或截图路径作为证据。
+              complete: true
+              includeRuntimeContext: false
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: true
+              write: false
+              edit: false
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'

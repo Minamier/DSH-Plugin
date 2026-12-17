@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { apply, inject, name } from '../index.js'
 import { makeWorld, makeTmp } from './helpers.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 function assertValidSchema(node, pathName) {
   if (!node || typeof node !== 'object') return
@@ -123,4 +128,38 @@ test('plugin apply registers subagent-hide RPC channel when connection.rpc is av
   assert.equal(typeof channels[0].handler, 'function')
   // 监听器数量不因 RPC 注册而变化
   assert.equal(world.listeners.length, 6)
+})
+
+test('RULES 与 cordis.patch.yml 暴露 quick 通道、证据与 token-guard / preset 配置契约', (t) => {
+  const world = makeWorld(t)
+  apply(world.ctx, {})
+  const rules = world.sections[0].text
+  // quick 通道准入与行为说明（index.js RULES）
+  assert.match(rules, /channel: "quick"/)
+  assert.match(rules, /quickMaxFiles/)
+  assert.match(rules, /quickMaxMinutes/)
+  assert.match(rules, /estimatedMinutes/)
+  assert.match(rules, /evidence/)
+  assert.match(rules, /knownIssues/)
+  assert.match(rules, /reviewMemory/)
+  assert.match(rules, /独立评估子agent/)
+  assert.match(rules, /dev_plan/)
+  assert.match(rules, /dev_update/)
+  assert.match(rules, /dev_status/)
+  assert.match(rules, /newItems/)
+  // cordis.patch.yml 默认配置契约（文本最小校验，不引入 YAML 依赖）
+  const patch = fs.readFileSync(path.join(ROOT, 'cordis.patch.yml'), 'utf8')
+  assert.match(patch, /compressAt:\s*2000000/)
+  assert.match(patch, /notifyAt:\s*2900000/)
+  assert.match(patch, /killAt:\s*3000000/)
+  assert.match(patch, /nearLimitMargin:\s*100000/)
+  assert.match(patch, /reviewAgentPreset:/)
+  assert.match(patch, /evaluateAgentPreset:/)
+  assert.match(patch, /quickMaxFiles:\s*3/)
+  assert.match(patch, /quickMaxMinutes:\s*20/)
+  // 两种坏样本：去掉 quickMaxFiles 或改错 killAt 时正则必须不匹配
+  const withoutQuick = patch.replace(/quickMaxFiles:\s*3/, 'quickMaxFiles: 99')
+  assert.doesNotMatch(withoutQuick, /quickMaxFiles:\s*3/)
+  const badKill = patch.replace(/killAt:\s*3000000/, 'killAt: 2500000')
+  assert.doesNotMatch(badKill, /killAt:\s*3000000/)
 })

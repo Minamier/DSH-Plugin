@@ -842,6 +842,26 @@ test('buildEvaluationPrompt 包含用户要求、原模块信息与 schema 约�
   assert.ok(prompt.includes('阈值没有绝对固定值'))
 })
 
+test('buildEvaluationPrompt：包含评估子agent只读与预算约束条款', () => {
+  const sources = makeSources()
+  const prompt = buildEvaluationPrompt({ goal: '目标', items: sources })
+  for (const expected of [
+    '只读与预算约束',
+    '只读任务：不得修改或创建任何项目文件',
+    '不得运行任何构建、测试、安装或包管理命令',
+    '只读取理解项目复杂度所必需的最少信息',
+    '不要通读整个插件源码',
+    '不要重复读取同一文件',
+    '优先使用目录列举、grep/搜索等轻量操作',
+    '先根据已有输入与轻量探测给出评估结论',
+    '不要创建子agent',
+  ]) {
+    assert.ok(prompt.includes(expected), `提示词应包含预算约束「${expected}」`)
+  }
+  // 原有只读说明保持不变
+  assert.ok(prompt.includes('不要修改任何文件、不要写代码、不要运行开发/构建/安装命令'))
+})
+
 test('buildEvaluationPrompt：description 可回退到 background，cwd 可省略，非法参数报错', () => {
   const sources = makeSources()
   const fallback = buildEvaluationPrompt({ goal: '目标', background: '来自 background', items: sources })

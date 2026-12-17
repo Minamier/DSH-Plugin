@@ -2,7 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DevWorkflowManager } from '../lib/workflow.js'
+import {
+  DevWorkflowManager,
+  detectStaleCode,
+  collectPluginSourceEntries,
+  updateReviewMemory,
+  estimateScopeFileCount,
+  evaluateQuickEligibility,
+  QUICK_PUBLIC_ENTRIES,
+} from '../lib/workflow.js'
+import { normalizeFlowShape, normalizeKnownIssues, normalizeReviewMemory } from '../lib/state.js'
 import { makeWorld, passReview, failReview, steerText } from './helpers.mjs'
 
 const evaluationActivations = (world) => world.activations.filter((spec) => spec.label === '任务评估')
@@ -184,9 +193,10 @@ test('accepts a real screenshot, runs review once and marks the flow passed', as
     items: [{ id: 'page', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
   })
   fs.writeFileSync(path.join(world.cwd, 'shot.png'), pngBytes)
+  // 既不存在也不在列表里的路径：忽略、不抛错（但没有任何变更，仍走「没有可应用的变更」）。
   await assert.rejects(
     () => manager.updatePlan(world.root, { screenshots: ['missing.png'] }),
-    /截图文件不存在/,
+    /没有可应用的变更/,
   )
   fs.writeFileSync(path.join(world.cwd, 'fake.png'), 'not an image')
   await assert.rejects(
@@ -208,6 +218,33 @@ test('accepts a real screenshot, runs review once and marks the flow passed', as
   assert.equal(world.disposed.length, 2)
   assert.equal(world.disposed.at(-1).name, review.name)
   assert.match(steerText(world), /审核通过/)
+})
+
+test('screenshot cleanup removes stale paths that no longer exist and ignores unknown missing paths', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world, { team: false })
+  await manager.createPlan(world.root, {
+    goal: '页面',
+    ui: true,
+    items: [{ id: 'page', title: '页面', writeScopes: ['src/app.js'] }],
+  })
+  const stalePath = path.resolve(world.cwd, 'stale.png')
+  const shotPath = path.resolve(world.cwd, 'shot.png')
+  assert.deepEqual(fs.existsSync(stalePath), false)
+  // 把已删除截图的残留路径直接写进 flow.screenshots 模拟流程状态
+  const state = manager.store.load('root1')
+  state.flow.screenshots = [stalePath]
+  manager.store.save('root1', state)
+  assert.deepEqual(manager.store.load('root1').flow.screenshots, [stalePath])
+
+  await manager.updatePlan(world.root, { screenshots: ['stale.png'] })
+  assert.deepEqual(manager.store.load('root1').flow.screenshots, [])
+
+  // 既不存在也不在列表：忽略、不抛错、不加入
+  fs.writeFileSync(shotPath, pngBytes)
+  await manager.updatePlan(world.root, { screenshots: ['missing.png', 'shot.png'] })
+  const flow = manager.store.load('root1').flow
+  assert.deepEqual(flow.screenshots, [shotPath])
 })
 
 test('failed reviews steer fixes and exhaust after three rounds', async (t) => {
@@ -849,4 +886,562 @@ test('legacy persisted metrics without reasonableRatio derive from idleRatio in 
   const flow = manager.store.load('root1').flow
   assert.equal('reasonableRatio' in flow.metrics.predicted, false)
   assert.equal('reasonableRatio' in flow.metrics.actual, false)
+})
+
+test('summary、notes、测试摘要超长时截断（200/500 加省略号）而不抛错', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  const longTestSummary = '测'.repeat(300)
+  const longNotes = '注'.repeat(300)
+  const longSummary = '说'.repeat(900)
+  await manager.updatePlan(world.root, {
+    items: [{
+      id: 'core',
+      status: 'completed',
+      tests: [{ command: 'npm test', result: 'pass', summary: longTestSummary }],
+      notes: longNotes,
+    }],
+    summary: longSummary,
+  })
+  const updated = manager.store.load('root1').flow
+  // 测试摘要：前 200 字符 + …
+  assert.equal(updated.items[0].tests[0].summary, `${'测'.repeat(200)}…`)
+  assert.equal(updated.items[0].notes, `${'注'.repeat(200)}…`)
+  assert.equal(updated.summary, `${'说'.repeat(500)}…`)
+  // 200 以内不追加省略号
+  await manager.updatePlan(world.root, { items: [{ id: 'core', notes: '短备注' }] })
+  const short = manager.store.load('root1').flow
+  assert.equal(short.items[0].notes, '短备注')
+  const status = await manager.status(world.root)
+  assert.match(status, /备注=短备注/)
+})
+
+test('reviewAgentPreset 仅在非空字符串且 provider 支持时透传给审核子agent', async (t) => {
+  const world = makeWorld(t)
+  world.provider.capabilities.agentPreset = true
+  const manager = makeManager(world, { reviewAgentPreset: 'reviewer' })
+  assert.equal(manager.config.reviewAgentPreset, 'reviewer')
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  await manager.onTurnStopping({ agent: world.root })
+  assert.equal(reviewActivations(world).length, 1)
+  assert.equal(reviewActivations(world)[0].agentPreset, 'reviewer')
+
+  // 非字符串/空白字符串视为未配置；provider 不支持 capability 时不透传
+  for (const bad of [undefined, null, '', '   ', 123, {}]) {
+    const other = makeWorld(t)
+    const m = makeManager(other, { reviewAgentPreset: bad })
+    assert.equal(m.config.reviewAgentPreset, undefined)
+  }
+  const world2 = makeWorld(t)
+  const manager2 = makeManager(world2, { reviewAgentPreset: 'reviewer' })
+  await manager2.createPlan(world2.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow2 = manager2.store.load('root1').flow
+  world2.team.completeBy(flow2.items[0].teamTaskId)
+  await manager2.updatePlan(world2.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  await manager2.onTurnStopping({ agent: world2.root })
+  assert.equal(reviewActivations(world2).length, 1)
+  assert.equal('agentPreset' in reviewActivations(world2)[0], false)
+})
+
+test('evaluateAgentPreset 仅在非空字符串且 provider 支持时透传给评估子agent', async (t) => {
+  const world = makeWorld(t)
+  world.provider.capabilities.agentPreset = true
+  const manager = makeManager(world, { evaluateAgentPreset: 'evaluator' })
+  assert.equal(manager.config.evaluateAgentPreset, 'evaluator')
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  assert.equal(evaluationActivations(world).length, 1)
+  assert.equal(evaluationActivations(world)[0].agentPreset, 'evaluator')
+
+  // trim 后生效
+  const worldTrim = makeWorld(t)
+  worldTrim.provider.capabilities.agentPreset = true
+  const managerTrim = makeManager(worldTrim, { evaluateAgentPreset: '  evaluator  ' })
+  assert.equal(managerTrim.config.evaluateAgentPreset, 'evaluator')
+
+  // 非字符串/空白字符串视为未配置
+  for (const bad of [undefined, null, '', '   ', 123, {}]) {
+    const other = makeWorld(t)
+    const m = makeManager(other, { evaluateAgentPreset: bad })
+    assert.equal(m.config.evaluateAgentPreset, undefined)
+  }
+
+  // 未配置时不透传
+  const world2 = makeWorld(t)
+  world2.provider.capabilities.agentPreset = true
+  const manager2 = makeManager(world2)
+  await manager2.createPlan(world2.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  assert.equal(evaluationActivations(world2).length, 1)
+  assert.equal('agentPreset' in evaluationActivations(world2)[0], false)
+
+  // provider 不支持 capability 时不透传
+  const world3 = makeWorld(t)
+  const manager3 = makeManager(world3, { evaluateAgentPreset: 'evaluator' })
+  await manager3.createPlan(world3.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  assert.equal(evaluationActivations(world3).length, 1)
+  assert.equal('agentPreset' in evaluationActivations(world3)[0], false)
+})
+
+test('dev_status 展示子agent累计 token 用量与上次审核用量（含占位与容错）', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  // 无 token 守护：均显示暂无
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const noGuard = await manager.status(world.root)
+  assert.match(noGuard, /最近审核：无/)
+  assert.match(noGuard, /子agent累计 token 用量：/)
+  assert.match(noGuard, /暂无（token 守护未启用）/)
+
+  const totalsState = {
+    sessions: 3, active: 1, completed: 2, tokens: 1000,
+    last: { sessionId: 'sub1', tokens: 600, durationMs: 1200 },
+  }
+  let totalsReads = 0
+  const fakeGuard = {
+    totals() {
+      totalsReads += 1
+      // 审核前第一次读取为 1000，审核后读取为 2500，模拟审核消耗 1500 tokens
+      return { ...totalsState, tokens: totalsReads === 1 ? totalsState.tokens : 2500 }
+    },
+  }
+  assert.equal(manager.setTokenGuard(fakeGuard), true)
+  assert.equal(manager.tokenGuard, fakeGuard)
+  world.reviewState.result = passReview()
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  await manager.onTurnStopping({ agent: world.root })
+  const reviewed = manager.store.load('root1').flow
+  assert.equal(reviewed.review.usage.tokens, 1500)
+  assert.equal(typeof reviewed.review.usage.durationMs, 'number')
+  assert.ok(reviewed.review.usage.durationMs >= 0)
+  const status = await manager.status(world.root)
+  assert.match(status, /子agent累计 token 用量：/)
+  assert.match(status, /会话 3 个（活跃 1，已结束 2）；累计 2500 tokens；最近会话：sub1（600 tokens，用时 1\.2s）/)
+  assert.match(status, /上次审核用量：1500 tokens，用时 /)
+
+  // totals() 抛错时读取返回 null（不阻断）；{ guard: { totals } } 包装形态可解包；null 清空
+  const throwingGuard = { totals() { throw new Error('boom') } }
+  assert.equal(manager.setTokenGuard(throwingGuard), true)
+  assert.equal(manager.tokenGuard, throwingGuard)
+  assert.equal(manager.readTokenTotals(), null)
+  const wrapped = { guard: { totals: () => totalsState } }
+  assert.equal(manager.setTokenGuard(wrapped), true)
+  assert.equal(manager.tokenGuard, wrapped.guard)
+  assert.equal(manager.setTokenGuard(null), false)
+  assert.equal(manager.tokenGuard, null)
+
+  // 审核期间 totals() 抛错不阻断审核，usage.tokens 为 undefined
+  const world2 = makeWorld(t)
+  const manager2 = makeManager(world2)
+  manager2.setTokenGuard({ totals() { throw new Error('totals boom') } })
+  await manager2.createPlan(world2.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow2 = manager2.store.load('root1').flow
+  world2.team.completeBy(flow2.items[0].teamTaskId)
+  await manager2.updatePlan(world2.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  await manager2.onTurnStopping({ agent: world2.root })
+  const reviewed2 = manager2.store.load('root1').flow
+  assert.equal(reviewed2.status, 'passed')
+  assert.equal(reviewed2.review.usage.tokens, undefined)
+  assert.equal(typeof reviewed2.review.usage.durationMs, 'number')
+  const status2 = await manager2.status(world2.root)
+  assert.match(status2, /上次审核用量：暂无，用时 /)
+})
+
+const stateFileFor = (world, id = 'root1') =>
+  path.join(world.stateDir, `${Buffer.from(id, 'utf8').toString('base64url')}.json`)
+
+test('evidence：真实存在的非空文件被保存并在 dev_update/dev_status 输出中显示（含反斜杠路径归一化）', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world, { team: false })
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  fs.mkdirSync(path.join(world.cwd, 'test-artifacts'), { recursive: true })
+  fs.writeFileSync(path.join(world.cwd, 'test-artifacts', 'run.txt'), 'ok 3 passed\n', 'utf8')
+  const updated = await manager.updatePlan(world.root, {
+    items: [{
+      id: 'core',
+      status: 'completed',
+      tests: [{ command: 'npm test', result: 'pass', summary: '3 passed', evidence: 'test-artifacts\\run.txt' }],
+    }],
+  })
+  assert.match(updated, /证据=test-artifacts\/run\.txt/)
+  const flow = manager.store.load('root1').flow
+  assert.equal(flow.items[0].tests[0].evidence, 'test-artifacts/run.txt')
+  const status = await manager.status(world.root)
+  assert.match(status, /证据=test-artifacts\/run\.txt/)
+  // 持久化往返：新 store 从文件读取后仍保留 evidence
+  const reloaded = new DevWorkflowManager(world.ctx, { stateDir: world.stateDir, team: false }).store.load('root1').flow
+  assert.equal(reloaded.items[0].tests[0].evidence, 'test-artifacts/run.txt')
+})
+
+test('evidence 坏样本：不存在、空文件、绝对路径、含 .. 越界、目录、非字符串均被拒绝且不改变状态', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world, { team: false })
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  fs.mkdirSync(path.join(world.cwd, 'test-artifacts', 'adir'), { recursive: true })
+  fs.writeFileSync(path.join(world.cwd, 'test-artifacts', 'empty.txt'), '', 'utf8')
+  fs.writeFileSync(path.join(world.cwd, 'test-artifacts', 'ok.txt'), 'content', 'utf8')
+  fs.writeFileSync(path.join(world.cwd, 'outside.txt'), 'content', 'utf8')
+  const attempts = [
+    [{ evidence: 'test-artifacts/missing.txt' }, /证据文件不存在/],
+    [{ evidence: 'test-artifacts/empty.txt' }, /为空文件/],
+    [{ evidence: path.join(world.cwd, 'test-artifacts', 'ok.txt') }, /不能是绝对路径/],
+    [{ evidence: 'C:/repo/test-artifacts/ok.txt' }, /不能是绝对路径/],
+    [{ evidence: 'test-artifacts/../outside.txt' }, /不能包含 \.\./],
+    [{ evidence: '../outside.txt' }, /不能包含 \.\./],
+    [{ evidence: 'test-artifacts/adir' }, /不是普通文件/],
+    [{ evidence: '   ' }, /必须是非空字符串路径/],
+    [{ evidence: 123 }, /必须是非空字符串路径/],
+  ]
+  for (const [patch, pattern] of attempts) {
+    await assert.rejects(
+      () => manager.updatePlan(world.root, {
+        items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass', ...patch }] }],
+      }),
+      pattern,
+    )
+    const flow = manager.store.load('root1').flow
+    assert.equal(flow.items[0].status, 'pending')
+    assert.deepEqual(flow.items[0].tests, [])
+    assert.equal(flow.revision, 1)
+  }
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass', evidence: 'test-artifacts/ok.txt' }] }],
+  })
+  assert.equal(manager.store.load('root1').flow.items[0].status, 'completed')
+})
+
+test('quick 准入通过：不启动评估/不开启 Team/不建团队任务，保存 channel 与 eligibility 并输出通道信息', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  const result = await manager.createPlan(world.root, {
+    channel: 'quick',
+    goal: '小修文档逻辑',
+    items: [{ id: 'doc', title: '修文档', writeScopes: ['docs/guide.md'], estimatedMinutes: 10 }],
+  })
+  assert.equal(world.activations.length, 0, 'quick 不应调用 startActivation（评估或审核）')
+  assert.equal(world.team.enabled.get('root1'), undefined, 'quick 不应开启 Team')
+  assert.equal(world.team.tasks.size, 0, 'quick 不应创建团队任务')
+  assert.match(result, /通道：quick（轻量通道）/)
+  assert.match(result, /准入：通过；阈值 quickMaxFiles=3、quickMaxMinutes=20；估算文件数=1、estimatedMinutes=10/)
+  assert.match(result, /quick 通道已跳过独立评估子agent与 Team 创建/)
+  assert.match(result, /quick 完成后不触发独立审核/)
+  const flow = manager.store.load('root1').flow
+  assert.equal(flow.channel, 'quick')
+  assert.equal(flow.eligibility.allowed, true)
+  assert.deepEqual(flow.eligibility.reasons, [])
+  assert.deepEqual(flow.eligibility.thresholds, { quickMaxFiles: 3, quickMaxMinutes: 20 })
+  assert.equal(flow.eligibility.estimatedFiles, 1)
+  assert.equal(flow.eligibility.estimatedMinutes, 10)
+  assert.equal(flow.evaluation, null)
+  assert.equal(flow.metrics, null)
+  assert.equal(flow.items[0].teamTaskId, null)
+  const todoEvents = world.session.events.filter((event) => event.type === 'todo/write')
+  assert.equal(todoEvents.length, 1)
+  assert.deepEqual(todoEvents[0].data.todos, [{ content: 'doc · 修文档', status: 'pending' }])
+  const status = await manager.status(world.root)
+  assert.match(status, /通道：quick（轻量通道，未开启 Team、不触发独立审核）/)
+  assert.match(status, /quick 准入：通过；阈值 quickMaxFiles=3、quickMaxMinutes=20；估算文件数=1、estimatedMinutes=10/)
+  assert.match(status, /任务评估：\n- quick 通道跳过独立评估子agent（不拆分\/合并工作包）/)
+})
+
+test('quick 通道：updatePlan completed 不要求 teamTaskId，完成不触发 runReview，onTurnStopping 直接标记 passed 且不追加工作包', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, {
+    channel: 'quick',
+    goal: 'quick 流程',
+    items: [{ id: 'doc', title: '修文档', writeScopes: ['docs/guide.md'], estimatedMinutes: 10 }],
+  })
+  await assert.rejects(
+    () => manager.updatePlan(world.root, {
+      newItems: [{ id: 'extra', title: '增项', writeScopes: ['docs/extra.md'], estimatedMinutes: 5 }],
+    }),
+    /quick 通道不允许追加新工作包/,
+  )
+  const updated = await manager.updatePlan(world.root, {
+    items: [{ id: 'doc', status: 'completed', tests: [{ command: 'node --test', result: 'pass', summary: '1 passed' }] }],
+  })
+  assert.match(updated, /通道：quick/)
+  assert.match(updated, /进度：1\/1/)
+  assert.match(updated, /全部模块已完成。quick 通道不触发独立审核：结束本轮后流程会直接标记为完成。/)
+  assert.equal(world.team.tasks.size, 0)
+  assert.equal(world.activations.length, 0)
+  let flow = manager.store.load('root1').flow
+  assert.equal(flow.status, 'active')
+  assert.equal(flow.items[0].status, 'completed')
+  assert.equal(flow.items[0].teamTaskId, null)
+
+  await manager.onTurnStopping({ agent: world.root })
+  flow = manager.store.load('root1').flow
+  assert.equal(flow.status, 'passed')
+  assert.equal(flow.round, 0)
+  assert.equal(world.activations.length, 0, 'quick 完成不应触发任何子agent（评估/审核）')
+  assert.match(steerText(world), /quick 通道：全部模块已完成且测试通过，流程已直接完成（不触发独立审核）/)
+  const status = await manager.status(world.root)
+  assert.match(status, /状态：passed；审核轮次：0\/3/)
+  assert.match(status, /最近审核：无（quick 通道不触发独立审核，完成即通过）/)
+  await assert.rejects(
+    () => manager.updatePlan(world.root, { items: [{ id: 'doc', notes: 'again' }] }),
+    /流程已结束/,
+  )
+})
+
+test('quick 准入越界坏样本：多 items、ui、前端 scope、dependsOn、超文件数/工时阈值、缺 estimatedMinutes、公共入口均拒绝且不写状态', async (t) => {
+  const base = { goal: 'quick 坏样本', channel: 'quick' }
+  const cases = [
+    ['多 items', { ...base, items: [
+      { id: 'a', title: 'A', writeScopes: ['docs/a.md'], estimatedMinutes: 5 },
+      { id: 'b', title: 'B', writeScopes: ['docs/b.md'], estimatedMinutes: 5 },
+    ] }, /items 数量为 2，quick 要求恰好 1 个工作包/],
+    ['ui=true', { ...base, ui: true, items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'], estimatedMinutes: 5 }] }, /ui=true：quick 不支持 UI 任务/],
+    ['前端 scope', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['src/ui/App.tsx'], estimatedMinutes: 5 }] }, /命中前端\/UI 路径：src\/ui\/App\.tsx/],
+    ['dependsOn', { ...base, items: [
+      { id: 'a', title: 'A', writeScopes: ['docs/a.md'], estimatedMinutes: 5 },
+      { id: 'b', title: 'B', writeScopes: ['docs/b.md'], dependsOn: ['a'], estimatedMinutes: 5 },
+    ] }, /存在 dependsOn（a），quick 不允许模块依赖/],
+    ['超 quickMaxFiles（glob 估算）', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['src/**/*.{js,ts}'], estimatedMinutes: 5 }] }, /估算文件数 4 超过 quickMaxFiles=3/],
+    ['超 quickMaxFiles（字面路径数）', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js', 'src/b.js', 'src/c.js', 'src/d.js'], estimatedMinutes: 5 }] }, /估算文件数 4 超过 quickMaxFiles=3/],
+    ['超 quickMaxMinutes', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'], estimatedMinutes: 21 }] }, /estimatedMinutes=21 超过 quickMaxMinutes=20/],
+    ['缺 estimatedMinutes', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'] }] }, /未提供 estimatedMinutes/],
+    ['公共入口 package.json', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['package.json'], estimatedMinutes: 5 }] }, /公共入口\/依赖清单：package\.json/],
+    ['公共入口 index.js（子目录也命中）', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['src/index.js'], estimatedMinutes: 5 }] }, /公共入口\/依赖清单：index\.js/],
+    ['公共入口 cordis.patch.yml', { ...base, items: [{ id: 'a', title: 'A', writeScopes: ['cordis.patch.yml'], estimatedMinutes: 5 }] }, /公共入口\/依赖清单：cordis\.patch\.yml/],
+    ['非法 channel', { ...base, channel: 'fast', items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'], estimatedMinutes: 5 }] }, /channel 必须是 "full"（默认）或 "quick"/],
+  ]
+  for (const [name, args, pattern] of cases) {
+    const world = makeWorld(t)
+    const manager = makeManager(world)
+    await assert.rejects(
+      () => manager.createPlan(world.root, args),
+      (error) => {
+        assert.match(error.message, /quick 通道准入未通过|channel 必须是/, `${name} 错误前缀`)
+        assert.match(error.message, pattern, `${name} 具体原因`)
+        return true
+      },
+      name,
+    )
+    assert.equal(fs.existsSync(stateFileFor(world)), false, `${name} 不应写状态文件`)
+    assert.equal(manager.store.load('root1'), null, `${name} store 不应有状态`)
+    assert.equal(world.team.enabled.get('root1'), undefined, `${name} 不应开启 Team`)
+    assert.equal(world.team.tasks.size, 0, `${name} 不应创建团队任务`)
+    assert.equal(world.activations.length, 0, `${name} 不应调用 startActivation`)
+    assert.equal(world.session.events.filter((event) => event.type === 'todo/write').length, 0, `${name} 不应写任务栏`)
+  }
+})
+
+test('quick 准入纯函数与文件数估算：阈值可配置、默认值与公开黑名单一致', () => {
+  assert.equal(estimateScopeFileCount('src/a.js'), 1)
+  assert.equal(estimateScopeFileCount('src/**/*.{js,ts}'), 4)
+  assert.equal(estimateScopeFileCount('src/*.js'), 2)
+  assert.ok(QUICK_PUBLIC_ENTRIES.includes('package.json'))
+  assert.ok(QUICK_PUBLIC_ENTRIES.includes('index.js'))
+  assert.ok(QUICK_PUBLIC_ENTRIES.includes('cordis.patch.yml'))
+  const flow = {
+    items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'], dependsOn: [], estimatedMinutes: 15 }],
+    ui: false,
+  }
+  assert.equal(evaluateQuickEligibility(flow).allowed, true)
+  const tight = evaluateQuickEligibility(flow, { quickMaxFiles: 1, quickMaxMinutes: 10 })
+  assert.equal(tight.allowed, false)
+  assert.equal(tight.thresholds.quickMaxFiles, 1)
+  assert.ok(tight.reasons.some((reason) => /quickMaxMinutes=10/.test(reason)))
+})
+
+test('knownIssues / reviewMemory：旧流程缺字段加载后补默认值，持久化可往返', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world, { team: false })
+  const now = new Date().toISOString()
+  const oldState = {
+    version: 1,
+    rootId: 'root1',
+    flow: {
+      goal: '旧流程缺字段',
+      description: '',
+      ui: false,
+      requiresScreenshots: false,
+      items: [{
+        id: 'old', title: '旧模块', module: null, description: '', writeScopes: ['src/old.js'],
+        dependsOn: [], status: 'pending', tests: [], notes: '', teamTaskId: null,
+      }],
+      screenshots: [], summary: '', status: 'active', revision: 2, round: 0,
+      review: null, reviewForRevision: null, nudgedRevision: null, evidenceNudged: false,
+      createdAt: now, updatedAt: now,
+    },
+  }
+  fs.mkdirSync(world.stateDir, { recursive: true })
+  fs.writeFileSync(stateFileFor(world), JSON.stringify(oldState), 'utf8')
+  const loaded = manager.store.load('root1').flow
+  assert.equal(loaded.channel, 'full')
+  assert.deepEqual(loaded.knownIssues, [])
+  assert.deepEqual(loaded.reviewMemory, { rounds: [], unresolved: [] })
+  const status = await manager.status(world.root)
+  assert.match(status, /通道：full（完整通道）/)
+  assert.match(status, /已知问题：无/)
+  assert.match(status, /审核轮次记忆：无/)
+
+  loaded.knownIssues = [{ id: 'KI-1', title: '旧问题', detail: 'detail', status: 'unresolved', source: 'review', round: 1 }]
+  loaded.reviewMemory = {
+    rounds: [{ round: 1, revision: 2, verdict: 'fail', blockingIssues: [{ title: '旧问题', detail: 'detail' }] }],
+    unresolved: ['KI-1'],
+  }
+  manager.store.save('root1', manager.store.load('root1'))
+  const reloadedManager = new DevWorkflowManager(world.ctx, { stateDir: world.stateDir, team: false })
+  const reloaded = reloadedManager.store.load('root1').flow
+  assert.equal(reloaded.knownIssues.length, 1)
+  assert.equal(reloaded.knownIssues[0].id, 'KI-1')
+  assert.equal(reloaded.knownIssues[0].status, 'unresolved')
+  assert.equal(reloaded.reviewMemory.rounds.length, 1)
+  assert.equal(reloaded.reviewMemory.rounds[0].verdict, 'fail')
+  assert.deepEqual(reloaded.reviewMemory.unresolved, ['KI-1'])
+  const status2 = await reloadedManager.status(world.root)
+  assert.match(status2, /已知问题：1 条（未解决 1 条）/)
+  assert.match(status2, /\[unresolved\] KI-1 旧问题（第 1 轮）/)
+  assert.match(status2, /审核轮次记忆：1 轮；未解决 1 项（KI-1）/)
+  assert.match(status2, /第 1 轮（revision 2）：未通过，阻断 1 项/)
+  const disk = JSON.parse(fs.readFileSync(stateFileFor(world), 'utf8'))
+  assert.equal(disk.flow.knownIssues[0].id, 'KI-1')
+  assert.equal(disk.flow.reviewMemory.unresolved[0], 'KI-1')
+})
+
+test('knownIssues/reviewMemory 归一化：非法类型回退默认值，按 id 去重，自动 id 不撞已有 KI-2', () => {
+  assert.deepEqual(normalizeKnownIssues('bad'), [])
+  assert.deepEqual(normalizeReviewMemory(null), { rounds: [], unresolved: [] })
+  assert.deepEqual(normalizeKnownIssues([
+    { id: 'KI-1', title: 'a', status: 'weird' },
+    { id: 'ki-1', title: 'duplicate' },
+    { title: '无 id' },
+    null,
+  ]), [
+    { id: 'KI-1', title: 'a', detail: '', status: 'open', source: 'review', round: 0 },
+    { id: 'KI-2', title: '无 id', detail: '', status: 'open', source: 'review', round: 0 },
+  ])
+  const flow = { knownIssues: [{ id: 'KI-2', title: '已有', status: 'unresolved' }] }
+  updateReviewMemory(flow, { verdict: 'fail', blockingIssues: [{ title: '新发现', detail: 'd' }] }, 1, 2)
+  const ids = flow.knownIssues.map((issue) => issue.id)
+  assert.deepEqual(ids, ['KI-2', 'KI-3'])
+  assert.equal(flow.knownIssues[1].status, 'unresolved')
+  assert.deepEqual(flow.reviewMemory.unresolved, ['KI-2', 'KI-3'])
+  updateReviewMemory(flow, { verdict: 'pass', blockingIssues: [] }, 2, 3)
+  assert.ok(flow.knownIssues.every((issue) => issue.status === 'fixed'))
+  assert.deepEqual(flow.reviewMemory.unresolved, [])
+  assert.equal(flow.reviewMemory.rounds.length, 2)
+  updateReviewMemory(flow, { verdict: 'fail', blockingIssues: [{ title: 'x', detail: 'y' }] }, 2, 3)
+  assert.equal(flow.reviewMemory.rounds.length, 2)
+  assert.equal(flow.reviewMemory.rounds[1].verdict, 'fail')
+  const legacy = { goal: 'g' }
+  assert.equal(normalizeFlowShape(legacy), legacy)
+  assert.equal(legacy.channel, 'full')
+  assert.deepEqual(legacy.knownIssues, [])
+  assert.deepEqual(legacy.reviewMemory, { rounds: [], unresolved: [] })
+})
+
+test('审核落盘时更新 knownIssues 与 reviewMemory（fail→unresolved，修复通过→fixed）', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  world.reviewState.result = failReview('unit test broken')
+  await manager.onTurnStopping({ agent: world.root })
+  let current = manager.store.load('root1').flow
+  assert.equal(current.round, 1)
+  assert.equal(current.knownIssues.length, 1)
+  assert.equal(current.knownIssues[0].id, 'KI-1')
+  assert.equal(current.knownIssues[0].title, 'test')
+  assert.equal(current.knownIssues[0].detail, 'unit test broken')
+  assert.equal(current.knownIssues[0].status, 'unresolved')
+  assert.equal(current.knownIssues[0].round, 1)
+  assert.equal(current.reviewMemory.rounds.length, 1)
+  assert.equal(current.reviewMemory.rounds[0].round, 1)
+  assert.equal(current.reviewMemory.rounds[0].revision, 2)
+  assert.equal(current.reviewMemory.rounds[0].verdict, 'fail')
+  assert.deepEqual(current.reviewMemory.unresolved, ['KI-1'])
+  let status = await manager.status(world.root)
+  assert.match(status, /已知问题：1 条（未解决 1 条）/)
+  assert.match(status, /\[unresolved\] KI-1 test（第 1 轮）/)
+  assert.match(status, /审核轮次记忆：1 轮；未解决 1 项（KI-1）/)
+
+  await manager.updatePlan(world.root, { items: [{ id: 'core', notes: 'fixed' }] })
+  world.reviewState.result = passReview()
+  await manager.onTurnStopping({ agent: world.root })
+  current = manager.store.load('root1').flow
+  assert.equal(current.status, 'passed')
+  assert.equal(current.knownIssues.length, 1)
+  assert.equal(current.knownIssues[0].status, 'fixed')
+  assert.equal(current.reviewMemory.rounds.length, 2)
+  assert.equal(current.reviewMemory.rounds[1].verdict, 'pass')
+  assert.deepEqual(current.reviewMemory.unresolved, [])
+  status = await manager.status(world.root)
+  assert.match(status, /已知问题：1 条（未解决 0 条）/)
+  assert.match(status, /\[fixed\] KI-1 test（第 1 轮）/)
+  assert.match(status, /审核轮次记忆：2 轮；未解决 0 项/)
+})
+
+test('旧代码 mtime 检测：detectStaleCode 正反样本与 manager/status 集成', async (t) => {
+  assert.deepEqual(detectStaleCode([{ path: 'lib/a.js', mtimeMs: 200 }, { path: 'index.js', mtimeMs: 50 }], 100), {
+    stale: true,
+    updatedFiles: ['lib/a.js'],
+  })
+  assert.deepEqual(detectStaleCode([{ path: 'lib/a.js', mtimeMs: 50 }, { path: 'index.js', mtimeMs: 100 }], 100), {
+    stale: false,
+    updatedFiles: [],
+  })
+  assert.deepEqual(detectStaleCode([], 100), { stale: false, updatedFiles: [] })
+  assert.deepEqual(detectStaleCode(null, 100), { stale: false, updatedFiles: [] })
+  assert.deepEqual(detectStaleCode([{ path: 'lib/a.js', mtimeMs: 200 }], Number.NaN), { stale: false, updatedFiles: [] })
+
+  const entries = collectPluginSourceEntries()
+  assert.ok(entries.some((entry) => entry.path === 'index.js'))
+  assert.ok(entries.some((entry) => entry.path === 'lib/workflow.js'))
+  assert.ok(entries.every((entry) => typeof entry.mtimeMs === 'number' && entry.mtimeMs > 0))
+
+  const world = makeWorld(t)
+  const manager = makeManager(world, { team: false })
+  assert.equal(manager.detectStaleCode(), null)
+  manager.processStartTime = 0
+  assert.match(manager.detectStaleCode(), /检测到插件源码更新晚于当前进程启动，可能仍运行旧代码；请重载插件/)
+  manager.processStartTime = Date.now() + 60 * 60 * 1000
+  assert.equal(manager.detectStaleCode(), null)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  manager.processStartTime = 0
+  const status = await manager.status(world.root)
+  assert.match(status, /- 代码新鲜度：检测到插件源码更新晚于当前进程启动，可能仍运行旧代码；请重载插件（plugin_manager）后再验证/)
+})
+
+test('quick 默认值兼容：不传 channel 视为 full，旧状态无 channel 仍按 full 正常更新', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  const result = await manager.createPlan(world.root, {
+    goal: '默认 full',
+    items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'], estimatedMinutes: 10 }],
+  })
+  assert.match(result, /通道：full（完整通道）/)
+  assert.equal(evaluationActivations(world).length, 1)
+  assert.equal(world.team.enabled.get('root1'), true)
+  assert.equal(world.team.tasks.size, 1)
+  const flow = manager.store.load('root1').flow
+  assert.equal(flow.channel, 'full')
+  assert.equal(flow.eligibility, null)
+  assert.ok(flow.evaluation)
+  assert.ok(flow.metrics)
+  const status = await manager.status(world.root)
+  assert.match(status, /通道：full（完整通道）/)
+  assert.doesNotMatch(status, /quick 准入/)
 })

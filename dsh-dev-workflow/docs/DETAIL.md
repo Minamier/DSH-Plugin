@@ -2,14 +2,15 @@
 
 ## 文件结构
 
-- `index.js`：插件入口，导出 `name`、`inject`、`apply`；注册工具、守卫、系统提示段落，并监听 `agent/turn-stopping`、`subagent/start`、`subagent/end`；在 `connection`+`webServer` 就绪时注册 `/dsh-dev-workflow` channel（同时承载 `subagent-hide/*` 与 `workflow/summary`）。
-- `lib/workflow.js`：`DevWorkflowManager`，流程状态机、计划创建/更新、评估接入、实测指标归属与冻结、审核调度、`dev_status` 格式化。
-- `lib/evaluate.js`：分发前任务评估模块（纯函数 + schema/提示词）：`EVALUATION_SCHEMA`、`RECOMMENDATIONS`、`THRESHOLD_KEYS`、`buildEvaluationPrompt`、`normalizeSourceItems`、`normalizeEvaluation`、`evaluationToFlowItems`、`normalizeEvaluationResult`。
+- `index.js`：插件入口，导出 `name`、`inject`、`apply`；注册工具、守卫、系统提示段落，并监听 `agent/turn-stopping`、`subagent/start`、`subagent/end`；在 `connection`+`webServer` 就绪时注册 `/dsh-dev-workflow` channel（同时承载 `subagent-hide/*` 与 `workflow/summary`）；`apply` 中执行 `const tokenGuard = registerTokenGuard(ctx, config || {}); manager.setTokenGuard(tokenGuard)` 把子agent token 守护实例注入 manager（注释写明 2M 触发上下文压缩、3M 立即 interrupt 终止）。
+- `lib/workflow.js`：`DevWorkflowManager`，流程状态机、计划创建/更新、评估接入、实测指标归属与冻结、审核调度、`dev_status` 格式化；导出输入瘦身常量 `TEST_SUMMARY_MAX=200`、`NOTES_MAX=200`、`FLOW_SUMMARY_MAX=500`（`truncateText` 超出取前 N 字符并追加 `…`，不抛错）；配置归一化新增 `reviewAgentPreset` 与 `evaluateAgentPreset`（均非空字符串 trim 后生效，否则 `undefined`）；`setTokenGuard(guard)` 保存 token 守护实例（接受带 `totals()` 的 guard 或 `registerTokenGuard` 返回值 `{ guard, events, totals, dispose }`，无 `totals()` 时置空并返回 `false`），`readTokenTotals()` 容错读取累计用量（无 guard 或 `totals()` 抛错返回 `null`）；审核完成/失败/异常时用 `buildReviewUsage` 生成 `{ durationMs, tokens }` 记入 `flow.review.usage`。
+- `lib/evaluate.js`：分发前任务评估模块（纯函数 + schema/提示词）：`EVALUATION_SCHEMA`、`RECOMMENDATIONS`、`THRESHOLD_KEYS`、`buildEvaluationPrompt`、`normalizeSourceItems`、`normalizeEvaluation`、`evaluationToFlowItems`、`normalizeEvaluationResult`；`buildEvaluationPrompt` 含「只读与预算约束（必须遵守）」条款（只读最少信息、不通读整个源码、不重复读、优先目录列举/grep、先结论后读码、不创建子agent）。
 - `lib/metrics.js`：任务合理率与空转指标纯函数：`MetricsError`、`createPredictedMetrics`、`createActualMetrics`、`formatIdlePercent`、`formatReasonablePercent`、`describeMetrics`；预估/实测指标同时带 `reasonableRatio = 1 - idleRatio`（`idleRatio` 为 null 时 `reasonableRatio` 为 null）。
 - `lib/workflow-rpc.js`：`workflow/summary` 只读摘要 RPC（`WORKFLOW_SUMMARY_ENDPOINT`、`createWorkflowSummary`、`handleWorkflowRpc`、`sessionIdFromPayload`）：按 `manager.store.peek(sessionId)` → `resolveTreeRoot` 树根回退读取 `{ rootId, flow }` 状态，输出 `hasFlow/sessionId/rootId/goal/status/revision/itemStats/predicted/actual/updatedAt`；永不抛错（未知会话/无流程返回 `hasFlow:false` 空摘要）。
 - `lib/guards.js`：`tools.guard` 拦截器与工具调用分类。
-- `lib/shell.js`：shell 命令分类（`read`/`verify`/`write`/`none`）。
-- `lib/review.js`：审核子agent提示词、`REVIEW_SCHEMA`、结果归一化与运行。
+- `lib/shell.js`：shell 命令分类（`read`/`verify`/`sync`/`write`/`none`）；`VERIFY_PATTERN` 含 `^node\s+--test\b`，`node --test ...` 判为 `verify`（可运行，Team 流程活动时 lead 仍须委派子agent），不再被当作未知写命令拦截。
+- `lib/review.js`：审核子agent提示词（`buildReviewPrompt` 含「预算约束」条款、输入瘦身与首轮列全阻断项要求）、`REVIEW_SCHEMA`、结果归一化（`normalizeReviewResult`）与运行（`runReview`，支持可选 `agentPreset` 透传）。
+- `lib/token-guard.js`：子agent token 守护（`createTokenGuard`、`normalizeTokenGuardConfig`、`registerTokenGuard`）；默认 `compressAt: 2000000` / `killAt: 3000000`，`totals()` 返回 lifetime 累计统计，`dispose()` 清零。
 - `lib/state.js`：`WorkflowStore`，按根会话 id 写 JSON 文件（临时文件 + rename 原子写）。
 - `lib/util.js`：校验（id、writeScopes、截图文件头、C 盘路径、前端范围识别）、`todo`/消息结构等工具函数。
 - `lib/tools.js`：三个工具的注册与参数校验包装。
@@ -17,7 +18,8 @@
 - `lib/subagent-hide-store.js`：宿主侧隐藏集合持久化存储（按父会话存 `<stateDir>/subagent-hide.json`）。
 - `lib/subagent-hide-rpc.js`：宿主 RPC 适配（channel `/dsh-dev-workflow`）。
 - `client.js`：web 客户端插件入口（`package.json` 的 `dsh.client` 声明 `platform: "web"`；DSH 0.3 下仅声明 `inject: ['slots']`，通过 `slots.inject/register` 注册行内隐藏动作、面板 `subagents` 动作、header 隐藏驱动、`conversation.session.panel.section` 上的 `dsh-dev-workflow-metrics` 区块（`label: '任务合理率'`、`order: 150`）及其 `conversation.session.panel.section.actions` 紧凑值；`connection` 惰性获取并在缺失/抛错时降级 `localStorage`；metrics store 每 1500ms 轮询 `workflow/summary`，`__logic` 导出 `formatMetricsRows`/`formatMetricsCompact`）。
-- `test/*.test.mjs`：内置 test runner 用例（见「测试」节，共 12 个文件，含 `test/gui-metrics-verify.test.mjs` 任务合理率契约核对并随通配自动运行）；`test/helpers.mjs` 提供宿主/客户端测试桩与临时目录解析（默认 `<插件目录>/test-artifacts/.tmp/tests`，可用 `DSH_DEV_WORKFLOW_TEST_TMP` 覆盖）。
+- `test/*.test.mjs`：内置 test runner 用例（见「测试」节，共 14 个文件，含 `test/gui-metrics-verify.test.mjs` 任务合理率契约核对、`test/review.test.mjs`（10 个）与本次新增的 `test/light-preset.test.mjs`（4 个），均随通配自动运行）；`test/helpers.mjs` 提供宿主/客户端测试桩与临时目录解析（默认 `<插件目录>/test-artifacts/.tmp/tests`，可用 `DSH_DEV_WORKFLOW_TEST_TMP` 覆盖）。
+- `light-preset/`：独立本地 bundle（`light-preset/package.json`，`name: @local/dsh-review-lite-preset`、`version: 1.0.0`、`dsh.bundle.patch: ./cordis.patch.yml`；根 `package.json` 的 `files` 含 `light-preset`），在 `light-preset/cordis.patch.yml` 中声明 agent preset `review-lite`：`- insert:` 下 `id: preset-review-lite`、`name: '@deepseek-ai/dsh-agent-preset'`、`config.id: review-lite`、`config.order: 10`；`plugins` 为 `persona`（`complete: true`、`includeRuntimeContext: false`）、`tool-fs`（`read`/`readImage: true`，`write`/`edit`/`applyPatch: false`）、`tool-fs-search`、`tool-bash`（`disabled: !!js process.platform === 'win32'`）、`tool-pwsh`（`disabled: !!js process.platform !== 'win32'`）与 `tool-jobs`；不含 `skill-filesystem`/`tool-skill`/`agent-instructions`/`time-context`/`tool-web`/`dsh-dev-knowledge` 等固定上下文/无关插件（头部注释仅作说明，测试检查时去除注释行）。安装方式：`plugin_manager({ action: "install_bundle", target: "H:\\DSH\\github\\dsh-dev-workflow\\light-preset" })`（需用户批准）；根 `cordis.patch.yml` 以 `reviewAgentPreset: review-lite` 与 `evaluateAgentPreset: review-lite` 引用。
 
 ## 隐藏已结束的子智能体（subagent-hide）
 
@@ -85,7 +87,7 @@
 
 `ctx.tools.register` 的 `parameters` 必须是完整的 JSON Schema 对象：`{ type: "object", properties: {...}, required: ["..."], additionalProperties: false }`，不能把属性表平铺传进去，也不能在单个属性上写 `required: true`（必填只能是对象级字符串数组）。`test/plugin.test.mjs` 的 `assertValidSchema` 会递归检查这一点；历史上畸形 schema 曾导致所有加载插件的会话请求报 `Invalid schema for function 'dev_plan'`。
 
-`dev_plan` 参数：`goal`（必填）、`background`、`ui`、`items`（必填；项为 `id`、`title`、`writeScopes` 必填，`module`、`description`、`dependsOn`、`estimatedMinutes` 可选）。`dev_update` 参数：`items`、`newItems`、`screenshots`、`summary`。`dev_status` 参数：`{ type: "object", properties: {}, additionalProperties: false }`。三个工具均为 `isConcurrencySafe: () => false`。
+`dev_plan` 参数：`goal`（必填）、`background`、`ui`、`items`（必填；项为 `id`、`title`、`writeScopes` 必填，`module`、`description`、`dependsOn`、`estimatedMinutes` 可选）。`dev_update` 参数：`items`、`newItems`、`screenshots`、`summary`；`items[].tests[].summary` 与 `items[].notes` 超过 200 字符截断为前 200 字符加 `…`，`summary` 超过 500 字符截断为前 500 字符加 `…`，均截断不抛错（参数描述中已注明）。`dev_status` 参数：`{ type: "object", properties: {}, additionalProperties: false }`；返回内容含「上次审核用量」（`flow.review.usage` 的 `{ durationMs, tokens }`，缺失显示「暂无」）与「子agent累计 token 用量」（token 守护 `totals()` 的会话数/活跃/已结束/累计 tokens/最近会话，未启用显示暂无）。三个工具均为 `isConcurrencySafe: () => false`。
 
 ## 任务评估（独立评估子agent）
 
@@ -95,7 +97,8 @@
 
 1. 检查 `subagents.getProvider("spawn")` 存在且 `capabilities.outputSchema === true`；
 2. 用 `buildEvaluationPrompt` 构造提示词（要求只读评估、不修改文件、不创建子agent、不调用团队工具、不做运行期派单、最后必须调用一次 `structured_output`）；
-3. `startActivation({ provider: "spawn", label: "任务评估", parent: root, prompt, outputSchema: EVALUATION_SCHEMA, delivery: "caller", signal: AbortSignal.any([signal, AbortSignal.timeout(evalTimeoutMs)]) })`；
+   - 其中「只读与预算约束（必须遵守）」：① 只读任务，不得修改/创建任何项目文件（含源码、配置、文档、状态文件），不得切分支、提交或推送；② 不得运行任何构建、测试、安装或包管理命令（如 `npm`/`pnpm install`、`node --test`、构建脚本）；③ 只读取理解项目复杂度所必需的最少信息，不通读整个插件源码、不重复读同一文件/内容；④ 优先目录列举、grep/搜索定位，再按精确行号读少量片段；⑤ 先根据已有输入与轻量探测给出评估结论，只在结论依赖细节时按需读，读完即停止，不为细节读十几个大文件；⑥ 不创建子agent、不委派其他 agent。
+3. `startActivation({ provider: "spawn", label: "任务评估", parent: root, prompt, outputSchema: EVALUATION_SCHEMA, delivery: "caller", signal: AbortSignal.any([signal, AbortSignal.timeout(evalTimeoutMs)]) })`；**`agentPreset` 透传**：配置 `evaluateAgentPreset`（非空字符串 trim 后生效）在 `provider.capabilities.agentPreset === true` 且配置非空时写入 activation 参数 `agentPreset`，否则 activation 中不含该键（与审核的 `reviewAgentPreset` 对称）；
 4. 用 `normalizeEvaluationResult` 解析结果，再用 `normalizeEvaluation(raw, sourceItems, maxItems)` 强校验；
 5. `finally` 中释放 dispose 与 activation，避免泄漏。
 
@@ -212,7 +215,7 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
   - 预估：`预估任务合理率 25.0%` / `空转比例 75.0% · 4 个工作包`（工作包数优先 `itemStats.total`，回退 `predicted.packageCount`）；`predicted=null`：`预估任务合理率 —` / `暂无可用预估数据`。
   - 实测未冻结：`实测任务合理率 待计算` / `待全部模块完成后计算`；冻结不可用：`实测任务合理率 —` / `暂无可用数据（<reason>）`；可用：`实测任务合理率 <值>` / `空转比例 <空转> · <N> 个执行 agent`。
   - 紧凑值：有预估 `预估 25.0%`；无预估但有可用实测 `实测 <值>`；否则 `预估 —`；无流程返回 null。
-- **真实 GUI 验证**（2026-12-17，0.3.0-rc.2，`http://127.0.0.1:61366`）：`plugin_manager` 重载后切换到含 active 流程的会话「任务合理率显示未实现」（4 个工作包），打开会话面板可见 `任务合理率` `预估 25.0%`、`预估任务合理率 25.0%`、`空转比例 75.0% · 4 个工作包`、`实测任务合理率 待计算`、`待全部模块完成后计算`。截图 `test-artifacts/gui-07-task-reasonableness.png`（1296×848）及 2 倍放大面板裁剪 `gui-07-task-reasonableness-panel.png`；重载日志 `test-artifacts/gui-reload-evidence-2.txt`；故意违规样本输出 `test-artifacts/gui-metrics-badsamples.txt`。
+- **真实 GUI 验证**（2026-12-17，0.3.0-rc.2，`http://127.0.0.1:61366`）：`plugin_manager` 重载后切换到含 active 流程的会话「任务合理率显示未实现」（4 个工作包），打开会话面板可见 `任务合理率` `预估 25.0%`、`预估任务合理率 25.0%`、`空转比例 75.0% · 4 个工作包`、`实测任务合理率 待计算`、`待全部模块完成后计算`。历史截图 `test-artifacts/gui-07-task-reasonableness.png`（1296×848）及 2 倍放大面板裁剪 `gui-07-task-reasonableness-panel.png`、历史重载日志 `test-artifacts/gui-reload-evidence-2.txt` 当前工作区未保留（仅历史记录，见下）；故意违规样本输出当前保留于 `test-artifacts/gui-metrics-badsamples.txt`。
 - **故意违规样本**（`test/gui-metrics-verify.test.mjs`，8 个）：`reasonableRatio` 与 `idleRatio` 不互补、predicted 缺字段、缺顶层 `actual`、百分比格式错误（`25%`）、`itemStats` 不自洽、区块 label 改成「任务空转率」、文档缺 `workflow/summary`、locale 描述缺「任务合理率」；每个样本断言检查会返回含预期片段的失败原因，随后原始数据复检通过。
 
 ### `dev_status` 展示
@@ -230,12 +233,14 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
 - `status`：`active` → `reviewing` → `passed` / `exhausted` / 回到 `active`
 - `revision`：每次 `dev_update` 成功递增
 - `round`：已进行的独立审核轮数
-- `items[]`：`{ id, title, module, description, writeScopes, dependsOn, status, tests, notes, teamTaskId, estimatedMinutes?, complexity?, originalIds?, recommendation?, reason? }`（最终工作包字段由评估转换而来）
+- `items[]`：`{ id, title, module, description, writeScopes, dependsOn, status, tests, notes, teamTaskId, estimatedMinutes?, complexity?, originalIds?, recommendation?, reason? }`（最终工作包字段由评估转换而来；`tests[]` 可带 `evidence` 工作区相对路径，须存在、非空、可读，坏样本拒绝）
 - `evaluation`：评估摘要 `{ projectComplexity, thresholdReason, thresholds, modules }`（旧流程可能没有）
 - `metrics`：`{ predicted, actual, actualFrozen, updatedAt }`（旧流程可能没有）
 - `subagentRuns[]`：实测原始 run 记录（旧流程可能没有）
 - `screenshots[]`、`summary`、`requiresScreenshots`、`ui`
-- `review`：最近审核结果 `{ verdict, summary, tests, screenshots, blockingIssues, round, revision, at }`
+- `review`：最近审核结果 `{ verdict, summary, tests, screenshots, blockingIssues, knownIssues, round, revision, at, usage, retried?, attempts?, artifactPath?, artifactWarning?, failureKind? }`，其中 `usage = { durationMs, tokens }` 为上次审核的耗时与 token 守护累计差值（`tokens` 在 token 守护不可用/读取失败时为 `undefined`，显示「暂无」）；审核失败/异常路径同样记录 `usage`。本轮新增 `retried`/`attempts`/`artifactPath`/`artifactWarning`（结构化结果落盘 `test-artifacts/review-<round>.json`，写入失败只记 `artifactWarning` 不阻塞）；`blockingIssues` 项可带 `failureKind`（`code`/`document`/`environment`）；quick 通道合成的 review 带 `quick: true`
+- `knownIssues`：跨轮已知问题清单（`updateReviewMemory` 在 review 落盘时维护，按 `id`/`title` 去重，已知问题复用 id 标 `unresolved`）
+- `reviewMemory`：审核轮次记忆（`{ rounds, lastRound, unresolvedIds, resolvedIds, ... }`，随 `state.js` 归一化与持久化，旧流程缺字段时按空结构兼容）
 - `reviewForRevision`：该审核针对的 revision，用于检测「审核失败后未改动」
 - `nudgedRevision`、`evidenceNudged`：证据不足提醒去重与是否已提醒过一次
 
@@ -256,11 +261,13 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
 `ctx.tools.guard((execution) => string | undefined)` 在工具执行前同步运行：
 
 - **C 盘开发红线（最先判断）**：`detectCDriveWrites` 检查写入类工具的路径参数、`apply_patch` 提取路径、shell 的写/验证类命令是否指向 `C:`，以及 `executionCwd` 是否在 C 盘；命中即拒绝，对 root 和 subagent 都生效。只读 shell 命令放行。`createPlan` 也会拒绝 C 盘工作区。
+- **C 盘只读/verify 放行与写拦截**：`read` 类命令与 `verify`（如 `node --test`）即使含 `C:\` 也放行；写/未知命令含 `C:\` 仍拦截；`git -C <dir> <只读子命令>` 识别为只读；拦截提示给出替代写法（仓库实际盘符路径或 `npm test --prefix "<盘符>:\..."`）。quick 通道下 lead 在 `writeScopes` 内的写入放行。
 - 分类为 `code-write`：
   - 流程非 `active`：拒绝并提示先 `dev_plan`；
-  - `active` + Team 开启 + 调用者是根会话：拒绝 lead 直接改代码，要求委派子agent。
+  - `active` + Team 开启 + 调用者是根会话：拒绝 lead 直接改代码，要求委派子agent（quick 通道未开启 Team，lead 可在 `writeScopes` 内直接改）。
 - 分类为 `verify`（测试/构建/lint/安装等）：
   - 仅当流程 `active` + Team 开启 + 调用者是根会话时拒绝，要求子agent执行。
+- 分类为 `sync`（`git fetch` / `git pull` / `git ls-remote` / `git remote update`，由 `lib/shell.js` 的 `SYNC_PATTERN` 判定）与 `none`：不触发 `dev_plan` 拦截；未开启流程时放行，Team 模式下 lead 也可执行。`git push` 与混合命令（如 `git fetch && npm install`）仍按 `write` 处理。分类优先级 `write > verify > sync > read > none`。
 - 子agent的代码写入与验证命令放行（受状态校验约束的是 lead 的 `dev_update`）。
 - 任何异常都返回拒绝信息（fail-closed），避免守卫失效放行。
 
@@ -268,16 +275,33 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
 
 ## 完成证据
 
-- 模块 `completed`：`tests` 非空且全部 `pass`。
+- 模块 `completed`：`tests` 非空且全部 `pass`；每条记录可带 `evidence` 工作区相对路径，校验存在、非空、可读，坏样本拒绝。quick 通道至少一条 `pass` 即 `passed`（不触发独立审核）。
 - UI 任务（`ui=true` 或最终 `writeScopes` 命中前端扩展名/目录）：`screenshots` 非空，且每个路径存在、扩展名合法、文件头匹配 PNG/JPEG/GIF/WebP/BMP。
+- **截图路径清理（`dev_update` 的 `screenshots` 语义）**：`screenshots` 中每个路径先按相对工作区或绝对路径解析（`resolveScreenshotPath`）；路径当前不存在时**不抛错**——若该路径已在 `flow.screenshots` 中则把它从列表移除（清理已删除截图的残留路径，`changed = true`），不在列表则忽略；路径存在时再走 `validateScreenshot` 校验扩展名与文件头（非图片报「不是有效图片」），并与已记录路径去重后加入。
 - 证据不足时的停轮处理：第一次 `steer` 提醒补齐；同一状态再次停轮则标为 `exhausted` 并记录审核失败（不再空转）。
 
 ## 独立审核
 
 - 触发：根会话 `agent/turn-stopping`，且流程 `active`、所有模块 `completed`、证据齐全、无进行中审核。
-- 子agent：`subagents.startActivation({ provider: "spawn", label: "独立测试审核", parent: root, delivery: "caller", outputSchema: REVIEW_SCHEMA, ... })`，超时取 `reviewTimeoutMs` 与父 signal 的组合。
-- 审核提示词要求：不修改生产代码/测试/配置，不创建子agent；重新运行声明测试；只读 git 检查改动；查看截图的真实内容；最后调用 `structured_output` 返回固定 schema。
-- 结果归一化：`structured` 优先，否则从文本/输出中尝试解析 JSON；`verdict` 非 `pass` 或存在阻断问题都按 `fail`；子agent未正常结束（`stopReason !== "completed"`）按失败轮次处理。
+- quick 通道例外：全部模块完成即 `passed`，不触发独立审核，合成 review 带 `quick: true`；`dev_update` 的 `newItems` 在 quick 通道不允许追加。
+- 子agent：`subagents.startActivation({ provider: "spawn", label: "独立测试审核", parent: root, delivery: "caller", outputSchema: REVIEW_SCHEMA, ... })`，超时取 `reviewTimeoutMs` 与父 signal 的组合。**`agentPreset` 透传**：配置 `reviewAgentPreset`（非空字符串 trim 后生效）经 `runReview({ agentPreset })` 传入；仅当 `provider.capabilities.agentPreset === true` 且 `agentPreset` 为非空字符串时才写入 activation 参数 `agentPreset`，否则 activation 中不含该键。
+- 审核提示词（`buildReviewPrompt`）要求：
+  - 不修改任何生产代码/测试/配置，不修复问题，不创建子agent；
+  - **证据优先**：先读 `dev_update` 的 `tests.evidence` 证据文件/测试记录/截图，再按需查代码；不把「无法执行测试」当代码缺陷（审核只读，环境限制写入 `failureKind: "environment"`）；
+  - **已知问题单列**：launch 传入的 `knownIssues` 在提示词中单独列出，要求「不重复报告已修复项；对未修复项验证是否已闭环」；第 2 轮起只给增量段（上轮未解决阻断 + 本轮增量），不重放历史；
+  - **`failureKind`**：每个 `blockingIssues` 项标注 `code`/`document`/`environment`（显式字段优先，缺失时按关键词推断）；
+  - **预算约束**：整个审核过程最多约 20 次工具调用；只读取与模块 `writeScopes` 相关的文件、不通读整个插件源码；不重复读取同一文件（再次查看优先 grep 定位行号）；`git diff` 只允许 `--stat`、`git diff -- <单个相关文件>` 或 `--unified=2`，不对 `DESIGNER.md`/`docs/DETAIL.md` 等文档做整文件 diff；先给结论再读代码，读不到或无法确认的问题直接写入 `blockingIssues` 不再遍历文件；控制总读取量、避免不必要的长输出，已运行过的测试不重复运行；
+  - **输入瘦身**：模块只输出 `status`/`id`/`title`/`writeScopes`/`dependsOn` 与声明的测试 `command` → `result`（**不输出 `test.summary` 与 `teamTaskId`**）；`notes` 作为「主 agent 备注（已知问题）」截断到 200 字符；`flow.summary` 截断到 500 字符；Team 任务板只输出 `- <id> [<status>] <subject>`（不再含 owner，`deleted` 任务跳过）；
+  - 重新运行各模块声明的测试（以及必要的相关测试/构建），只读 git 查看命令检查改动；
+  - 若有 UI 截图要求：确认截图真实存在且非伪造/占位，并用图片读取能力查看截图内容；
+  - **首轮一次列全阻断项**：第 5 条要求在一次审核中完整列出全部 `blockingIssues`，不要只报告第一个问题；第 1 轮审核额外强调「尤其要尽量在一次审核中列出所有阻断问题，避免后续轮次重复返工」；
+  - 结尾要求前先强调：**必须先提交 `structured_output`；若预算即将耗尽或即将被中断（如收到中断/终止信号），立即停止读码并提交 `structured_output`**；
+  - 最后调用 `structured_output` 返回固定 schema（`verdict`/`summary`/`tests`/`screenshots`/`blockingIssues`）。
+- 结果归一化：`structured` 优先，否则从文本/输出中尝试解析 JSON；`verdict` 非 `pass` 或存在阻断问题都按 `fail`；子agent未正常结束（`stopReason !== "completed"`）按失败轮次处理。其中 `stopReason === "aborted"` 且无结构化结果时，summary 追加提示「可能已被 token-guard 按 killAt 阈值终止（可查看宿主日志中『达到终止阈值』的 token-guard 记录），或审核超时/被用户中断；可重试或将 reviewTimeoutMs 调大」，blockingIssues 仍为「缺少结构化审核结果」；其他 `stopReason` 保持原总结文案。
+- **部分解析与去重**：`extractJsonFromOutput` 导出并支持部分文本/截断解析；`normalizeReviewResult` 返回 `knownIssues`（按 `id`/`title` 去重，已知问题复用 id 标 `unresolved`）与 `failureKind`。
+- **同轮重试**：`runReview` 对 `aborted` 且无结构化结果同轮重试一次（`REVIEW_RETRY_DELAY_MS=25`，`round` 不变；已有结构化结果不重试；两次失败按原规则 fail），结果带 `retried`/`attempts`。
+- **结构化结果落盘**：`writeReviewArtifact` 写 `test-artifacts/review-<round>.json`（失败只记 `artifactWarning` 不阻塞），结果带 `artifactPath`/`artifactWarning`。
+- 用量记录：进入审核时记录 `tokensBeforeReview = readTokenTotals()?.tokens` 与起始时间，审核返回（含失败/异常、父 signal 中止不计轮次）后记录 `flow.review.usage = { durationMs, tokens }`（`tokens` 为差值，非数字时为 `undefined`，不抛错）；`dev_status` 的「最近审核」下展示 `- 上次审核用量：<tokens> tokens，用时 <时长>`（缺失时为「暂无」）。
 - 轮次：`fail` 且 `round < maxReviewRounds` → `active`，`steer` 阻断问题（主 agent 必须 `dev_update` 使 revision 变化）；`round >= max` → `exhausted`；`pass` → `passed`。
 - 防空转：停轮时若 `reviewForRevision === revision`（上一轮失败后没有任何任务证据变化），直接终止。
 - 并发：`this.reviews` 按根会话 id 防止重复进入审核；审核期间 `updatePlan` 拒绝。
@@ -293,31 +317,43 @@ Schema 只使用 DSH `ObjectJsonSchema` 支持的子集（不写数值/数组上
 
 `WorkflowStore` 目录优先级：`config.stateDir` → 环境变量 `DSH_DEV_WORKFLOW_STATE_DIR` → `<插件目录>/.state`，按根会话 id 存 `<base64url(rootId)>.json`；写入使用临时文件 + rename 原子替换。`peek()` 只读不创建文件/不产生副作用，供事件归属时读取流程。状态与 DSH session 日志分离，因此会话恢复后仍可读。若加载到 `reviewing` 状态（异常中断），会恢复为 `active`。
 
+### 预存在改动与工作区说明（早于本轮 token 优化，本任务未改动）
+
+- `lib/shell.js` 的 `sync` 命令分类（`git fetch` / `git pull` / `git ls-remote` / `git remote update` 不拦截）、只读管道与内联脚本识别、C 盘只读放行等行为变更（以及本轮新增的 `node --test` → `verify` 分类），本任务的 docs 模块只同步文档不回退这些既有行为；更早的行为变更为 12:15 之前会话的既有未提交改动。
+- `lib/guards.js` 的 sync 免拦与只读放行相关改动为更早会话的既有未提交改动，未还原。
+- `resolveScreenshotPath` / `dev_update` 截图清理语义（不存在的截图路径不再抛错，而是从 `flow.screenshots` 移除残留路径或忽略；仅当无其它变更时报「没有可应用的变更」）为早于本轮任务的既有未提交改动，未还原。
+- 仓库内 `dsh-dev-knowledge/` 下的改动属于另一插件的无关工作区改动，不在本插件模块清单内，本任务不改动、不删除。
+
+插件配置项（`cordis.patch.yml` 中同步）：`tokenGuard.enabled`、`tokenGuard.compressAt`（默认 2000000）、`tokenGuard.notifyAt`（默认 2900000，窗口达到且距 `killAt` 小于 `nearLimitMargin` 时告警）、`tokenGuard.nearLimitMargin`（默认 100000）、`tokenGuard.killAt`（默认 3000000，窗口大小超过时立即 `interrupt` 终止；若 `killAt <= compressAt` 回退到 `Math.max(compressAt + 1, 3000000)`；环境变量 `DSH_DEV_WORKFLOW_TOKEN_GUARD=0` 可禁用）、`quickMaxFiles`（默认 3）与 `quickMaxMinutes`（默认 20，quick 通道准入阈值）、`evaluation.*`（见任务评估节）、`reviewAgentPreset` 与 `evaluateAgentPreset`（均非空字符串 trim 后生效，仅当运行时 `provider.capabilities.agentPreset === true` 时分别透传给 `runReview` 与评估 activation，否则忽略；当前仓库 `cordis.patch.yml` 已将两者都设为 `review-lite`，该 preset 由 `light-preset/` bundle 提供，见「文件结构」与 DESIGNER.md「轻量审核/评估 preset（light-preset）」）；`index.js` 通过 `manager.setTokenGuard(registerTokenGuard(ctx, config))` 把子agent token 守护实例交给 manager，`dev_status` 从中读取 `totals()` 统计（lifetime 累计：`{ sessions, active, completed, tokens, last }` 仅作统计展示，阈值判定用当前窗口；累计值不清零，只在 `dispose()` 或插件重置时清零；kill 兜底保留）。
+
 ## 测试
 
-在插件目录用 `node --test test/*.test.mjs` 运行（Node v24.22.3，`package.json` 的 `scripts.test` 等价），`test/gui-metrics-verify.test.mjs` 的任务合理率契约检查随通配自动纳入。测试临时目录默认 `<插件目录>/test-artifacts/.tmp/tests`（`test/helpers.mjs` 的 `testTmpBase()`，不设环境变量也能运行；可用 `DSH_DEV_WORKFLOW_TEST_TMP` 覆盖）。`test/*.test.mjs` 当前合计 189 个：
+在插件目录用 `node --test test/*.test.mjs` 运行（Node v24.22.3，`package.json` 的 `scripts.test` 等价；`node --test ...` 现归为 `verify` 可直接运行），`test/gui-metrics-verify.test.mjs` 的任务合理率契约检查与 `test/review.test.mjs` 随通配自动纳入。测试临时目录默认 `<插件目录>/test-artifacts/.tmp/tests`（`test/helpers.mjs` 的 `testTmpBase()`，不设环境变量也能运行；可用 `DSH_DEV_WORKFLOW_TEST_TMP` 覆盖）。`test/*.test.mjs` 当前合计 14 个文件、269 个用例：
 
 | 文件 | 用例数 | 覆盖 |
 |---|---|---|
-| `test/shell.test.mjs` | 4 | shell 命令分类（只读/验证/写入/空） |
-| `test/guards.test.mjs` | 9 | apply_patch 路径提取、写工具分类、C 盘写入检测、无流程/Team lead/流程结束拦截、C 盘 root 与 subagent 拦截 |
-| `test/evaluate.test.mjs` | 38 | 评估 schema 子集、基线/拆分/合并/保持、自适应阈值、JSON 字符串、覆盖/重叠/越界/阈值/依赖环/非法 ID 与 scope 等拒绝用例、提示词、转换、归一化 |
+| `test/shell.test.mjs` | 12 | shell 命令分类（只读/验证/写入/空）；sync 分类（`git fetch`/`git pull`/`git ls-remote`/`git remote update` 及 `git -C <dir> fetch` 带全局选项变体）；混合命令仍为 `write`；`git -C` 只读识别 |
+| `test/guards.test.mjs` | 19 | apply_patch 路径提取、写工具分类（含 shell sync）、C 盘写入检测、无流程/Team lead/流程结束拦截、C 盘 root 与 subagent 拦截；sync 不触发 `dev_plan` 拦截、Team active 时 lead 可 sync；只读 git 同步命令不视为流程外写操作；C 盘只读/verify 放行与写拦截、quick `writeScopes` 放行 |
+| `test/evaluate.test.mjs` | 39 | 评估 schema 子集、基线/拆分/合并/保持、自适应阈值、JSON 字符串、覆盖/重叠/越界/阈值/依赖环/非法 ID 与 scope 等拒绝用例、提示词（含只读与预算约束条款）、转换、归一化 |
 | `test/metrics.test.mjs` | 18 | 预估公式（并行/链式/单任务/多路径/空/非法/依赖错误）、实测公式（多 agent/同 agent 多 run/单 agent/缺失/非法/零 makespan）、空输入、百分比与摘要；任务合理率（`idleRatio=0.1234` → `reasonableRatio=0.8766` / `87.7%`、`formatReasonablePercent` 数字/对象/非法值） |
-| `test/workflow.test.mjs` | 19 | Team 任务/任务栏、非法计划、C 盘拒绝、更新与证据、截图与一次提醒、审核通过/失败/3 轮/不改进终止/审核子agent失败、评估工作包接入、`dev_status` 双指标、评估失败 fail-closed、事件归属与冻结、缺失不伪造、旧流程兼容、预估按需重算；`dev_update` 冻结文案与 `dev_status` 合理率 87.7%（空转 12.3%）、旧流程缺 `reasonableRatio` 时回退推导 |
+| `test/workflow.test.mjs` | 35 | Team 任务/任务栏、非法计划、C 盘拒绝、更新与证据、截图与一次提醒、审核通过/失败/3 轮/不改进终止/审核子agent失败、评估工作包接入、`dev_status` 双指标、评估失败 fail-closed、事件归属与冻结、缺失不伪造、旧流程兼容、预估按需重算；`dev_update` 冻结文案与 `dev_status` 合理率 87.7%（空转 12.3%）、旧流程缺 `reasonableRatio` 时回退推导；清理已删除截图的残留路径（不存在且已在 `flow.screenshots` → 移除；不存在且不在列表 → 忽略不抛错）；`summary`/`notes`/测试摘要超长时按 500/200/200 字符截断加省略号而不抛错；`reviewAgentPreset` 与 `evaluateAgentPreset` 仅在非空字符串且 `provider.capabilities.agentPreset === true` 时分别透传审核/评估子agent；`dev_status` 展示子agent累计 token 用量与上次审核用量（含占位与容错）；quick 通道准入与拒绝原因、跳过评估/Team、完成后 `passed` 不触发独立审核、`newItems` 拒绝、合成 review 带 `quick:true`；`tests.evidence` 校验（工作区相对路径、存在、非空、可读、坏样本拒绝）；`knownIssues`/`reviewMemory` 持久化与旧流程兼容 |
 | `test/workflow-rpc.test.mjs` | 11 | `workflow/summary`：predicted 比例/百分比/`itemStats`/`updatedAt`、旧流程缺 `reasonableRatio` 推导、无 metrics/predicted、实测未冻结 `actual=null`、冻结无执行数据 `available:false`、冻结不完整带 reason、未知会话/无流程 `hasFlow:false`、子会话树根回退、`handleWorkflowRpc` 包装/非本端点 null、与 `subagent-hide/*` 共用 channel handler |
 | `test/client-metrics-ui.test.mjs` | 13 | 客户端任务合理率面板：`formatMetricsRows` 各态文案、`formatMetricsCompact`、`apply` 注册 `conversation.session.panel.section`（id/order/label）与同 id 紧凑 actions、metrics store 惰性 connection/1500ms 轮询/失败保留数据/清理 interval、无 connection 或 rpc 静默返回空、`MetricsSection` 渲染与 hasFlow=false/缺 sessionId 不渲染、`MetricsSectionActions` 共用 store 不重复轮询 |
-| `test/plugin.test.mjs` | 3 | 注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法；subagent-hide RPC 有 connection 时注册、无 connection 静默跳过、监听器数量不变（0.3 延迟注册由 compat 覆盖） |
-| `test/token-guard.test.mjs` | 26 | token 守护各场景（详见 DESIGNER.md 通过标准）；含 `agentPresets.serviceFor(agent,'compaction')` 优先/回退/抛错与 compaction 缺席仅告警不 kill 的 0.3 回归 |
+| `test/plugin.test.mjs` | 4 | 注册工具/守卫/系统提示/监听器，递归校验工具 schema 合法；subagent-hide RPC 有 connection 时注册、无 connection 静默跳过、监听器数量不变（0.3 延迟注册由 compat 覆盖）；RULES 含 quick 通道（`channel: "quick"`/`quickMaxFiles`/`quickMaxMinutes`/`estimatedMinutes`/`evidence`/`knownIssues`/`reviewMemory`）与 `dev_plan`/`dev_update`/`dev_status`/`newItems` 说明；`cordis.patch.yml` 含 `quickMaxFiles: 3`、`quickMaxMinutes: 20`、`compressAt: 2000000`、`notifyAt: 2900000`、`killAt: 3000000`、`nearLimitMargin: 100000`、`reviewAgentPreset:`/`evaluateAgentPreset:`，含 2 个内存坏样本 |
+| `test/review.test.mjs` | 21 | 审核提示词与结果归一化：预算约束条款（约 20 次工具调用、git diff 限制、读不到直接写 blockingIssues、结尾先提交 structured_output）、首轮列全阻断项、输入瘦身（不输出 test.summary/teamTaskId、notes 200、flow.summary 500、Team 任务板无 owner 跳过 deleted）、aborted 且无结构化结果时 summary 含 token-guard/killAt 提示且 blockingIssues 结构不变、其他 stopReason 不带该提示、`runReview` 仅在 `provider.capabilities.agentPreset === true` 且 `agentPreset` 为非空字符串时透传、verdict 非 pass / 阻断项按 fail 归一化、agent 未完成按失败处理；证据优先 prompt、`knownIssues` 单列、第 2 轮起增量段、`failureKind`（`code`/`document`/`environment` 显式与关键词推断）、按 id/title 去重（已知问题复用 id 标 `unresolved`）、`extractJsonFromOutput` 部分文本/截断解析、`runReview` 对 aborted 且无结构化结果同轮重试一次（`REVIEW_RETRY_DELAY_MS=25`，round 不变，已有结构化结果不重试，两次失败按原规则 fail）、结构化结果落盘 `test-artifacts/review-<round>.json`（失败只记 `artifactWarning`）、`retried`/`attempts`/`artifactPath`/`artifactWarning` |
+| `test/token-guard.test.mjs` | 45 | token 守护各场景（详见 DESIGNER.md 通过标准）：默认 `compressAt=2000000`、`killAt=3000000`，`killAt <= compressAt` 回退 `Math.max(compressAt+1, 3000000)`；窗口超 `killAt` 立即 interrupt 终止；compaction 不可用时告警一次仍 interrupt 终止；`totals()` lifetime 累计统计（累计仅统计展示、dispose 清零、`last` 最近会话信息）；含 `agentPresets.serviceFor(agent,'compaction')` 优先/回退/抛错与 compaction 缺席的回归；阈值判定用当前窗口（优先最新 usage/`readOverview`）、`afterCompaction` 回写窗口并清零重试、失败只 warn 不置 compressed、`notifyAt`/`nearLimitMargin`、`disposed` 监听器 thenable 保护 |
 | `test/subagent-hide.test.mjs` | 18 | 过滤纯函数、status 判定、`toHiddenSet`、`countHiddenSubagents`/`splitHiddenSubagents`、宿主存储读写/重启恢复/坏 JSON 恢复/非法 id/C 盘拒绝、RPC 端点与错误映射、坏样本（隐藏集合混入 running）、vm 加载 `client.js` 的 `__logic` 与 localStorage 降级/RPC 优先、客户端工厂 inject 声明 slots 回归 |
 | `test/compat-0.3.test.mjs` | 20 | DSH 0.3 兼容回归：`ctx.inject(['connection','webServer'])` 延迟注册与缺 webServer 告警降级、token-guard preset compaction 解析/回退、客户端 `slots` 注入、惰性 connection 与 localStorage 降级、`[data-activity-item]`/`[data-activity-row]` + `statusOfNode` + MutationObserver 属性监听、`useSessions` props、`subagentCatalog` mode 解析、`attention`/`waiting` 运行态、内置 3 个坏样本 |
 | `test/gui-metrics-verify.test.mjs` | 10 | 任务合理率契约自动核对：客户端注册 id/label/order/紧凑值、两行文案口径、`formatReasonablePercent`、`workflow/summary` 各态字段与格式规则、locale 中英文描述、三份文档关键章节与关键词、8 个故意违规样本自检（失败输出归档 `test-artifacts/gui-metrics-badsamples.txt`） |
+| `test/light-preset.test.mjs` | 4 | 轻量 preset 契约核对：`light-preset/package.json` 存在且 `name`/`version`/`dsh.bundle.patch` 正确、根 `package.json` 的 `files` 含 `light-preset`；`light-preset/cordis.patch.yml` 含 `preset-review-lite`/`@deepseek-ai/dsh-agent-preset`/`id: review-lite`/`complete: true`/`includeRuntimeContext: false`、`tool-fs` 只读配置（`read`/`readImage: true`，`write`/`edit`/`applyPatch: false`）、必要插件与会按平台互斥、去注释后不含固定上下文插件名；根 `cordis.patch.yml` 的 `reviewAgentPreset` 与 `evaluateAgentPreset` 均为 `review-lite` 且与 `light-preset` 的 `config.id` 一致；9 个故意违规样本自检（失败输出归档 `test-artifacts/light-preset-badsamples.txt`） |
 
 ## 验证与限制
 
-- 单元测试：在 `F:\DeepseekHarness\dsh-dev-workflow` 执行 `node --test test/*.test.mjs`（不设 `DSH_DEV_WORKFLOW_TEST_TMP`），实测 `tests 189 / pass 189 / fail 0`（exit 0，完整输出存档 `test-artifacts/test-run-full.txt`）；其中 `test/gui-metrics-verify.test.mjs` 单独运行 `node --test test/gui-metrics-verify.test.mjs` 实测 `tests 10 / pass 10 / fail 0`（含 8 个故意违规样本，失败输出存档 `test-artifacts/gui-metrics-badsamples.txt`）。
-- 变异/坏样本验证：compat 测试内置 2 个坏样本；另在插件副本中禁用 `ctx.inject(['connection','webServer'])` 的 webServer、`[data-activity-item]` 分支与 `agentPresets.serviceFor` 分支后，compat 20 个用例中 6 个按预期失败（退出码 1），失败输出存于 `test-artifacts/badsample-failures.txt`。
-- 安装冒烟/运行宿主重载：2026-12-16 22:24 通过 `plugin_manager({ action: "set_plugin", target: "include:dsh-dev-workflow", enabled: false / true })` 重载运行中宿主，日志出现两条 `Plugin enable include:dsh-dev-workflow: applied` 且 `plugins.summary ... failed: 0`；重载后 14:24–14:29 不再出现 `token-guard ... 未找到 compaction 服务` 与 `subagent-hide RPC 注册失败 ... RPC channels require a WebServer`（证据 `test-artifacts/gui-reload-evidence.txt`）。`dev_plan`/`dev_update`/`dev_status` 在真实会话中正常注册与调用。2026-12-17 lead 再次通过 `plugin_manager` 两次 `enabled=false → enabled=true` 重载（`application:"applied"`，`plugins.summary ... failed: 0 / notLoaded: 0 / pending: 0`，重载后到日志末尾无 dsh-dev-workflow error；证据 `test-artifacts/gui-reload-evidence-2.txt`）。
-- 真实 GUI 验证（0.3.0-rc.2，`http://127.0.0.1:61366`，F5 刷新后）：任务栏显示「任务 5 已完成 · 2 待处理」并可展开 7 项任务；子智能体面板（`子智能体 8`）点击已结束行隐藏按钮后该行消失、标题出现「已隐藏 1」，点击「已隐藏 1」后恢复；截图 `test-artifacts/gui-01-session.png`、`gui-02-taskbar.png`、`gui-03-subagent-panel.png`、`gui-04-subagent-hidden.png`、`gui-05-subagent-restored.png`、`gui-06-subagent-restored-list.png`。2026-12-17 会话面板「任务合理率」区块实测可见（会话「任务合理率显示未实现」，active 流程 4 个工作包）：`任务合理率` `预估 25.0%`、`预估任务合理率 25.0%`、`空转比例 75.0% · 4 个工作包`、`实测任务合理率 待计算`、`待全部模块完成后计算`；截图 `test-artifacts/gui-07-task-reasonableness.png`（1296×848）与 2 倍放大裁剪 `gui-07-task-reasonableness-panel.png`。
+- 单元测试：在插件目录（`H:\DSH\github\dsh-dev-workflow`）执行 `node --test test/*.test.mjs`（不设 `DSH_DEV_WORKFLOW_TEST_TMP`），实测 `tests 269 / pass 269 / fail 0`（exit 0，本次全量输出存档 `test-artifacts/task-5-test.txt`；历史全量输出见 `test-artifacts/test-run-full.txt` 与 `test-artifacts/light-preset-tests.txt`；另单独运行 `node --test test/light-preset.test.mjs` 实测 `tests 4 / pass 4 / fail 0`；含 `test/light-preset.test.mjs` 4 用例、`test/review.test.mjs` 21 用例、`test/plugin.test.mjs` 4 用例、token-guard `totals()`/当前窗口判定与 3M 默认阈值、workflow quick/evidence/审核记忆新用例）；其中 `test/gui-metrics-verify.test.mjs` 单独运行 `node --test test/gui-metrics-verify.test.mjs` 实测 `tests 10 / pass 10 / fail 0`（含 8 个故意违规样本，失败输出存档 `test-artifacts/gui-metrics-badsamples.txt`）。
+- 变异/坏样本验证：compat 测试内置 2 个坏样本；另在插件副本中禁用 `ctx.inject(['connection','webServer'])` 的 webServer、`[data-activity-item]` 分支与 `agentPresets.serviceFor` 分支后，compat 20 个用例中 6 个按预期失败（退出码 1），历史证据文件 `test-artifacts/badsample-failures.txt` 当前工作区未保留（仅历史记录，见下）。
+- 安装冒烟/运行宿主重载：2026-12-16 22:24 通过 `plugin_manager({ action: "set_plugin", target: "include:dsh-dev-workflow", enabled: false / true })` 重载运行中宿主，日志出现两条 `Plugin enable include:dsh-dev-workflow: applied` 且 `plugins.summary ... failed: 0`；重载后 14:24–14:29 不再出现 `token-guard ... 未找到 compaction 服务` 与 `subagent-hide RPC 注册失败 ... RPC channels require a WebServer`（历史证据文件 `test-artifacts/gui-reload-evidence.txt` 当前工作区未保留（仅历史记录，见下））。`dev_plan`/`dev_update`/`dev_status` 在真实会话中正常注册与调用。2026-12-17 lead 再次通过 `plugin_manager` 两次 `enabled=false → enabled=true` 重载（`application:"applied"`，`plugins.summary ... failed: 0 / notLoaded: 0 / pending: 0`，重载后到日志末尾无 dsh-dev-workflow error；历史证据文件 `test-artifacts/gui-reload-evidence-2.txt` 当前工作区未保留（仅历史记录，见下））。**本轮插件代码改动（quick 通道、evidence 校验、审核同轮重试/落盘、token-guard 当前窗口判定、dev_status 代码新鲜度提示等）尚未在运行中宿主重载后验证，只完成单元测试与静态契约测试；重载后需新开会话复核。**
+- 真实 GUI 验证（0.3.0-rc.2，`http://127.0.0.1:61366`，F5 刷新后）：任务栏显示「任务 5 已完成 · 2 待处理」并可展开 7 项任务；子智能体面板（`子智能体 8`）点击已结束行隐藏按钮后该行消失、标题出现「已隐藏 1」，点击「已隐藏 1」后恢复；历史截图 `test-artifacts/gui-01-session.png`、`gui-02-taskbar.png`、`gui-03-subagent-panel.png`、`gui-04-subagent-hidden.png`、`gui-05-subagent-restored.png`、`gui-06-subagent-restored-list.png` 当前工作区未保留（仅历史记录，见下）；当前工作区保留的真实窗口截图为 `test-artifacts/dsh-window-printwindow.png`（采集脚本 `test-artifacts/capture-window.ps1`）。2026-12-17 会话面板「任务合理率」区块实测可见（会话「任务合理率显示未实现」，active 流程 4 个工作包）：`任务合理率` `预估 25.0%`、`预估任务合理率 25.0%`、`空转比例 75.0% · 4 个工作包`、`实测任务合理率 待计算`、`待全部模块完成后计算`；历史截图 `test-artifacts/gui-07-task-reasonableness.png`（1296×848）与 2 倍放大裁剪 `gui-07-task-reasonableness-panel.png` 当前工作区未保留（仅历史记录，见下）。
+- **轻量 preset（light-preset）安装与识别状态**：已通过 `plugin_manager({ action: "install_bundle", target: "H:\\DSH\\github\\dsh-dev-workflow\\light-preset" })` 安装 `@local/dsh-review-lite-preset`（link 到 `H:\\DSH\\github\\dsh-dev-workflow\\light-preset`；`application: "applied"`，`warnings: []`；`list_bundles` 显示 `enabled: true` 且 `rows` 含 `preset-review-lite`；`list_plugins` 中 `include:preset-review-lite` 为 `enabled: true`、`fiberPhase: "active"`），证据见 `test-artifacts/light-preset-install.txt`；`test/light-preset.test.mjs` 静态契约与配置核对 4/4 通过。**但未重启/重载运行中的 DSH 进程，未验证 `cordis.patch.yml` 中 `reviewAgentPreset`/`evaluateAgentPreset` 是否已热加载、以及运行时审核/评估子agent实际使用 `review-lite` preset；运行中会话是否已读取新配置未实测。**
 - **流程编排/评估/审核链路尚未在真实 DSH 会话中完成端到端验证**：评估子agent真实调用、Team 任务认领、`subagent/start`/`subagent/end` 事件归属与独立审核的完整运行链路仍待实测，文档不宣称已端到端通过。
 - **隐藏子智能体功能**：0.3 适配后已在真实 GUI 完成运行态 DOM/点击验证（隐藏、恢复、「已隐藏 N」入口、任务栏展开）；历史 `docs/diagnose-findings.md` 第 8 节中的未验证结论以本节与 `test-artifacts/` 证据为准。
 - **隐藏集合持久化限制**：0.3 宿主上 RPC 已成功注册；若运行环境缺少 `webServer`/`connection.rpc` 或 channel 被占用，仍会降级为仅浏览器 `localStorage`（键 `dsh-dev-workflow:subagent-hide:<parentId>`），刷新/换设备或清本地数据后会丢失。

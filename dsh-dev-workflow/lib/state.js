@@ -6,6 +6,98 @@ export const STORE_VERSION = 1
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
+export const KNOWN_ISSUE_STATUSES = ['open', 'fixed', 'unresolved']
+
+function normalizeBlockingIssueEntry(raw) {
+  if (typeof raw === 'string') {
+    const title = raw.trim().slice(0, 200)
+    return title ? { title, detail: '' } : null
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const title = String(raw.title ?? '').trim().slice(0, 200) || '阻断问题'
+  const detail = String(raw.detail ?? '').slice(0, 2000)
+  const entry = { title, detail }
+  if (typeof raw.id === 'string' && raw.id.trim()) entry.id = raw.id.trim().slice(0, 80)
+  return entry
+}
+
+/**
+ * 归一化 blockingIssues 快照（用于 reviewMemory.rounds[].blockingIssues）。
+ */
+export function normalizeBlockingIssues(value) {
+  if (!Array.isArray(value)) return []
+  return value.map(normalizeBlockingIssueEntry).filter(Boolean)
+}
+
+/**
+ * 归一化已知问题列表（flow.knownIssues）。
+ * 结构：[{ id, title, detail, status: 'open'|'fixed'|'unresolved', source, round }]
+ * 缺失/非法输入一律回退为空数组，保证旧流程兼容。
+ */
+export function normalizeKnownIssues(value) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  const seen = new Set()
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 200) : ''
+    let id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 80) : ''
+    if (!id && !title) continue
+    if (!id) id = `KI-${out.length + 1}`
+    const key = id.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      id,
+      title: title || id,
+      detail: typeof raw.detail === 'string' ? raw.detail.slice(0, 2000) : '',
+      status: KNOWN_ISSUE_STATUSES.includes(raw.status) ? raw.status : 'open',
+      source: typeof raw.source === 'string' && raw.source.trim() ? raw.source.trim().slice(0, 60) : 'review',
+      round: Number.isInteger(raw.round) && raw.round >= 0 ? raw.round : 0,
+    })
+  }
+  return out
+}
+
+/**
+ * 归一化审核轮次记忆（flow.reviewMemory）。
+ * 结构：{ rounds: [{ round, revision, verdict, blockingIssues }], unresolved: string[] }
+ */
+export function normalizeReviewMemory(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const rounds = Array.isArray(source.rounds)
+    ? source.rounds
+      .filter((entry) => entry && typeof entry === 'object' && !Array.isArray(entry))
+      .map((entry) => ({
+        round: Number.isInteger(entry.round) && entry.round >= 0 ? entry.round : 0,
+        revision: Number.isInteger(entry.revision) && entry.revision >= 0 ? entry.revision : 0,
+        verdict: entry.verdict === 'pass' ? 'pass' : 'fail',
+        blockingIssues: normalizeBlockingIssues(entry.blockingIssues),
+      }))
+    : []
+  const rawUnresolved = Array.isArray(source.unresolved) ? source.unresolved : []
+  const unresolved = [...new Set(
+    rawUnresolved
+      .map((entry) => (typeof entry === 'string'
+        ? entry.trim()
+        : (entry && typeof entry === 'object' && typeof entry.id === 'string' ? entry.id.trim() : '')))
+      .filter(Boolean),
+  )]
+  return { rounds, unresolved }
+}
+
+/**
+ * 旧流程状态加载时的形状归一化：channel 缺失视为 full，knownIssues/reviewMemory 缺失补默认值。
+ * 原地修改并返回同一个 flow；不会改动既有合法字段的语义。
+ */
+export function normalizeFlowShape(flow) {
+  if (!flow || typeof flow !== 'object') return flow
+  flow.channel = flow.channel === 'quick' ? 'quick' : 'full'
+  flow.knownIssues = normalizeKnownIssues(flow.knownIssues)
+  flow.reviewMemory = normalizeReviewMemory(flow.reviewMemory)
+  return flow
+}
+
 export function defaultStateDir() {
   return process.env.DSH_DEV_WORKFLOW_STATE_DIR || path.join(PLUGIN_ROOT, '.state')
 }
@@ -30,6 +122,7 @@ export class WorkflowStore {
       const raw = fs.readFileSync(file, 'utf8')
       const parsed = JSON.parse(raw)
       if (parsed && parsed.version === STORE_VERSION && parsed.flow) {
+        normalizeFlowShape(parsed.flow)
         state = parsed
         if (state.flow.status === 'reviewing') {
           state.flow.status = 'active'
@@ -61,7 +154,10 @@ export class WorkflowStore {
     try {
       const raw = fs.readFileSync(this.fileFor(key), 'utf8')
       const parsed = JSON.parse(raw)
-      if (parsed && parsed.version === STORE_VERSION && parsed.flow) state = parsed
+      if (parsed && parsed.version === STORE_VERSION && parsed.flow) {
+        normalizeFlowShape(parsed.flow)
+        state = parsed
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') state = null
     }

@@ -5,7 +5,15 @@
         tokenGuard:
           enabled: true
           compressAt: 2000000
-          killAt: 2500000
+          # 接近上限告知：默认 nearLimitMargin=100000 → notifyAt=killAt-100000=2900000（2.9M）
+          notifyAt: 2900000
+          nearLimitMargin: 100000
+          killAt: 3000000
         subagentHide:
           enabled: true
           file: subagent-hide.json
+        reviewAgentPreset: review-lite
+        evaluateAgentPreset: review-lite
+        # quick 通道准入阈值（不配置时运行时默认也是 3 / 20）
+        quickMaxFiles: 3
+        quickMaxMinutes: 20

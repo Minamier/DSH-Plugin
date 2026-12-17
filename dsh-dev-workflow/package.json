@@ -21,7 +21,8 @@
     "locale",
     "icon.svg",
     "README.md",
-    "docs"
+    "docs",
+    "light-preset"
   ],
   "dsh": {
     "bundle": {

@@ -1,27 +1,38 @@
 /**
  * 子agent / 会话 token 守护（事件驱动，纯模块，便于单测）。
  *
- * 阈值语义（按 session 累计 token 计量）：
- *   - 累计 < compressAt（默认 2000000）：不动作；
- *   - 累计 >= compressAt 且 < killAt：触发一次上下文压缩（compaction）；收到 CompactionResult 后
- *     按 shadowedTokenCount 回写当前累计窗口（entry.tokens = max(0, tokens - shadowedTokenCount)），
- *     并把 compressed 置为 true；之后累计窗口再次增长到 compressAt 才会再次压缩。
- *   - 累计 >= killAt（默认 2500000）：立即 interrupt 终止该会话；authority 优先用真实祖先
+ * 阈值语义（按当前窗口 token 计量，窗口优先取最新 usage/readOverview 的上下文占用；
+ * 纯统计累计值 totalTokensAdded/lifetime 只用于展示，不参与阈值判定）：
+ *   - 当前窗口 < compressAt（默认 2000000）：不动作；
+ *   - 当前窗口 >= compressAt 且 < killAt：触发一次上下文压缩（compaction）；收到 CompactionResult 后
+ *     按 shadowedTokenCount 回写当前窗口（entry.tokens = max(0, tokens - shadowedTokenCount)），
+ *     并把 compressed 置为 true；之后窗口再次增长到 compressAt 才会再次压缩。
+ *   - 当前窗口 >= notifyAt（默认 killAt - nearLimitMargin = 2900000，即距离上限还剩 0.1M）：该会话
+ *     强制告知一次（steer 注入，内容含「达到token上限，还剩0.1Mtoken，需立刻总结当前任务结果」），
+ *     之后仍继续运行直到 killAt 才中断。每个会话只告知一次（entry.notified），注入失败告警一次
+ *     （entry.notifyWarned），内容由 notifyText() 生成，剩余量按 (killAt - tokens) 折算为 M。
+ *   - 当前窗口 >= killAt（默认 3000000）：立即 interrupt 终止该会话；authority 优先用真实祖先
  *     （{kind:'ancestor', agent: rootAgent}），拿不到安全祖先时回退 {kind:'user'}。
- *     **前置条件**：只有 compaction 服务可用（能真正执行 2M 压缩）时才允许 kill；
- *     compaction 不可用（如宿主启动时尚未就绪、没有 compactIfNeeded/compactNow 方法）时
- *     压缩无法生效，此时直接 kill 会杀掉正在执行的任务，因此跳过 kill、仅告警一次，
- *     等后续事件里重新解析到 compaction 服务后再恢复正常 kill 行为。
- *   - compaction 服务按需解析：createTokenGuard 时可能为空（apply 阶段服务尚未就绪），
+ *   - 结束状态分类（classifyStopReason / lastEndedSummary.status）：
+ *     normal（正常结束）、tokenLimit（token 上限结束：被 killAt 终止 / 完成告知后结束 / stopReason==='max-tokens'）、
+ *     error（异常结束：其余 stopReason 或未带 stopReason）。
+ *   - 终止不依赖 compaction：压缩服务缺席/抛错压缩失败时，窗口 >= killAt 仍会 interrupt 终止。
+ *     **上限**：killAt 永远不得被压缩不可用绕过（否则审核/评估子agent会无限消耗，历史实测曾跑到 2.6M 才停；
+ *     现默认放宽到 3M，压缩后仍有 1M 余量）。
+ *     compaction 不可用时仅额外 warn 一次（kill-no-compaction），不再跳过 kill。
+ *   - 压缩服务按需解析：createTokenGuard 时可能为空（apply 阶段服务尚未就绪），
  *     每次 evaluate()/compress() 用到时若仍为空会重新 serviceFrom(ctx,'compaction') 取一次并缓存。
  *
  * 计量口径：
  *   - entry.tokens 表示「当前累计窗口」的 token 数（未压缩累计 - 已压缩掉的部分）。
  *   - entry.uncompressedTokens 表示「未压缩累计」token 数（只增不减，用于审计/汇报）。
- *   - 压缩触发条件用当前累计窗口 >= compressAt（即「未压缩累计」达到 2M 时触发压缩）。
- *   - 终止条件用当前累计窗口 >= killAt（2.5M 是「当前累计窗口」终止）。
+ *   - 压缩触发条件用当前窗口 >= compressAt。
+ *   - 终止条件用当前窗口 >= killAt。
  *   - 例：累计到 2M 触发压缩，shadowedTokenCount=600000 → 当前窗口=1.4M；
- *     继续消耗 0.5M → 当前窗口=1.9M，不会立刻被 2.5M 终止；再消耗 0.6M 才到 2.5M 终止。
+ *     继续消耗 0.5M → 当前窗口=1.9M，不会立刻被 3M 终止；再消耗 1.1M 才到 3M 终止。
+ *   - 累计（lifetime）统计：guard 内部另记 totalTokensAdded（累计经 onSessionEvent / addTokens
+ *     加进来的 token，含被跟踪的子agent与 trackRoot 下的根会话），压缩与 subagent/end 都不回退；
+ *     通过 totals() 返回 { sessions, active, completed, tokens, last }，用于 dev_status 等展示。
  *
  * 计量方式（事件驱动，无定时器）：
  *   - subagent/start（info: { id, runId, parentSessionId, ... }）注册被跟踪会话的计数；
@@ -33,23 +44,49 @@
  * 配置（config.tokenGuard，或 config 根上的扁平键）：
  *   enabled: true
  *   compressAt: 2000000
- *   killAt: 2500000
+ *   notifyAt: 2900000              （默认 killAt - nearLimitMargin；须 < killAt 且 > 0，非法回退默认）
+ *   nearLimitMargin: 100000        （默认 100000：notifyAt 未显式给出时按 killAt - nearLimitMargin 计算）
+ *   killAt: 3000000
  *   trackRoot: false
  *   compactionTrigger: 'pressure' | 'context-overflow'（默认 'pressure'）
  *   maxCompressRetries: 1          （压缩失败后最多自动重试次数；0 表示不重试）
  *   compactMinIntervalEvents: 1    （失败后至少间隔多少个 session 事件再重试，防抖）
- * 扁平键兼容：tokenGuardEnabled / tokenCompressAt / tokenKillAt / tokenGuardTrackRoot /
- *   tokenGuardMaxCompressRetries / tokenGuardCompactMinIntervalEvents
+ * 扁平键兼容：tokenGuardEnabled / tokenCompressAt / tokenKillAt / tokenNotifyAt /
+ *   tokenNearLimitMargin / tokenGuardTrackRoot / tokenGuardMaxCompressRetries /
+ *   tokenGuardCompactMinIntervalEvents
  */
+
+import { userMessage } from './util.js'
 
 export const DEFAULT_TOKEN_GUARD_CONFIG = {
   enabled: true,
   compressAt: 2000000,
-  killAt: 2500000,
+  killAt: 3000000,
+  nearLimitMargin: 100000,
   trackRoot: false,
   compactionTrigger: 'pressure',
   maxCompressRetries: 1,
   compactMinIntervalEvents: 1,
+}
+
+/** 计算默认告知阈值：killAt - nearLimitMargin（至少为 1）。 */
+export function defaultNotifyAt(killAt = DEFAULT_TOKEN_GUARD_CONFIG.killAt, margin = DEFAULT_TOKEN_GUARD_CONFIG.nearLimitMargin) {
+  const k = Number.isFinite(Number(killAt)) && Number(killAt) > 0 ? Math.floor(Number(killAt)) : DEFAULT_TOKEN_GUARD_CONFIG.killAt
+  const m = Number.isFinite(Number(margin)) && Number(margin) >= 0 ? Math.floor(Number(margin)) : DEFAULT_TOKEN_GUARD_CONFIG.nearLimitMargin
+  return Math.max(1, k - m)
+}
+
+/** 将剩余 token 数折成 M（保留 1 位小数）：100000 -> 0.1。 */
+export function formatMillions(tokens) {
+  const n = Number(tokens)
+  if (!Number.isFinite(n)) return '0.0'
+  return (Math.max(0, n) / 1000000).toFixed(1)
+}
+
+/** 接近上限时发给子agent的强制告知文本（剩余量按 (killAt - tokens) 计算）。 */
+export function notifyText(tokens, killAt) {
+  const remaining = Math.max(0, Number(killAt) - Number(tokens))
+  return `达到token上限，还剩${formatMillions(remaining)}Mtoken，需立刻总结当前任务结果`
 }
 
 export function normalizeTokenGuardConfig(config) {
@@ -71,6 +108,19 @@ export function normalizeTokenGuardConfig(config) {
   const compressAt = toThreshold(pick('compressAt', 'tokenCompressAt'), DEFAULT_TOKEN_GUARD_CONFIG.compressAt)
   let killAt = toThreshold(pick('killAt', 'tokenKillAt'), DEFAULT_TOKEN_GUARD_CONFIG.killAt)
   if (killAt <= compressAt) killAt = Math.max(compressAt + 1, DEFAULT_TOKEN_GUARD_CONFIG.killAt)
+  // notifyAt：显式给出且合法（>0 且 <killAt）时生效；否则按 killAt - nearLimitMargin 计算，非法回退默认。
+  const marginRaw = pick('nearLimitMargin', 'tokenNearLimitMargin')
+  const margin = toNonNegativeInt(marginRaw, DEFAULT_TOKEN_GUARD_CONFIG.nearLimitMargin)
+  const notifyRaw = pick('notifyAt', 'tokenNotifyAt')
+  let notifyAt
+  if (notifyRaw !== undefined) {
+    const n = Number(notifyRaw)
+    notifyAt = Number.isFinite(n) && n > 0 && Math.floor(n) < killAt ? Math.floor(n) : undefined
+  }
+  if (notifyAt === undefined) {
+    const computed = killAt - margin
+    notifyAt = computed > 0 && computed < killAt ? computed : defaultNotifyAt(killAt, DEFAULT_TOKEN_GUARD_CONFIG.nearLimitMargin)
+  }
   const enabledRaw = pick('enabled', 'tokenGuardEnabled')
   const trackRootRaw = pick('trackRoot', 'tokenGuardTrackRoot')
   const triggerRaw = pick('compactionTrigger')
@@ -79,7 +129,9 @@ export function normalizeTokenGuardConfig(config) {
   return {
     enabled: enabledRaw !== false,
     compressAt,
+    notifyAt,
     killAt,
+    nearLimitMargin: margin,
     trackRoot: trackRootRaw === true,
     compactionTrigger: triggerRaw === 'context-overflow' ? 'context-overflow' : 'pressure',
     maxCompressRetries: toNonNegativeInt(retriesRaw, DEFAULT_TOKEN_GUARD_CONFIG.maxCompressRetries),
@@ -152,6 +204,24 @@ function hasCompactionMethod(service) {
   return !!service && (typeof service.compactIfNeeded === 'function' || typeof service.compactNow === 'function')
 }
 
+/**
+ * 将子agent结束时的 stopReason + guard 内部标志映射为结束状态：
+ *   - 'normal'：stopReason === 'completed'
+ *   - 'tokenLimit'：被 killAt 终止、已触发 near-limit 告知后结束，或 stopReason === 'max-tokens' / 'max_tokens'（两种写法都算 token 上限）
+ *   - 'error'：其余（error/aborted/refusal/缺失 等）
+ */
+export function classifyStopReason(info, flags = {}) {
+  const stopReason = info && typeof info === 'object' ? info.stopReason : undefined
+  if (flags.killedByTokenGuard === true) return 'tokenLimit'
+  if (stopReason === 'max-tokens' || stopReason === 'max_tokens') return 'tokenLimit'
+  if (stopReason === 'completed') {
+    // 完成告知后结束（子agent按告知总结返回）也算 token 上限结束
+    if (flags.notified === true) return 'tokenLimit'
+    return 'normal'
+  }
+  return 'error'
+}
+
 export function createTokenGuard(options = {}) {
   const ctx = options.ctx
   const config = normalizeTokenGuardConfig(options.config)
@@ -164,6 +234,12 @@ export function createTokenGuard(options = {}) {
   const tokenMeterService = serviceFrom(ctx, 'tokenMeter', options.tokenMeter)
   const state = new Map()
   const warned = new Set()
+  // 累计（lifetime）统计：跨 subagent 生命周期累计，不随 subagent/end、压缩或 kill 清零。
+  let totalTokensAdded = 0
+  let observedSessions = 0
+  let completedSessions = 0
+  let lastEndedSummary = null
+  let lastEndedAt = 0
 
   /**
    * 从 host 平面的 ctx 按需解析 compaction 服务：缓存为空时重新 serviceFrom(ctx,'compaction') 取一次并赋回。
@@ -269,7 +345,7 @@ export function createTokenGuard(options = {}) {
       }
     }
     if (!subagentsService || typeof subagentsService.interrupt !== 'function') {
-      warnOnce('missing-subagents', 'token-guard: 未找到 subagents.interrupt（ctx.get("subagents") 为空或无 interrupt），2.5M 终止将无法生效')
+      warnOnce('missing-subagents', 'token-guard: 未找到 subagents.interrupt（ctx.get("subagents") 为空或无 interrupt），3M 终止将无法生效')
     }
   }
 
@@ -292,6 +368,9 @@ export function createTokenGuard(options = {}) {
         failedAtEventCount: -1,
         eventCount: 0,
         createdAt: Date.now(),
+        notified: false,
+        notifyWarned: false,
+        killedByTokenGuard: false,
       }
       state.set(sessionId, entry)
     }
@@ -363,6 +442,7 @@ export function createTokenGuard(options = {}) {
       entry.provider = info.provider
       entry.parentSessionId = info.parentSessionId
       entry.runId = info.runId
+      entry.createdAt = Date.now()
       entry.tokens = 0
       entry.uncompressedTokens = 0
       entry.compressed = false
@@ -372,6 +452,10 @@ export function createTokenGuard(options = {}) {
       entry.compressRetries = 0
       entry.failedAtEventCount = -1
       entry.eventCount = 0
+      entry.notified = false
+      entry.notifyWarned = false
+      entry.killedByTokenGuard = false
+      observedSessions += 1
     } catch (error) {
       log('warn', `token-guard subagent/start 处理失败：${errorMessage(error)}`)
     }
@@ -382,6 +466,17 @@ export function createTokenGuard(options = {}) {
       if (!info || typeof info !== 'object') return
       const sessionId = info.id ?? info.sessionId ?? info.agentId
       if (!sessionId) return
+      const entry = state.get(sessionId)
+      if (entry) {
+        entry.endStatus = classifyStopReason(info, {
+          killedByTokenGuard: entry.killedByTokenGuard === true || entry.killed === true,
+          notified: entry.notified === true,
+        })
+        entry.stopReason = typeof info?.stopReason === 'string' ? info.stopReason : undefined
+        lastEndedSummary = sessionSummary(entry, Date.now())
+        lastEndedAt = Date.now()
+        completedSessions += 1
+      }
       state.delete(sessionId)
     } catch (error) {
       log('warn', `token-guard subagent/end 处理失败：${errorMessage(error)}`)
@@ -421,6 +516,7 @@ export function createTokenGuard(options = {}) {
       if (delta <= 0) return entry.tokens
       entry.tokens += delta
       entry.uncompressedTokens += delta
+      totalTokensAdded += delta
 
       // 可选：tokenMeter 能给出会话上下文 token 数时取更大值（仅当数值像 token 数而不是 0-1 比例）
       const overview = readOverview(session, event)
@@ -461,6 +557,7 @@ export function createTokenGuard(options = {}) {
     const amount = Number(delta) || 0
     entry.tokens += amount
     entry.uncompressedTokens += amount
+    if (amount > 0) totalTokensAdded += amount
     evaluate(entry, undefined, undefined)
     return entry.tokens
   }
@@ -471,19 +568,121 @@ export function createTokenGuard(options = {}) {
     if (!entry || entry.killed) return
     // 每次评估前按需解析 compaction 服务：apply 时拿不到、后续就绪的情况在这里恢复
     const compaction = resolveCompactionFor(entry, session)
+    // 终止不依赖 compaction：压缩服务缺席时压缩本就无法生效，若此时跳过 kill，
+    // 审核/评估子agent 会一路消耗（实测跑到 2.6M 才停）。所以窗口 >= killAt 必须 interrupt。
+    // 窗口判定在前：单次 usage 直接冲过 compressAt 且到达 killAt 时优先 kill、不先压缩
+    // （与既有用例「单次 usage 直接超过 3M 时直接中断（不先压缩）」一致）。
     if (entry.tokens >= config.killAt) {
-      // compaction 不可用时跳过 kill：压缩无法生效时终止会话会直接杀掉正在执行的任务。
-      // 仅在首次告警一次，等后续事件重新解析到 compaction 服务后再恢复正常 kill。
       if (!hasCompactionMethod(compaction)) {
-        warnOnce('kill-skipped-no-compaction', `token-guard: 会话 ${entry.sessionId} 当前窗口 token ${entry.tokens} 达到终止阈值 ${config.killAt}，但 compaction 服务不可用（压缩无法生效），已跳过本次 interrupt 终止；等 compaction 服务就绪后再执行`)
-        return
+        warnOnce(
+          'kill-no-compaction',
+          `token-guard: 会话 ${entry.sessionId} 当前窗口 token ${entry.tokens} 达到终止阈值 ${config.killAt}，compaction 服务不可用，直接 interrupt 终止（不再跳过）`,
+        )
       }
       kill(entry, session, event)
       return
     }
+    if (entry.tokens >= config.notifyAt) {
+      notifyNearLimit(entry, session, event)
+    }
     if (entry.tokens >= config.compressAt) {
       maybeCompress(entry, session, event)
     }
+  }
+
+  /**
+   * 解析可用于 steer 告知的 agent：优先目标子agent自身，其次真实祖先。
+   * 依次尝试 entry.agent、agentsService.get(entry.sessionId)、resolveAncestor 返回的 agent。
+   */
+  function resolveSteerAgent(entry, session) {
+    const candidates = []
+    if (entry?.agent && typeof entry.agent.steer === 'function') candidates.push(entry.agent)
+    if (entry?.sessionId && agentsService && typeof agentsService.get === 'function') {
+      try {
+        const a = agentsService.get(entry.sessionId)
+        if (a && typeof a.steer === 'function') candidates.push(a)
+      } catch {
+        // ignore
+      }
+    }
+    const ancestor = resolveAncestor(undefined, session, entry)
+    if (ancestor && typeof ancestor.steer === 'function') candidates.push(ancestor)
+    return candidates
+  }
+
+  /**
+   * 接近上限（>= notifyAt）时对目标子agent强制告知一次：
+   *   1) 优先目标自身 agent.steer(userMessage(text))，其次祖先 agent.steer(userMessage(text))
+   *      （真实宿主里 agent.steer 是已可用路径，见 lib/workflow.js 的 root.steer(userMessage(text))）；
+   *   2) 回退 subagents.sendMessage(ancestor, targetId, content, {signal})；
+   *   3) 回退 subagents.prompt({childSessionId, delivery:'steer', requestId, content}, signal)；
+   *   4) 都不可用时记录一次告警（entry.notifyWarned），不阻塞后续 killAt 终止。
+   * 每个会话只告知一次（entry.notified）；告知失败不置 notified，后续事件可按 warn 重试一次。
+   */
+  function notifyNearLimit(entry, session) {
+    if (!entry || entry.killed || entry.notified) return
+    const subagents = resolveSubagents()
+    const text = notifyText(entry.tokens, config.killAt)
+    const content = [{ type: 'text', text }]
+    const controller = new AbortController()
+    const target = entry.sessionId
+    const ancestor = resolveAncestor(undefined, session, entry)
+    const authority = ancestor && ancestor !== entry.agent ? ancestor : undefined
+    entry.notified = true
+    log('info', `token-guard: 会话 ${entry.sessionId} 当前窗口 token ${entry.tokens} 达到告知阈值 ${config.notifyAt}，强制告知：${text}`)
+    const markFailed = (error) => {
+      log('warn', `token-guard: 会话 ${entry.sessionId} 接近上限告知失败：${errorMessage(error)}`)
+    }
+    // 兼容非标准 thenable（有 then 但没有 catch，如宿主 disposed 后的惰性句柄）：
+    // 一律用 Promise.resolve 包一层再接失败回调，避免 `maybe.catch is not a function`。
+    const watchAsync = (maybe) => {
+      if (!maybe || typeof maybe.then !== 'function') return
+      try {
+        Promise.resolve(maybe).then(undefined, markFailed)
+      } catch (error) {
+        markFailed(error)
+      }
+    }
+    try {
+      const steerAgents = resolveSteerAgent(entry, session)
+      if (steerAgents.length > 0) {
+        const maybe = steerAgents[0].steer(userMessage(text))
+        watchAsync(maybe)
+        return
+      }
+      if (!subagents) {
+        warnNotify(entry, 'subagents 服务不可用')
+        return
+      }
+      if (typeof subagents.sendMessage === 'function' && authority) {
+        const maybe = subagents.sendMessage(authority, target, content, { signal: controller.signal })
+        watchAsync(maybe)
+        return
+      }
+      if (typeof subagents.prompt === 'function') {
+        const maybe = subagents.prompt({
+          requestId: `token-guard-notify-${target}-${Date.now()}`,
+          childSessionId: target,
+          delivery: 'steer',
+          content,
+        }, controller.signal)
+        watchAsync(maybe)
+        return
+      }
+      if (typeof subagents.sendMessage === 'function' && !authority) {
+        warnNotify(entry, '缺少真实祖先 agent，sendMessage 无法发送')
+        return
+      }
+      warnNotify(entry, '没有可用的 agent.steer / subagents.sendMessage/prompt')
+    } catch (error) {
+      markFailed(error)
+    }
+  }
+
+  function warnNotify(entry, reason) {
+    if (entry.notifyWarned) return
+    entry.notifyWarned = true
+    log('warn', `token-guard: 会话 ${entry.sessionId} 接近上限告知不可用（${reason}），已记录告警并继续到 killAt 终止`)
   }
 
   function maybeCompress(entry, session, event) {
@@ -606,6 +805,7 @@ export function createTokenGuard(options = {}) {
   function kill(entry, session, event) {
     if (entry.killed) return
     entry.killed = true
+    entry.killedByTokenGuard = true
     log('warn', `token-guard: 会话 ${entry.sessionId} 当前窗口 token ${entry.tokens} 达到终止阈值 ${config.killAt}，立即 interrupt 终止`)
     const target = entry.sessionId
     // authority.agent 必须是目标会话的 exact live ancestor（真祖先），不能是子agent自身
@@ -637,8 +837,67 @@ export function createTokenGuard(options = {}) {
     return [...state.values()].map((entry) => ({ ...entry }))
   }
 
+  /** 单个会话的摘要：{ sessionId, tokens, durationMs, provider?, status? }。endedAt 缺省按当前时间算（进行中会话）。 */
+  function sessionSummary(entry, endedAt) {
+    if (!entry) return null
+    const startedAt = Number.isFinite(entry.createdAt) ? entry.createdAt : Date.now()
+    const until = Number.isFinite(endedAt) ? endedAt : Date.now()
+    const summary = {
+      sessionId: entry.sessionId,
+      tokens: entry.uncompressedTokens,
+      durationMs: Math.max(0, until - startedAt),
+    }
+    if (entry.provider !== undefined) summary.provider = entry.provider
+    // 已结束会话带结束状态；进行中会话不带 status 键（保持向后兼容）
+    if (entry.endStatus !== undefined) summary.status = entry.endStatus
+    if (entry.stopReason !== undefined) summary.stopReason = entry.stopReason
+    return summary
+  }
+
+  /**
+   * 累计（lifetime）统计：
+   *   sessions  — 已观察到的子agent会话总数（每次 onSubagentStart 计数）
+   *   active    — 当前仍在跟踪的活跃会话数（state 大小）
+   *   completed — 已结束会话数（onSubagentEnd 命中跟踪会话时计数）
+   *   tokens    — 累计经 onSessionEvent / addTokens 增加的 token（含子agent与 trackRoot 根会话）
+   *   last      — 最近活跃会话（若有）或最近结束会话的摘要 { sessionId, tokens, durationMs, provider?, status? }，无则 null
+   *               已结束会话的 last 带 status（normal / tokenLimit / error）与 stopReason（若 info 带）
+   */
+  function totals() {
+    let last = null
+    let newest = null
+    if (state.size > 0) {
+      for (const entry of state.values()) {
+        if (!newest || entry.createdAt >= newest.createdAt) newest = entry
+      }
+    }
+    // 最近一个结束的会话比当前活跃会话更新时，last 取结束摘要；否则取最新的活跃会话（进行中）。
+    if (lastEndedSummary && (!newest || lastEndedAt >= newest.createdAt)) {
+      last = { ...lastEndedSummary }
+    } else if (newest) {
+      last = sessionSummary(newest)
+    }
+    return {
+      sessions: observedSessions,
+      active: state.size,
+      completed: completedSessions,
+      tokens: totalTokensAdded,
+      last,
+    }
+  }
+
   function dispose() {
     state.clear()
+    totalTokensAdded = 0
+    observedSessions = 0
+    completedSessions = 0
+    lastEndedSummary = null
+    lastEndedAt = 0
+  }
+
+  /** 最近一个已结束会话的摘要（含 status），无则 null。 */
+  function lastEnded() {
+    return lastEndedSummary ? { ...lastEndedSummary } : null
   }
 
   return {
@@ -649,7 +908,11 @@ export function createTokenGuard(options = {}) {
     addTokens,
     getState,
     snapshot,
+    totals,
+    lastEnded,
     dispose,
+    notifyNearLimit,
+    classifyStopReason,
   }
 }
 
@@ -668,6 +931,12 @@ export function registerTokenGuard(ctx, config = {}) {
   return {
     guard,
     events: Object.keys(handlers),
+    totals() {
+      return guard.totals()
+    },
+    lastEnded() {
+      return guard.lastEnded()
+    },
     dispose() {
       for (const off of offs) {
         try {
