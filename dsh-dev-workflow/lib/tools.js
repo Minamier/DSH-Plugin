@@ -45,7 +45,7 @@ export function registerTools(ctx, manager) {
   const disposers = []
   disposers.push(ctx.tools.register(makeTool(
     'dev_plan',
-    '开始一次开发任务的固定流程。仅在需要修改代码/项目配置的开发任务使用；纯问答、只读查询不要调用；只读或仅同步/拉取上游（git fetch/pull/ls-remote/remote update 等）不属于开发流程，不要调用。先给出原始模块清单（每项写清相对工作区 writeScopes 与依赖），随后自动启动独立评估子agent按项目复杂度评估并拆分大模块/合并无冲突小模块，输出最终工作包与预估空转比例（评估与审核子agent不计入实测）。评估成功后自动开启 Team 模式、为每个最终工作包创建团队任务并同步任务栏；评估失败时不创建团队任务也不写入流程。流程开始后，Team 开启时 lead 不得直接改代码或运行测试，必须用 subagent/subagent_fork 按最终工作包委派子agent。',
+    '开始一次开发任务的固定流程。仅在需要修改代码/项目配置的开发任务使用；纯问答、只读查询不要调用；只读或仅同步/拉取上游（git fetch/pull/ls-remote/remote update 等）不属于开发流程，不要调用。先给出原始模块清单（每项写清相对工作区 writeScopes 与依赖），随后自动启动独立评估子agent按项目复杂度评估并拆分大模块/合并无冲突小模块，输出最终工作包与预估空转比例（评估与审核子agent不计入实测）。评估成功后自动开启 Team 模式、为每个最终工作包创建团队任务并同步任务栏；评估失败时不创建团队任务也不写入流程。评估子agent失败（如模型无可用渠道）时不会写入流程状态，错误信息包含修复建议；可改用 channel="quick" 或更换可用模型后重试。流程开始后，Team 开启时 lead 不得直接改代码或运行测试，必须用 subagent/subagent_fork 按最终工作包委派子agent。',
     {
       type: 'object',
       properties: {

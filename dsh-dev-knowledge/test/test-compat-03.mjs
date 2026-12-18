@@ -314,17 +314,17 @@ try {
     const settings = byName('settings.section')
     if (left.length !== 1) throw new Error(`sidebar.panellist must register once, got ${left.length}`)
     if (main.length !== 1) throw new Error(`main must register once, got ${main.length}`)
-    if (settings.length !== 1) throw new Error(`settings.section must register once, got ${settings.length}`)
+    // Settings (public/private toggle) is now per node and per workspace, and no longer
+    // registers a standalone knowledge-base settings section.
+    if (settings.length !== 0) throw new Error(`settings.section must not register a knowledge-base section, got ${settings.length}`)
     if (left[0].id !== 'zhongshu-suda') throw new Error(`sidebar id is ${left[0].id}`)
     if (main[0].key !== left[0].id) throw new Error(`main key ${main[0].key} != sidebar id ${left[0].id}`)
     const leftLabel = typeof left[0].label === 'function' ? left[0].label() : left[0].label
     if (leftLabel !== '中枢苏达') throw new Error(`sidebar label is ${leftLabel}`)
-    const settingsLabel = typeof settings[0].label === 'function' ? settings[0].label() : settings[0].label
-    if (settingsLabel !== '知识库') throw new Error(`settings label is ${settingsLabel}`)
     if (!inject.includes('remote.workspaceFiles')) throw new Error('inject lacks remote.workspaceFiles')
   }
   const realCtx = makeClientCtx()
-  ok('three 0.3 slots are registered (sidebar.panellist, main, settings.section) with matching key', () => {
+  ok('0.3 slots are registered (sidebar.panellist, main) with matching key and no settings.section', () => {
     checkSlots(realCtx.registered, realCtx.inject)
   })
   ok('MainPanel renders the global panel iframe with no Session and adds ?session for the main-retained Session', () => {

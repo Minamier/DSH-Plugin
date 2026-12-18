@@ -24,19 +24,22 @@
  *     每次 evaluate()/compress() 用到时若仍为空会重新 serviceFrom(ctx,'compaction') 取一次并缓存。
  *
  * 计量口径：
- *   - entry.tokens 表示「当前累计窗口」的 token 数（未压缩累计 - 已压缩掉的部分）。
+ *   - entry.tokens 表示「当前窗口」的 token 数：会话事件里的 usage.totalTokens 是每步上下文
+ *     窗口大小快照（不是单步增量），因此按窗口快照计量而不是逐事件累加：仅当快照超过上次
+ *     观察到的窗口最大值（entry.lastWindowTokens）时才更新窗口；压缩按 shadowedTokenCount
+ *     扣减窗口后，相同/更小的旧快照不会把窗口顶回去，只有快照继续增大才算窗口增长。
  *   - entry.uncompressedTokens 表示「未压缩累计」token 数（只增不减，用于审计/汇报）。
  *   - 压缩触发条件用当前窗口 >= compressAt。
  *   - 终止条件用当前窗口 >= killAt。
- *   - 例：累计到 2M 触发压缩，shadowedTokenCount=600000 → 当前窗口=1.4M；
- *     继续消耗 0.5M → 当前窗口=1.9M，不会立刻被 3M 终止；再消耗 1.1M 才到 3M 终止。
+ *   - 例：窗口快照 2M 触发压缩，shadowedTokenCount=600000 → 当前窗口=1.4M；
+ *     之后窗口快照增大时按新快照更新（>= compressAt 才会再次压缩），达到 3M 才终止。
  *   - 累计（lifetime）统计：guard 内部另记 totalTokensAdded（累计经 onSessionEvent / addTokens
  *     加进来的 token，含被跟踪的子agent与 trackRoot 下的根会话），压缩与 subagent/end 都不回退；
  *     通过 totals() 返回 { sessions, active, completed, tokens, last }，用于 dev_status 等展示。
  *
  * 计量方式（事件驱动，无定时器）：
  *   - subagent/start（info: { id, runId, parentSessionId, ... }）注册被跟踪会话的计数；
- *   - session/event（(session, event)）累计属于被跟踪会话的事件 token：event.data?.usage（也兼容 event.usage 等）；
+ *   - session/event（(session, event)）读取属于被跟踪会话的窗口快照：event.data?.usage（也兼容 event.usage 等）；
  *     未被 subagent/start 注册的根会话默认不跟踪；config.trackRoot=true 时跟踪所有会话（含 lead）。
  *   - subagent/end 清理该会话计数。
  *   - 无 session/event 的路径可用 addTokens(sessionId, delta) 直接累加（测试/兜底）。
@@ -49,8 +52,8 @@
  *   killAt: 3000000
  *   trackRoot: false
  *   compactionTrigger: 'pressure' | 'context-overflow'（默认 'pressure'）
- *   maxCompressRetries: 1          （压缩失败后最多自动重试次数；0 表示不重试）
- *   compactMinIntervalEvents: 1    （失败后至少间隔多少个 session 事件再重试，防抖）
+ *   maxCompressRetries: 1          （压缩失败/未回写窗口后最多自动重试次数；0 表示不重试）
+ *   compactMinIntervalEvents: 1    （压缩冷却与失败防抖：两次压缩尝试之间、失败重试至少间隔多少个事件）
  * 扁平键兼容：tokenGuardEnabled / tokenCompressAt / tokenKillAt / tokenNotifyAt /
  *   tokenNearLimitMargin / tokenGuardTrackRoot / tokenGuardMaxCompressRetries /
  *   tokenGuardCompactMinIntervalEvents
@@ -357,6 +360,8 @@ export function createTokenGuard(options = {}) {
         sessionId,
         tokens: 0,
         uncompressedTokens: 0,
+        // 上次观察到的窗口快照最大值；用于区分「窗口继续增长」与压缩后重复到达的旧快照
+        lastWindowTokens: 0,
         compressed: false,
         compressedAtTokens: 0,
         killed: false,
@@ -366,6 +371,7 @@ export function createTokenGuard(options = {}) {
         compressInFlight: false,
         compressRetries: 0,
         failedAtEventCount: -1,
+        lastCompressEventCount: -1,
         eventCount: 0,
         createdAt: Date.now(),
         notified: false,
@@ -445,12 +451,14 @@ export function createTokenGuard(options = {}) {
       entry.createdAt = Date.now()
       entry.tokens = 0
       entry.uncompressedTokens = 0
+      entry.lastWindowTokens = 0
       entry.compressed = false
       entry.compressedAtTokens = 0
       entry.killed = false
       entry.compressInFlight = false
       entry.compressRetries = 0
       entry.failedAtEventCount = -1
+      entry.lastCompressEventCount = -1
       entry.eventCount = 0
       entry.notified = false
       entry.notifyWarned = false
@@ -487,7 +495,7 @@ export function createTokenGuard(options = {}) {
 
   /**
    * 记录一次 session 事件。标准签名 (session, event)；也兼容单对象 payload {session, event} 或 (event)。
-   * 返回本次累计后的 token 数（未跟踪会话返回 undefined）。
+   * 返回本次更新后的当前窗口 token 数（未跟踪会话返回 undefined）。
    */
   function onSessionEvent(sessionOrPayload, maybeEvent) {
     try {
@@ -514,13 +522,20 @@ export function createTokenGuard(options = {}) {
       if (entry.killed) return entry.tokens
       const delta = tokenDeltaOfEvent(event)
       if (delta <= 0) return entry.tokens
-      entry.tokens += delta
+      // 累计统计保持累加语义（只增不减，仅用于审计 / totals 展示，不参与阈值判定）
       entry.uncompressedTokens += delta
       totalTokensAdded += delta
 
-      // 可选：tokenMeter 能给出会话上下文 token 数时取更大值（仅当数值像 token 数而不是 0-1 比例）
+      // 窗口计量：usage.totalTokens 是「当前上下文窗口大小快照」而不是单步增量。
+      // 取事件快照与 tokenMeter 读数（可选，仅当数值像 token 数而不是 0-1 比例）的较大值；
+      // 只有快照超过上次观察到的窗口最大值才算窗口增长：压缩按 shadowedTokenCount 扣减窗口后，
+      // 后续相同/更小的旧快照不会把 entry.tokens 顶回去，只有窗口继续增大才更新。
       const overview = readOverview(session, event)
-      if (overview !== undefined && overview > entry.tokens) entry.tokens = overview
+      const snapshot = Math.max(delta, overview ?? 0)
+      if (snapshot > entry.lastWindowTokens) {
+        entry.lastWindowTokens = snapshot
+        if (snapshot > entry.tokens) entry.tokens = snapshot
+      }
 
       evaluate(entry, session, event)
       return entry.tokens
@@ -687,8 +702,14 @@ export function createTokenGuard(options = {}) {
 
   function maybeCompress(entry, session, event) {
     if (entry.compressInFlight) return
-    // 已压缩过且当前窗口没回涨到阈值：不重复
-    if (entry.compressed && entry.tokens < config.compressAt) return
+    // 已压缩过：窗口没回涨到阈值、或窗口未超过上次压缩后的窗口（没有新增窗口用量）时不重复触发
+    if (entry.compressed) {
+      if (entry.tokens < config.compressAt) return
+      if (entry.tokens <= entry.compressedAtTokens) return
+    }
+    // 冷却：无论上次压缩成功还是失败，两次压缩尝试之间至少间隔 compactMinIntervalEvents 个事件
+    if (entry.lastCompressEventCount >= 0
+      && entry.eventCount - entry.lastCompressEventCount < config.compactMinIntervalEvents) return
     // 失败后防抖：至少间隔 compactMinIntervalEvents 个事件才重试
     if (entry.failedAtEventCount >= 0) {
       if (entry.compressRetries > config.maxCompressRetries) return
@@ -722,6 +743,8 @@ export function createTokenGuard(options = {}) {
   }
 
   function compress(entry, session, event) {
+    // 先记录本次压缩尝试的事件序号，供 maybeCompress 的冷却判断（成功/失败都生效）
+    entry.lastCompressEventCount = entry.eventCount
     const compaction = resolveCompactionFor(entry, session)
     if (!compaction) {
       entry.failedAtEventCount = entry.eventCount
@@ -780,20 +803,30 @@ export function createTokenGuard(options = {}) {
   function afterCompaction(entry, result) {
     try {
       // CompactionResult 真实字段：{ compactionId, summary, shadowedTokenCount, ... }
-      // 用 shadowedTokenCount 回写「当前累计窗口」：tokens = max(0, tokens - shadowedTokenCount)
+      // 用 shadowedTokenCount 回写「当前窗口」：tokens = max(0, tokens - shadowedTokenCount)
       const shadowed = Number(result?.shadowedTokenCount)
-      if (Number.isFinite(shadowed) && shadowed > 0) {
+      const hasShadowed = Number.isFinite(shadowed) && shadowed > 0
+      if (hasShadowed) {
         entry.tokens = Math.max(0, entry.tokens - Math.floor(shadowed))
       }
       // 兼容旧字段（如果未来 compaction 返回 tokens/afterTokens）
       const next = result?.tokens ?? result?.totalTokens ?? result?.afterTokens
-      if (Number.isFinite(Number(next)) && Number(next) >= 0) {
+      const hasNext = next !== undefined && next !== null && Number.isFinite(Number(next)) && Number(next) >= 0
+      if (hasNext) {
         entry.tokens = Math.floor(Number(next))
       }
-      entry.compressed = true
-      entry.compressedAtTokens = entry.tokens
-      entry.compressRetries = 0
-      entry.failedAtEventCount = -1
+      if (hasShadowed || hasNext) {
+        entry.compressed = true
+        entry.compressedAtTokens = entry.tokens
+        entry.compressRetries = 0
+        entry.failedAtEventCount = -1
+      } else {
+        // 未回写窗口（shadowedTokenCount 缺失或为 0）：不视为压缩成功，不置 compressed、不重置重试计数，
+        // 避免压缩结果未生效时每个事件都重新触发压缩形成循环；后续按冷却与 maxCompressRetries 约束。
+        entry.failedAtEventCount = entry.eventCount
+        entry.compressRetries += 1
+        log('warn', `token-guard: 会话 ${entry.sessionId} 压缩结果未回写窗口（shadowedTokenCount=${result?.shadowedTokenCount ?? '缺失'}），未标记已压缩（第 ${entry.compressRetries} 次）`)
+      }
       // 压缩后窗口回落到压缩阈值以下属正常；如果窗口仍 >= killAt（极端情况超长结果），立即终止
       if (entry.killed) return
       if (entry.tokens >= config.killAt) kill(entry, undefined, undefined)

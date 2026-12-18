@@ -1412,6 +1412,43 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
 .setting-note .icon { width: 14px; height: 14px; margin-top: 2px; flex: none; color: var(--ink-4); }
 .settings-foot { margin-top: 30px; }
 
+/* ---------- 公有/私有、任意层级新建与同步 v2 ---------- */
+.vis-tag { gap: 3px; vertical-align: middle; }
+.vis-tag .icon { width: 11px; height: 11px; }
+.vis-tag.is-public { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 38%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.vis-tag.is-private { color: #e06c6c; border-color: rgba(214,69,65,.55); }
+.vis-tag[data-node-vis-toggle] { cursor: pointer; }
+.vis-tag[data-node-vis-toggle]:hover { filter: brightness(1.12); }
+.kb-ws-pill { display: inline-flex; align-items: center; justify-content: flex-end; position: relative; width: 62px; height: 22px; padding: 0 8px 0 0; border: 1px solid transparent; border-radius: 999px; font-size: 11px; line-height: 1; cursor: pointer; user-select: none; box-sizing: border-box; flex: none; font-family: inherit; }
+.kb-ws-pill.private { background: #d64541; color: #fff; justify-content: flex-end; padding: 0 8px 0 23px; }
+.kb-ws-pill.public { background: #2ea043; color: #fff; justify-content: flex-start; padding: 0 23px 0 8px; }
+.kb-ws-knob { position: absolute; left: 3px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s ease; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.kb-ws-pill.private .kb-ws-knob { transform: translateX(0); }
+.kb-ws-pill.public .kb-ws-knob { transform: translateX(37px); }
+.setting-input { height: 32px; width: 118px; padding: 0 9px; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 8px; font-size: 12px; color: var(--ink); outline: 0; font-family: var(--font-sans); }
+.setting-input:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setting-select { height: 32px; padding: 0 8px; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 8px; font-size: 12px; color: var(--ink); outline: 0; font-family: var(--font-sans); }
+.setting-select:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setting-sep { color: var(--ink-4); }
+.cat-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.cat-actions .btn-outline, .article-actions .btn-outline { height: 32px; padding: 0 11px; font-size: 12.5px; border-radius: 9px; gap: 5px; }
+.cat-actions .btn-outline .icon, .article-actions .btn-outline .icon { width: 14px; height: 14px; }
+.cat-head-side .seg button { min-width: 62px; }
+.home-new { gap: 10px; flex-wrap: wrap; }
+.modal-field select { width: 100%; height: 44px; padding: 0 12px; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 10px; font-size: 13.5px; color: var(--ink); outline: 0; font-family: inherit; }
+.modal-field select:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ws-fields { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; max-width: 420px; }
+.ws-field { display: flex; align-items: center; gap: 10px; }
+.ws-field label { flex: none; min-width: 64px; font-size: 12px; color: var(--ink-3); }
+.ws-field input { flex: 1; min-width: 0; height: 36px; padding: 0 11px; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 9px; font-size: 12.5px; color: var(--ink); outline: 0; }
+.ws-field input:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ws-sync-status { overflow-wrap: anywhere; }
+.setting-row.ws-row-fields { align-items: flex-start; }
+.setting-row.ws-row-fields .setting-row-copy { flex: 1; min-width: 0; }
+.sync-state { font-size: 12px; color: var(--ink-3); }
+.sync-state.is-ok { color: var(--ok); }
+.sync-state.is-error { color: var(--danger); }
+
 /* ---------- Responsive v2 ---------- */
 @media (max-width: 1180px) {
   .shell { padding: 70px 34px 56px; }
@@ -1562,7 +1599,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
         <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
         <span>.dsh-dev-knowledge/</span>
       </div>
-      <div class="rail-demo"><span>演示稿 · 本地数据</span></div>
+      <div class="rail-demo"><span>工作区知识库 · 本地数据</span></div>
     </div>
   </aside>
 
@@ -1575,8 +1612,11 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 2px; pa
         </header>
         <div class="base-grid home-grid" id="home-body"></div>
         <div class="home-new">
-          <button class="btn-outline new-base-btn" id="new-base-btn" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建知识库
+          <button class="btn-outline new-base-btn" id="new-cat-btn" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建分类
+          </button>
+          <button class="btn-outline new-base-btn" id="new-node-btn" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建知识
           </button>
         </div>
       </div>
@@ -1833,6 +1873,17 @@ function buildBases() {
       at: n.at || '',
       keywords: Array.isArray(n.keywords) ? n.keywords.slice() : [],
       archived: false,
+      depth: typeof n.depth === 'number' ? n.depth : undefined,
+      ancestors: Array.isArray(n.ancestors) ? n.ancestors.slice() : undefined,
+      path: Array.isArray(n.path) ? n.path.slice() : undefined,
+      childCount: typeof n.childCount === 'number' ? n.childCount : undefined,
+      kind: n.kind || undefined,
+      isCategory: typeof n.isCategory === 'boolean' ? n.isCategory : undefined,
+      isBottomCategory: typeof n.isBottomCategory === 'boolean' ? n.isBottomCategory : undefined,
+      workspace: n.workspace || cat.workspace || '',
+      visibility: n.visibility || cat.visibility || 'private',
+      isPublic: typeof n.isPublic === 'boolean' ? n.isPublic : (n.visibility || cat.visibility) === 'public',
+      syncable: typeof n.syncable === 'boolean' ? n.syncable : !!cat.syncable,
     }));
     bases.push({
       id: cat.id,
@@ -1847,6 +1898,10 @@ function buildBases() {
       source: 'workspace',
       sourceLabel: '工作区文件',
       readonly: false,
+      workspace: cat.workspace || '',
+      visibility: cat.visibility === 'public' ? 'public' : 'private',
+      isPublic: cat.isPublic === true || cat.visibility === 'public',
+      syncable: cat.syncable === true,
       nodes,
       links: (cat.links || []).slice(),
     });
@@ -1972,6 +2027,102 @@ function defaultNodeId(base) {
   return (t.ordered[0] && t.ordered[0].node.id) || '';
 }
 
+/* ---------- 工作区作用域、层级与公有/私有 ---------- */
+function readWorkspaceState() {
+  const ws = DATA && DATA.workspace && typeof DATA.workspace === 'object' ? DATA.workspace : null;
+  const list = DATA && Array.isArray(DATA.workspaces) ? DATA.workspaces.slice() : [];
+  if (ws && ws.cwd && !list.some(w => w && w.cwd === ws.cwd)) list.unshift(ws);
+  const current = ws && ws.cwd ? ws : (list[0] || { cwd: '', visibility: 'private', isPublic: false, syncable: false, git: {} });
+  const sync = DATA && DATA.sync && typeof DATA.sync === 'object' ? DATA.sync : {};
+  return { current, workspaces: list, sync };
+}
+const WORKSPACE_STATE = readWorkspaceState();
+function workspaceById(cwd) {
+  return (WORKSPACE_STATE.workspaces || []).find(w => w && w.cwd === cwd) || null;
+}
+function visibilityLabel(vis) { return vis === 'public' ? '公有' : '私有'; }
+function baseVis(base) { return base && base.visibility === 'public' ? 'public' : 'private'; }
+function nodeVis(node, base) {
+  return node && node.visibility === 'public' ? 'public' : 'private';
+}
+function visTagHTML(vis, syncable, extra, attrs) {
+  const pub = vis === 'public';
+  const title = pub ? '公有：会随 git 同步' : '私有：只保存在本地';
+  return `<span class="k-tag vis-tag ${pub ? 'is-public' : 'is-private'}"${attrs ? ' ' + attrs : ''} title="${esc(title)}">${icon(pub ? 'upload' : 'lock')}${visibilityLabel(vis)}${extra || ''}</span>`;
+}
+function toggleNodeVis(nodeId) {
+  const base = currentBase();
+  const node = base ? nodeOf(base, nodeId) : null;
+  if (!base || !node) return;
+  const next = nodeVis(node) === 'public' ? 'private' : 'public';
+  node.visibility = next;
+  node.isPublic = next === 'public';
+  renderAll();
+  showToast(next === 'public' ? '已设为公有：会随 git 同步' : '已设为私有：只保存在本地');
+  kbRequest('setNodeVisibility', { base: base.id, node: node.id, visibility: next }).then(res => {
+    if (res && res.ok === false) showToast('切换失败：' + (res.error || '宿主没有响应'));
+  });
+}
+function isCategoryNodeOf(base, node) {
+  if (!node) return false;
+  if (typeof node.isCategory === 'boolean') return node.isCategory;
+  if (node.kind === 'category') return true;
+  if (node.kind === 'knowledge') return false;
+  return !node.type;
+}
+function isBottomCategoryOf(base, node) {
+  if (!isCategoryNodeOf(base, node)) return false;
+  if (typeof node.isBottomCategory === 'boolean') return node.isBottomCategory;
+  const nodes = base.nodes || [];
+  return !nodes.some(n => n && n.parent === node.id && n !== node && isCategoryNodeOf(base, n));
+}
+/** 可挂知识的最底层位置：最底层分类；旧数据里的知识父节点也放行（与服务端 isBottomParent 一致）。 */
+function isBottomParentOf(base, node) {
+  if (!node) return false;
+  if (!isCategoryNodeOf(base, node)) return true;
+  return isBottomCategoryOf(base, node);
+}
+function bottomCategoriesOf(base) {
+  return (base && Array.isArray(base.nodes) ? base.nodes : []).filter(n => !n.archived && isBottomParentOf(base, n));
+}
+/* ---------- 面板 ↔ 宿主 iframe 桥（client.js） ---------- */
+/* 协议：请求 {type:'dsh-kb-message', id, action, payload}；响应 {type:'dsh-kb-response', id, ok, data|error}。
+ * 仅在 iframe 内（window.parent !== window）发送；没有宿主响应时按本地会话状态生效，不阻塞交互。 */
+const KB_REQUEST_TIMEOUT = 8000;
+let kbReqSeq = 0;
+const kbPending = new Map();
+function kbHostAvailable() {
+  try { return window.parent && window.parent !== window; } catch (e) { return false; }
+}
+function kbRequest(action, payload) {
+  return new Promise(resolve => {
+    if (!kbHostAvailable()) { resolve({ ok: false, offline: true, error: '未在宿主 iframe 中打开' }); return; }
+    const id = 'kb-' + (++kbReqSeq) + '-' + Date.now().toString(36);
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      kbPending.delete(id);
+      resolve(value);
+    };
+    kbPending.set(id, finish);
+    try {
+      window.parent.postMessage({ type: 'dsh-kb-message', id, action, payload: payload || {} }, '*');
+    } catch (err) {
+      finish({ ok: false, error: String((err && err.message) || err) });
+      return;
+    }
+    setTimeout(() => finish({ ok: false, timeout: true, error: '宿主没有响应' }), KB_REQUEST_TIMEOUT);
+  });
+}
+window.addEventListener('message', ev => {
+  const data = ev && ev.data;
+  if (!data || typeof data !== 'object' || data.type !== 'dsh-kb-response') return;
+  const finish = kbPending.get(data.id);
+  if (!finish) return;
+  finish(data);
+});
+
 /* ---------- 全局状态 ---------- */
 const state = {
   page: 'home',
@@ -1981,11 +2132,16 @@ const state = {
   bases: buildBases(),
   fixedSubcategories: resolveFixedSubcategories(),
   enabled: {},
-  injectMode: 'on-demand',
+  selection: null,
+  inject: {},
+  attachmentMode: 'on-demand',
+  ingestModel: { provider: '', model: '' },
+  live: false,
   catQuery: '',
   catBaseId: null,
   catSub: null,
   catMode: 'read',
+  syncUi: { running: false, status: null, error: '' },
   tocOpen: true,
   editing: false,
   history: {},
@@ -2007,7 +2163,26 @@ const state = {
     needsCenter: true,
   },
 };
-for (const b of state.bases) if (!b.readonly) state.enabled[b.id] = true;
+(function initSettingsState() {
+  const cats = categoriesOf();
+  const selection = DATA && Array.isArray(DATA.selection) ? DATA.selection : null;
+  state.selection = selection === null ? null : selection.slice();
+  for (const b of state.bases) {
+    if (b.readonly) continue;
+    state.enabled[b.id] = selection === null ? true : selection.includes(b.id);
+  }
+  const inject = DATA && DATA.inject && typeof DATA.inject === 'object' && !Array.isArray(DATA.inject) ? DATA.inject : {};
+  for (const b of cats) state.inject[b.id] = inject[b.id] === 'full' ? 'full' : 'index';
+  state.attachmentMode = DATA && DATA.attachmentMode === 'required' ? 'required' : 'on-demand';
+  const rawModel = DATA && DATA.ingestModel && typeof DATA.ingestModel === 'object'
+    ? (DATA.ingestModel.model && typeof DATA.ingestModel.model === 'object' ? DATA.ingestModel.model : DATA.ingestModel)
+    : {};
+  state.ingestModel = {
+    provider: typeof rawModel.provider === 'string' ? rawModel.provider : '',
+    model: typeof rawModel.model === 'string' ? rawModel.model : '',
+  };
+  state.live = !!(DATA && DATA.live === true);
+})();
 
 /* ---------- 路由 ----------
  * #home
@@ -2484,44 +2659,258 @@ function renderHome() {
   const grid = $('#home-body');
   if (!grid) return;
   const cats = categoriesOf();
-  grid.innerHTML = cats.map(cardHTML).join('');
-  const newBtn = $('#new-base-btn');
-  if (newBtn) newBtn.hidden = false;
+  grid.innerHTML = cats.length ? cats.map(cardHTML).join('') : emptyStateHTML('library', '还没有知识库', '新建自己的分类与知识。', '');
+  const newCat = $('#new-cat-btn');
+  if (newCat) newCat.hidden = false;
+  const newNode = $('#new-node-btn');
+  if (newNode) newNode.hidden = false;
 }
 
-/* ---------- 新建知识库（演示稿：仅提示，不写磁盘，不追加第四张卡） ---------- */
-function openNewBaseModal() {
+/* ---------- 新建分类 / 新建知识（各层级通用；按工作区可见范围与最底层入库规则） ---------- */
+function writableBases() { return categoriesOf().filter(b => !b.readonly); }
+function baseOptionLabel(base) {
+  return `${base.name} · ${visibilityLabel(baseVis(base))}`;
+}
+function defaultScopeBaseId() {
+  const cur = currentBase();
+  if (cur && cur.kind === 'category') return cur.id;
+  const list = writableBases();
+  return list.length ? list[0].id : '';
+}
+function scopeOptionsHTML(sel) {
+  return writableBases().map(b => `<option value="${esc(b.id)}"${b.id === sel ? ' selected' : ''}>${esc(baseOptionLabel(b))}</option>`).join('');
+}
+function parentCategoryOptionsHTML(base, selId) {
+  if (!base) return '';
+  const opts = bottomCategoriesOf(base).map(n => {
+    const chain = (pathOf(base, n).slice(0, -1) || []).map(p => p.title).filter(Boolean).join(' / ');
+    return `<option value="${esc(n.id)}"${n.id === selId ? ' selected' : ''}>${esc(chain ? chain + ' / ' : '')}${esc(n.title)}</option>`;
+  }).join('');
+  return opts + `<option value="__new__"${selId === '__new__' ? ' selected' : ''}>＋新建分类…</option>`;
+}
+function catModalFieldHTML(selBase, parentId) {
+  return `<div class="modal-field">
+    <label for="new-cat-base">所属类目</label>
+    <select id="new-cat-base" name="base">${scopeOptionsHTML(selBase)}</select>
+  </div>
+  <div class="modal-field">
+    <label for="new-cat-title">分类名称</label>
+    <input id="new-cat-title" name="title" type="text" maxlength="60" placeholder="例如：发布流程" spellcheck="false">
+  </div>
+  <div class="modal-field">
+    <label for="new-cat-desc">说明（可选）</label>
+    <textarea id="new-cat-desc" name="body" rows="3" maxlength="300" placeholder="一句话说明这个分类存放什么"></textarea>
+  </div>`;
+}
+function openNewCategoryModal(selBaseId, parentId) {
+  const base = baseById(selBaseId) || baseById(defaultScopeBaseId()) || writableBases()[0] || null;
+  if (!base) { showToast('还没有可用的知识库，请先在设置中确认工作区'); return; }
+  const p = parentId && nodeOf(base, parentId) ? parentId : '';
   openModal(`
-    <div class="modal-kicker">新建</div>
-    <h2>新建知识库</h2>
-    <p class="modal-sub">知识库是位于会话之上的长期记忆，用来收录规则、方案与应用。演示稿中不会写入磁盘，首页始终保持三张基础卡片。</p>
-    <form id="new-base-form" novalidate autocomplete="off">
+    <div class="modal-kicker">新建分类</div>
+    <h2>新建分类</h2>
+    <p class="modal-sub">可以在首页、类目页、子分类页或最底层节点下创建自己的分类；新分类会立即出现在所选类目的对应层级中。</p>
+    <form id="new-node-form" data-kind="category" novalidate autocomplete="off">
       <div class="modal-field">
-        <label for="new-base-name">名称</label>
-        <input id="new-base-name" type="text" maxlength="40" placeholder="例如：项目规范" spellcheck="false">
+        <label for="new-cat-base">所属类目</label>
+        <select id="new-cat-base" name="base">${scopeOptionsHTML(base.id)}</select>
+      </div>
+      <div class="modal-field" id="new-cat-parent-field">
+        <label for="new-cat-parent">上级分类</label>
+        <select id="new-cat-parent" name="parent">${p ? `<option value="${esc(p)}" selected>${esc((nodeOf(base, p) || {}).title || p)}</option>` : ''}</select>
       </div>
       <div class="modal-field">
-        <label for="new-base-desc">说明</label>
-        <textarea id="new-base-desc" rows="3" maxlength="160" placeholder="一句话说明这个知识库存放什么"></textarea>
+        <label for="new-cat-title">分类名称</label>
+        <input id="new-cat-title" name="title" type="text" maxlength="60" placeholder="例如：发布流程" spellcheck="false">
+      </div>
+      <div class="modal-field">
+        <label for="new-cat-desc">说明（可选）</label>
+        <textarea id="new-cat-desc" name="body" rows="3" maxlength="300" placeholder="一句话说明这个分类存放什么"></textarea>
       </div>
       <div class="modal-actions">
         <button class="btn-ghost" type="button" data-modal-close="1">取消</button>
-        <button class="btn-ink" type="submit">${icon('check')}创建</button>
+        <button class="btn-ink" type="submit">${icon('check')}创建分类</button>
       </div>
     </form>
-  `, { type: 'new-base', focus: '#new-base-name' });
+  `, { type: 'new-category', focus: '#new-cat-title' });
+  refreshCategoryParentOptions(base.id, p);
 }
-
-function createNewBase() {
-  const nameEl = $('#new-base-name');
-  const name = ((nameEl && nameEl.value) || '').trim();
-  if (!name) {
-    showToast('请先填写知识库名称');
-    if (nameEl) nameEl.focus();
+function refreshCategoryParentOptions(baseId, keepParent) {
+  const base = baseById(baseId);
+  const parentSel = $('#new-cat-parent');
+  if (!parentSel || !base) return;
+  const roots = treeOf(base).roots;
+  const keep = keepParent || parentSel.value || '';
+  let html = `<option value="">顶层（作为该类目的直接分类）</option>`;
+  const walk = (n, depth) => {
+    const indent = '　'.repeat(Math.max(0, depth));
+    html += `<option value="${esc(n.id)}"${n.id === keep ? ' selected' : ''}>${esc(indent + (depth ? '└ ' : '') + n.title)}</option>`;
+    for (const c of (treeOf(base).byParent.get(n.id) || [])) walk(c, depth + 1);
+  };
+  for (const r of roots) walk(r, 0);
+  parentSel.innerHTML = html;
+}
+function openNewNodeModal(selBaseId, parentId) {
+  const base = baseById(selBaseId) || baseById(defaultScopeBaseId()) || writableBases()[0] || null;
+  if (!base) { showToast('还没有可用的知识库，请先在设置中确认工作区'); return; }
+  const bottoms = bottomCategoriesOf(base);
+  const want = parentId && bottoms.some(n => n.id === parentId) ? parentId : (bottoms[0] ? bottoms[0].id : '');
+  openModal(`
+    <div class="modal-kicker">新建知识</div>
+    <h2>新建知识</h2>
+    <p class="modal-sub">新知识只能落在最底层的分类里，不会直接放到顶层或与二级目录同级；也可以在下拉里选择「新建分类」自动归类。</p>
+    <form id="new-node-form" data-kind="knowledge" novalidate autocomplete="off">
+      <div class="modal-field">
+        <label for="new-node-base">所属类目</label>
+        <select id="new-node-base" name="base">${scopeOptionsHTML(base.id)}</select>
+      </div>
+      <div class="modal-field">
+        <label for="new-node-parent">目标分类（只列最底层）</label>
+        <select id="new-node-parent" name="parent">${parentCategoryOptionsHTML(base, want)}</select>
+      </div>
+      <div class="modal-field" id="new-node-newcat-field" hidden>
+        <label for="new-node-newcat">新分类名称</label>
+        <input id="new-node-newcat" name="newCategory" type="text" maxlength="60" placeholder="留空则按知识标题自动归类" spellcheck="false">
+      </div>
+      <div class="modal-field">
+        <label for="new-node-title">标题</label>
+        <input id="new-node-title" name="title" type="text" maxlength="120" placeholder="例如：发布前检查清单" spellcheck="false">
+      </div>
+      <div class="modal-field">
+        <label for="new-node-body">正文（支持 Markdown 子集；末尾可写「什么时候该想起它：…」）</label>
+        <textarea id="new-node-body" name="body" rows="7" maxlength="8000" placeholder="写下这条知识的内容"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" type="button" data-modal-close="1">取消</button>
+        <button class="btn-ink" type="submit">${icon('check')}创建知识</button>
+      </div>
+    </form>
+  `, { type: 'new-node', medium: true, focus: '#new-node-title' });
+  syncNewNodeNewCatField();
+}
+/* 弹窗里的类目切换：同步刷新「目标分类 / 上级分类」选项。 */
+function syncNewFormScope(kind, baseId, parentSelId) {
+  const base = baseById(baseId);
+  if (!base) return;
+  if (kind === 'category') {
+    refreshCategoryParentOptions(base.id, '');
+  } else {
+    const parentSel = $('#new-node-parent');
+    if (parentSel) parentSel.innerHTML = parentCategoryOptionsHTML(base, '');
+    syncNewNodeNewCatField();
+  }
+}
+function syncNewNodeNewCatField() {
+  const sel = $('#new-node-parent');
+  const field = $('#new-node-newcat-field');
+  if (!sel || !field) return;
+  field.hidden = sel.value !== '__new__';
+}
+function appendLocalNode(base, node) {
+  if (!base || !node) return;
+  if (baseById(base.id)) {
+    if (nodeOf(base, node.id)) return;
+    base.nodes.push(node);
+  }
+  base.at = '刚刚';
+}
+function localNodeFromServer(base, node) {
+  return {
+    id: node.id,
+    parent: node.parent == null ? null : node.parent,
+    title: node.title || '',
+    body: node.body || '',
+    at: node.at || '刚刚',
+    keywords: Array.isArray(node.keywords) ? node.keywords.slice() : [],
+    archived: false,
+    workspace: node.workspace || base.workspace || '',
+    visibility: node.visibility || baseVis(base),
+    isPublic: typeof node.isPublic === 'boolean' ? node.isPublic : baseVis(base) === 'public',
+    syncable: node.syncable === true || base.syncable === true,
+  };
+}
+async function submitNewNodeForm(kind) {
+  const baseSel = $(kind === 'category' ? '#new-cat-base' : '#new-node-base');
+  const base = baseById(baseSel ? baseSel.value : '');
+  if (!base) { showToast('请选择所属类目'); return; }
+  const titleEl = $(kind === 'category' ? '#new-cat-title' : '#new-node-title');
+  const title = ((titleEl && titleEl.value) || '').trim();
+  if (!title) { showToast(kind === 'category' ? '请填写分类名称' : '请填写知识标题'); if (titleEl) titleEl.focus(); return; }
+  const body = ((($(kind === 'category' ? '#new-cat-desc' : '#new-node-body') || {}).value) || '').trim();
+  const wsVis = baseVis(base);
+  if (kind === 'category') {
+    const parentSel = $('#new-cat-parent');
+    const parent = parentSel && parentSel.value ? parentSel.value : null;
+    showToast('正在创建分类…');
+    const res = await kbRequest('createCategory', { base: base.id, title, body, parent });
+    if (!res || res.ok === false || res.timeout || res.offline) {
+      /* 宿主无桥（独立打开或旧版 client）时在本地会话里建出来，便于继续操作；不伪造已写盘。 */
+      const nid = 'c-' + Date.now().toString(36);
+      const local = { id: nid, parent, title, body, at: '刚刚', keywords: [], archived: false, kind: 'category', isCategory: true, isBottomCategory: true, workspace: base.workspace || '', visibility: wsVis, isPublic: wsVis === 'public', syncable: base.syncable === true };
+      appendLocalNode(base, local);
+      showToast('已创建分类「' + title + '」（当前未连接宿主，刷新后不保留）');
+    } else {
+      const node = (res.data && (res.data.node || res.node)) || null;
+      if (node) { appendLocalNode(base, localNodeFromServer(base, node)); if (node.kind) base.nodes[base.nodes.length - 1].kind = node.kind; }
+      else { appendLocalNode(base, { id: 'c-' + Date.now().toString(36), parent, title, body, at: '刚刚', keywords: [], archived: false, kind: 'category', isCategory: true, isBottomCategory: true, visibility: wsVis, isPublic: wsVis === 'public', syncable: base.syncable === true }); }
+      showToast('已创建分类「' + title + '」');
+    }
+    closeModal();
+    renderAll();
     return;
   }
+  /* 新建知识：目标必须是最底层分类；选「新建分类」时先建分类，再把知识挂到它下面。 */
+  const parentSel = $('#new-node-parent');
+  const choice = parentSel ? parentSel.value : '';
+  let parentId = choice && choice !== '__new__' ? choice : '';
+  if (choice === '__new__') {
+    const newCatEl = $('#new-node-newcat');
+    const catTitle = ((newCatEl && newCatEl.value) || '').trim() || title.slice(0, 24);
+    showToast('正在创建分类…');
+    const catRes = await kbRequest('createCategory', { base: base.id, title: catTitle, body: '', parent: null });
+    if (catRes && catRes.ok !== false && !catRes.timeout && !catRes.offline) {
+      const catNode = (catRes.data && (catRes.data.node || catRes.node)) || null;
+      if (catNode) {
+        appendLocalNode(base, localNodeFromServer(base, catNode));
+        base.nodes[base.nodes.length - 1].kind = catNode.kind || 'category';
+        base.nodes[base.nodes.length - 1].isCategory = true;
+        parentId = catNode.id;
+      }
+    }
+    if (!parentId) {
+      parentId = 'c-' + Date.now().toString(36);
+      appendLocalNode(base, { id: parentId, parent: null, title: catTitle, body: '', at: '刚刚', keywords: [], archived: false, kind: 'category', isCategory: true, isBottomCategory: true, workspace: base.workspace || '', visibility: wsVis, isPublic: wsVis === 'public', syncable: base.syncable === true });
+    }
+  }
+  if (!parentId) {
+    /* 没有任何最底层分类：先建一个并以知识标题命名，保证不落到顶层。 */
+    const catTitle = title.slice(0, 24);
+    showToast('正在创建分类…');
+    const catRes = await kbRequest('createCategory', { base: base.id, title: catTitle, body: '', parent: null });
+    const catNode = catRes && catRes.ok !== false && !catRes.timeout && !catRes.offline && catRes.data ? catRes.data.node : null;
+    if (catNode) {
+      appendLocalNode(base, localNodeFromServer(base, catNode));
+      base.nodes[base.nodes.length - 1].kind = catNode.kind || 'category';
+      base.nodes[base.nodes.length - 1].isCategory = true;
+      parentId = catNode.id;
+    } else {
+      parentId = 'c-' + Date.now().toString(36);
+      appendLocalNode(base, { id: parentId, parent: null, title: catTitle, body: '', at: '刚刚', keywords: [], archived: false, kind: 'category', isCategory: true, isBottomCategory: true, workspace: base.workspace || '', visibility: wsVis, isPublic: wsVis === 'public', syncable: base.syncable === true });
+    }
+  }
+  showToast('正在保存知识…');
+  const res = await kbRequest('createNode', { base: base.id, title, body, parent: parentId });
+  if (res && res.ok !== false && !res.timeout && !res.offline) {
+    const node = (res.data && (res.data.node || res.node)) || null;
+    if (node) appendLocalNode(base, localNodeFromServer(base, node));
+    showToast('已添加知识「' + title + '」');
+  } else {
+    const nid = 'n-' + Date.now().toString(36);
+    appendLocalNode(base, { id: nid, parent: parentId, title, body, at: '刚刚', keywords: [], archived: false, kind: 'knowledge', isCategory: false, isBottomCategory: false, workspace: base.workspace || '', visibility: wsVis, isPublic: wsVis === 'public', syncable: base.syncable === true });
+    showToast('已添加知识「' + title + '」（当前未连接宿主，刷新后不保留）');
+  }
   closeModal();
-  showToast('已创建「' + name + '」（演示稿：仅提示，不写入磁盘，也不新增卡片）');
+  renderAll();
 }
 
 ;
@@ -2555,7 +2944,7 @@ function catSubView(base) {
   return sub && !sub.parent ? sub : null;
 }
 
-function subCardHTML(root, kids) {
+function subCardHTML(root, kids, base) {
   const desc = mdSnippet(splitTrigger(root.body).body, 60);
   return `<button class="sub-card" type="button" data-sub-id="${esc(root.id)}" aria-label="${esc(root.title)}，${kids.length} 个题目，进入子分类">
     <span class="sub-card-cover">
@@ -2573,15 +2962,16 @@ function subCardHTML(root, kids) {
   </button>`;
 }
 
-function knowCardHTML(node, root, q, showRoot) {
+function knowCardHTML(node, root, q, showRoot, base) {
   const snippet = mdSnippet(node.body, 120);
   const kw = (node.keywords || []).slice(0, 4);
   const rootChip = showRoot && root
     ? `<span class="know-root">${icon('folder')}${esc(root.title)}</span><span class="sep"></span>`
     : '';
+  const vis = nodeVis(node, base || root);
   return `<button class="know-card${node.archived ? ' is-archived' : ''}" type="button" data-node-id="${esc(node.id)}">
     <span class="know-top">
-      <span class="know-title">${highlight(node.title, q)}${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}</span>
+      <span class="know-title">${highlight(node.title, q)}${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}${visTagHTML(vis, false, '', `data-node-vis-toggle="${esc(node.id)}" role="button" tabindex="0"`)}</span>
       <span class="know-arrow" aria-hidden="true">${icon('arrow-right')}</span>
     </span>
     <span class="know-snippet">${q ? highlight(snippet, q) : esc(snippet)}</span>
@@ -2617,6 +3007,10 @@ function renderCategory() {
         </div>
       </div>
       <div class="cat-head-side">
+        <div class="cat-actions">
+          <button class="btn-outline" type="button" data-cat-new>${icon('plus')}新建分类</button>
+          <button class="btn-outline" type="button" data-node-new>${icon('plus')}新建知识</button>
+        </div>
         <div class="seg" id="cat-view-seg" role="group" aria-label="类目视图">
           <button type="button" data-cat-mode="read"${state.catMode === 'canvas' ? '' : ' class="on" aria-pressed="true"'}><svg class="icon" aria-hidden="true"><use href="#i-layout-grid"></use></svg>阅读</button>
           <button type="button" data-cat-mode="canvas"${state.catMode === 'canvas' ? ' class="on" aria-pressed="true"' : ''}><svg class="icon" aria-hidden="true"><use href="#i-network"></use></svg>画布</button>
@@ -2693,7 +3087,7 @@ function updateCategoryResults() {
       body.innerHTML = `<div class="empty cat-empty"><span class="empty-icon">${icon('search')}</span><h3>没有找到匹配的题目</h3><p>换个关键词，或清除搜索查看「${esc(base.name)}」的全部题目。</p><button class="btn-outline btn-small" type="button" data-clear-search>清除搜索</button></div>`;
       return;
     }
-    body.innerHTML = `<div class="know-grid">${results.map(({ node, root }) => knowCardHTML(node, root, q, true)).join('')}</div>`;
+    body.innerHTML = `<div class="know-grid">${results.map(({ node, root }) => knowCardHTML(node, root, q, true, base)).join('')}</div>`;
     return;
   }
 
@@ -2702,24 +3096,26 @@ function updateCategoryResults() {
     if (countEl) countEl.textContent = kids.length + ' 个题目';
     head.innerHTML = `<button class="back cat-subback" type="button" data-sub-back>${icon('arrow-left')}<span>全部子分类</span></button><span class="cat-sub-count">${kids.length} 个题目</span>`;
     const subHead = `<div class="cat-sub-head">
-        <h2 class="cat-sub-title">${esc(sub.title)}</h2>
+        <div class="cat-sub-title-row"><h2 class="cat-sub-title">${esc(sub.title)}</h2></div>
         ${sub.body ? `<p class="cat-sub-desc">${esc(mdSnippet(splitTrigger(sub.body).body, 160))}</p>` : ''}
       </div>`;
     if (!kids.length) {
       body.innerHTML = `${subHead}<div class="empty cat-empty"><span class="empty-icon">${icon('folder')}</span><h3>这个子分类还没有题目</h3><p>回到全部子分类，看看其他分类。</p><button class="btn-outline btn-small" type="button" data-sub-back>返回全部子分类</button></div>`;
       return;
     }
-    body.innerHTML = `${subHead}<div class="know-grid">${kids.map(node => knowCardHTML(node, sub, '', false)).join('')}</div>`;
+    body.innerHTML = `${subHead}<div class="know-grid">${kids.map(node => knowCardHTML(node, sub, '', false, base)).join('')}</div>`;
     return;
   }
 
-  if (countEl) countEl.textContent = total + ' 个题目';
-  head.innerHTML = `<span class="cat-list-title">子分类</span><span class="cat-list-note">${tree.roots.length} 个子分类 · ${total} 个题目</span>`;
-  if (!tree.roots.length) {
+  const roots = tree.roots;
+  const allTotal = roots.reduce((sum, r) => sum + (tree.byParent.get(r.id) || []).length, 0);
+  if (countEl) countEl.textContent = allTotal + ' 个题目';
+  head.innerHTML = `<span class="cat-list-title">子分类</span><span class="cat-list-note">${roots.length} 个子分类 · ${allTotal} 个题目</span>`;
+  if (!roots.length) {
     body.innerHTML = `<div class="empty cat-empty"><span class="empty-icon">${icon('folder')}</span><h3>这个知识库还没有子分类</h3><p>换一个知识库，或回到首页。</p><button class="btn-outline btn-small" type="button" data-cat-back>全部知识库</button></div>`;
     return;
   }
-  body.innerHTML = `<div class="sub-grid">${tree.roots.map(r => subCardHTML(r, tree.byParent.get(r.id) || [])).join('')}</div>`;
+  body.innerHTML = `<div class="sub-grid">${roots.map(r => subCardHTML(r, tree.byParent.get(r.id) || [], base)).join('')}</div>`;
 }
 
 function clearCategorySearch() {
@@ -2897,6 +3293,10 @@ function articleActionsHTML(base, node) {
   const canEdit = !base.readonly;
   if (state.editing && canEdit) return '';
   const actions = [];
+  if (canEdit) {
+    actions.push(`<button class="btn-outline" type="button" data-cat-new>${icon('plus')}新建分类</button>`);
+    actions.push(`<button class="btn-outline" type="button" data-node-new>${icon('plus')}新建知识</button>`);
+  }
   if (canEdit) actions.push(`<button class="action-btn" type="button" data-action="edit-node">${icon('pencil')}编辑</button>`);
   actions.push(`<button class="action-btn" type="button" data-action="send-node">${icon('send')}送进对话</button>`);
   actions.push(`<button class="action-btn" type="button" data-action="history-node">${icon('history')}修改历史</button>`);
@@ -2921,7 +3321,7 @@ function editorHTML(node) {
       <label for="edit-body">正文（支持 Markdown 子集；末尾可写「什么时候该想起它：…」）</label>
       <textarea id="edit-body" rows="16" spellcheck="false">${esc(node.body || '')}</textarea>
     </div>
-    <div class="editor-hint">演示稿中的保存只修改当前页面内存：更新正文、把上一版写入修改历史，不会写入磁盘。快捷键：Esc 取消，Ctrl / ⌘ + Enter 保存。</div>
+    <div class="editor-hint">保存会更新正文并把上一版记入修改历史；连接宿主时写入工作区，未连接宿主时仅修改当前页面内存、刷新后不保留。快捷键：Esc 取消，Ctrl / ⌘ + Enter 保存。</div>
     <div class="editor-actions">
       <button class="btn-ghost" type="button" data-action="edit-cancel">取消</button>
       <button class="btn-ink" type="submit">${icon('check')}保存</button>
@@ -2941,6 +3341,7 @@ function renderArticle(base) {
   const rootTitle = chain.length > 1 ? chain[0].title : '';
   const kicker = `<div class="article-kicker">
     ${base.kind === 'projection' ? `<span class="k-tag">只读投影</span>` : `<span class="k-tag">${esc(base.name)}</span>`}
+    ${base.kind === 'projection' ? '' : visTagHTML(nodeVis(node, base), base.syncable === true)}
     ${rootTitle ? `<span class="k-sep"></span><span class="k-path">${esc(rootTitle)}</span>` : ''}
     <span class="k-sep"></span><span class="node-id">${esc(node.id)}</span>
     ${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}
@@ -3018,7 +3419,7 @@ function saveEdit() {
   node.at = '刚刚';
   base.at = '刚刚';
   state.editing = false;
-  showToast('已保存（演示稿：只修改当前页面内存）');
+  showToast('已保存（未连接宿主时仅修改当前页面内存，刷新后不保留）');
   renderAll();
 }
 
@@ -3029,7 +3430,7 @@ function openSendDialog(base, node) {
   openModal(`
     <div class="modal-kicker">送进对话</div>
     <h2>把这条记忆送进对话</h2>
-    <p class="modal-sub">将把节点作为上下文交给 Agent，省去每次从零解释的过程。演示稿不会写入真实会话。</p>
+    <p class="modal-sub">将把节点作为上下文交给 Agent，省去每次从零解释的过程。当前为独立预览，不会写入真实会话。</p>
     <div class="modal-preview">
       <div class="mp-kicker"><span class="node-id">${esc(node.id)}</span><span class="sep"></span><span>${esc(base.name)}</span>${node.archived ? '<span class="k-tag archived">已废弃</span>' : ''}</div>
       <h3>${esc(node.title)}</h3>
@@ -3045,7 +3446,7 @@ function confirmSend(nodeId) {
   const base = currentBase();
   const node = base ? nodeOf(base, nodeId) : null;
   closeModal();
-  if (node) showToast('已把「' + node.title + '」送进对话（演示稿）');
+  if (node) showToast('已把「' + node.title + '」送进对话（当前为独立预览）');
 }
 
 /* ---------- 修改历史（上一版 vs 当前版本） ---------- */
@@ -4159,23 +4560,158 @@ function handleCanvasEvent(ev, rootEl) {
  * 设置页 + 事件绑定 + 启动
  * ============================================================ */
 
-function setInjectMode(mode) {
-  state.injectMode = mode === 'full' ? 'full' : 'on-demand';
+function kbSaved(res) {
+  return !!(res && res.ok !== false && !res.timeout && !res.offline);
+}
+function kbOffline(res) {
+  return !!(res && (res.offline || res.timeout));
+}
+function settingsError(res) {
+  return (res && res.error) || '宿主没有响应';
+}
+function syncEnabledFromSelection() {
+  if (!Array.isArray(state.selection)) return;
+  for (const b of state.bases) if (!b.readonly) state.enabled[b.id] = state.selection.includes(b.id);
+}
+function refreshEnabledUi(baseId) {
+  if (state.page === 'settings') renderSettings();
+  if (state.page === 'detail' && state.baseId === baseId) {
+    const sw = $('#detail-enabled');
+    if (sw) sw.setAttribute('aria-checked', state.enabled[baseId] ? 'true' : 'false');
+  }
+}
+function setInjectMode(baseId, mode) {
+  const base = baseById(baseId);
+  if (!base || base.readonly) return;
+  const next = mode === 'full' ? 'full' : 'index';
+  const prev = state.inject[baseId] === 'full' ? 'full' : 'index';
+  if (prev === next) return;
+  state.inject[baseId] = next;
   renderSettings();
-  showToast(state.injectMode === 'full' ? '注入方式已设为：全文注入（演示）' : '注入方式已设为：按需检索（演示）');
+  kbRequest('inject', { base: baseId, mode: next }).then(res => {
+    if (kbSaved(res)) {
+      const data = res.data && typeof res.data === 'object' ? res.data : {};
+      const inject = data.inject && typeof data.inject === 'object' ? data.inject : null;
+      state.inject[baseId] = (inject ? inject[baseId] : next) === 'full' ? 'full' : 'index';
+      renderSettings();
+      showToast('「' + base.name + '」注入方式已设为：' + (state.inject[baseId] === 'full' ? '全文注入' : '按需检索'));
+      return;
+    }
+    if (kbOffline(res)) { showToast('未连接宿主，已在本地切换（刷新后不保留）'); return; }
+    state.inject[baseId] = prev;
+    renderSettings();
+    showToast('设置失败：' + settingsError(res));
+  });
 }
 
 function toggleBaseEnabled(baseId) {
   const base = baseById(baseId);
   if (!base || base.readonly) return;
-  state.enabled[baseId] = !state.enabled[baseId];
-  const on = !!state.enabled[baseId];
-  if (state.page === 'settings') renderSettings();
-  if (state.page === 'detail' && state.baseId === baseId) {
-    const sw = $('#detail-enabled');
-    if (sw) sw.setAttribute('aria-checked', on ? 'true' : 'false');
+  const prevOn = !!state.enabled[baseId];
+  const nextOn = !prevOn;
+  const cats = categoriesOf().filter(b => !b.readonly);
+  const all = Array.isArray(state.selection) ? state.selection.slice() : cats.map(b => b.id);
+  let nextEnabled;
+  if (nextOn) {
+    if (!all.includes(baseId)) all.push(baseId);
+    nextEnabled = all;
+  } else {
+    nextEnabled = all.filter(id => id !== baseId);
   }
-  showToast('「' + base.name + '」' + (on ? '已开启给模型看（全局生效）' : '已关闭给模型看'));
+  state.enabled[baseId] = nextOn;
+  refreshEnabledUi(baseId);
+  kbRequest('selection', { scope: 'workspace', enabled: nextEnabled }).then(res => {
+    if (kbSaved(res)) {
+      const data = res.data && typeof res.data === 'object' ? res.data : {};
+      if (Array.isArray(data.enabled)) {
+        state.selection = data.enabled.slice();
+        syncEnabledFromSelection();
+      } else {
+        state.selection = nextEnabled.slice();
+      }
+      refreshEnabledUi(baseId);
+      showToast('「' + base.name + '」' + (state.enabled[baseId] ? '已开启给模型看（全局生效）' : '已关闭给模型看'));
+      return;
+    }
+    if (kbOffline(res)) {
+      state.selection = nextEnabled.slice();
+      showToast('未连接宿主，已在本地切换（刷新后不保留）');
+      return;
+    }
+    state.enabled[baseId] = prevOn;
+    refreshEnabledUi(baseId);
+    showToast('设置失败：' + settingsError(res));
+  });
+}
+
+function setAttachmentModeMode(mode) {
+  const next = mode === 'required' ? 'required' : 'on-demand';
+  const prev = state.attachmentMode === 'required' ? 'required' : 'on-demand';
+  if (prev === next) return;
+  state.attachmentMode = next;
+  renderSettings();
+  kbRequest('attachmentMode', { mode: next }).then(res => {
+    if (kbSaved(res)) {
+      const data = res.data && typeof res.data === 'object' ? res.data : {};
+      state.attachmentMode = data.attachmentMode === 'required' ? 'required' : 'on-demand';
+      renderSettings();
+      showToast('附件读取方式：' + (state.attachmentMode === 'required' ? '必须读取' : '按需读取'));
+      return;
+    }
+    if (kbOffline(res)) { showToast('未连接宿主，已在本地切换（刷新后不保留）'); return; }
+    state.attachmentMode = prev;
+    renderSettings();
+    showToast('设置失败：' + settingsError(res));
+  });
+}
+
+function saveIngestModelFromForm() {
+  const pEl = $('#setting-model-provider');
+  const mEl = $('#setting-model-model');
+  const provider = ((pEl && pEl.value) || '').trim();
+  const model = ((mEl && mEl.value) || '').trim();
+  if (!provider || !model) { showToast('请填写知识库 Agent 模型的 provider 和 model'); if (pEl && !provider) pEl.focus(); else if (mEl) mEl.focus(); return; }
+  showToast('正在保存模型配置…');
+  kbRequest('ingestModel', { provider, model }).then(res => {
+    if (kbSaved(res)) {
+      const data = res.data && typeof res.data === 'object' ? res.data : {};
+      const saved = data.model && typeof data.model === 'object' ? data.model : null;
+      const p = saved && typeof saved.provider === 'string' && saved.provider ? saved.provider : provider;
+      const m = saved && typeof saved.model === 'string' && saved.model ? saved.model : model;
+      state.ingestModel = { provider: p, model: m };
+      renderSettings();
+      showToast('知识库 Agent 模型已保存：' + p + ' / ' + m);
+      return;
+    }
+    if (kbOffline(res)) {
+      state.ingestModel = { provider, model };
+      renderSettings();
+      showToast('未连接宿主，已临时保存（刷新后不保留）');
+      return;
+    }
+    showToast('保存失败：' + settingsError(res));
+  });
+}
+
+function toggleLive(on) {
+  const next = typeof on === 'boolean' ? on : !state.live;
+  const prev = !!state.live;
+  if (next === prev) return;
+  state.live = next;
+  renderSettings();
+  kbRequest('live', { on: next }).then(res => {
+    if (kbSaved(res)) {
+      const data = res.data && typeof res.data === 'object' ? res.data : {};
+      state.live = typeof data.live === 'boolean' ? data.live : next;
+      renderSettings();
+      showToast(state.live ? '已开启记录调用过程' : '已关闭记录调用过程');
+      return;
+    }
+    if (kbOffline(res)) { showToast('未连接宿主，已在本地切换（刷新后不保留）'); return; }
+    state.live = prev;
+    renderSettings();
+    showToast('设置失败：' + settingsError(res));
+  });
 }
 
 function fallbackCopy(text) {
@@ -4215,6 +4751,219 @@ function copyDemoPath() {
   );
 }
 
+/* ---------- 工作区与同步（设置页） ---------- */
+function currentWorkspace() {
+  const cur = WORKSPACE_STATE.current;
+  if (!cur || typeof cur !== 'object') return null;
+  return cur;
+}
+function workspaceDisplayName(ws) {
+  if (!ws) return '未识别的工作区';
+  const cwd = typeof ws.cwd === 'string' ? ws.cwd : '';
+  if (!cwd) return '当前工作区';
+  const parts = cwd.split(/[\\/]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : cwd;
+}
+function syncStatusText(st) {
+  if (!st || typeof st !== 'object') return '';
+  const bits = [];
+  if (st.ok === false || st.error || st.message) {
+    const msg = st.message || st.error || '同步失败';
+    return String(msg);
+  }
+  if (st.committed || st.pulled || st.pushed) {
+    bits.push(`提交 ${st.committed ? (st.committed === true ? 1 : st.committed) : 0}`);
+    bits.push(`拉取 ${st.pulled ? (st.pulled === true ? 1 : st.pulled) : 0}`);
+    bits.push(`推送 ${st.pushed ? (st.pushed === true ? 1 : st.pushed) : 0}`);
+  }
+  if (st.at) bits.push('于 ' + String(st.at));
+  if (st.message) bits.push(String(st.message));
+  if (st.code) bits.push('（' + String(st.code) + '）');
+  return bits.join(' · ') || '已同步';
+}
+function workspaceGitFields(ws) {
+  const vis = ws && ws.visibility === 'public' ? 'public' : 'private';
+  if (vis !== 'public') {
+    return `<div class="setting-note ws-private-note">${icon('lock')}<span><b>私有工作区：知识只保存在本地，永不上传。</b>仓库地址与分支配置在私有模式下不可用。</span></div>`;
+  }
+  const git = ws && ws.git && typeof ws.git === 'object' ? ws.git : {};
+  const url = typeof git.url === 'string' ? git.url : '';
+  const branch = typeof git.branch === 'string' && git.branch ? git.branch : 'main';
+  const remote = typeof git.remote === 'string' && git.remote ? git.remote : 'origin';
+  return `<div class="ws-fields">
+      <div class="ws-field"><label for="ws-git-url">仓库地址</label><input id="ws-git-url" type="text" data-ws-git-url value="${esc(url)}" placeholder="例如 https://github.com/you/knowledge.git" spellcheck="false" autocomplete="off"></div>
+      <div class="ws-field"><label for="ws-git-branch">分支</label><input id="ws-git-branch" type="text" data-ws-git-branch value="${esc(branch)}" placeholder="main" spellcheck="false" autocomplete="off"></div>
+      <div class="ws-field"><label>远端</label><span class="sync-state">${esc(remote)}</span></div>
+    </div>
+    <div class="ws-sync-status"><div class="sync-state${state.syncUi.error ? ' is-error' : (state.syncUi.status && state.syncUi.status.ok !== false ? ' is-ok' : '')}">${esc(syncUiText())}</div></div>
+    <div class="ws-actions">
+      <button class="btn-outline btn-small" type="button" data-ws-git-save>${icon('check')}保存仓库配置</button>
+      <button class="btn-outline btn-small" type="button" data-ws-sync-now${state.syncUi.running ? ' disabled' : ''}>${icon('refresh')}${state.syncUi.running ? '同步中…' : '立即同步'}</button>
+    </div>`;
+}
+function syncUiText() {
+  if (state.syncUi.running) return '正在同步…';
+  if (state.syncUi.error) return '同步失败：' + state.syncUi.error;
+  const ws = currentWorkspace();
+  const gitStatus = ws && ws.git && ws.git.status && typeof ws.git.status === 'object' ? ws.git.status : {};
+  const last = state.syncUi.status && typeof state.syncUi.status === 'object' ? state.syncUi.status : null;
+  if (last) {
+    const t = syncStatusText(last.status && typeof last.status === 'object' ? last.status : last);
+    if (t) return '最近同步：' + t;
+  }
+  if (gitStatus && Object.keys(gitStatus).length) {
+    const t = syncStatusText(gitStatus);
+    if (t) return '最近同步：' + t;
+  }
+  if (!ws || !ws.git || !ws.git.url) return '尚未配置 git 仓库';
+  return '已配置，尚未同步';
+}
+function workspaceSyncSectionHTML() {
+  const ws = currentWorkspace();
+  const cwd = ws && typeof ws.cwd === 'string' ? ws.cwd : '';
+  const vis = ws && ws.visibility === 'public' ? 'public' : 'private';
+  const syncable = !!(ws && ws.syncable);
+  const enabled = !!(ws && ws.git && ws.git.enabled !== false);
+  const syncableText = vis !== 'public'
+    ? '不可同步（私有工作区）'
+    : syncable ? '可同步（公有 + 仓库已配置）' : (enabled ? '公有，但仓库尚未配置' : '公有，git 同步已关闭');
+  return `<section class="setting-section" id="ws-section">
+      <div class="setting-section-head"><h2>工作区与同步</h2><span class="ss-note">公有 / 私有</span></div>
+      <p class="setting-desc">私有工作区的知识只保存在本地，永不上传；只有公有工作区且配置了 git 仓库才会上传到远端。数据目录内的 .gitignore 会兜底阻止私有内容进入仓库。</p>
+      <div class="setting-row">
+        <div class="setting-row-copy">
+          <div class="setting-row-title">${icon('folder')}当前工作区 · ${esc(workspaceDisplayName(ws))}</div>
+          <div class="setting-path ws-path">${icon('folder')}<span>${esc(cwd || '.dsh-dev-knowledge/')}</span></div>
+        </div>
+        <div class="setting-row-control">
+          <button class="kb-ws-pill ${vis}" type="button" role="switch" aria-checked="${vis === 'public' ? 'true' : 'false'}" aria-label="工作区可见范围：${vis === 'public' ? '公有' : '私有'}" title="${vis === 'public' ? '公有工作区：配置了 git 仓库后会同步到远端' : '私有工作区：知识只保存在本地'}" data-ws-visibility="${vis}" data-next-visibility="${vis === 'public' ? 'private' : 'public'}">
+            <span class="kb-ws-knob"></span><span class="kb-ws-label">${vis === 'public' ? '公有' : '私有'}</span>
+          </button>
+        </div>
+      </div>
+      <div class="setting-row ws-row-fields">
+        <div class="setting-row-copy">
+          <div class="setting-row-title">${icon('upload')}git 同步配置</div>
+          ${workspaceGitFields(ws)}
+        </div>
+        <div class="setting-row-control"><span class="setting-stat">${vis === 'public' ? '公有' : '私有'} · ${syncableText}</span></div>
+      </div>
+      <div class="setting-note">${icon('info')}<span>只在宿主内打开面板时才会真正写入工作区；未连接宿主时刷新后不保留。</span></div>
+    </section>`;
+}
+
+/* 把宿主返回的 workspace 合并进本地状态，并同步 bases 上的可见范围字段（供筛选与标签展示）。 */
+function mergeWorkspaceFromResponse(res, fallback) {
+  const cur = currentWorkspace();
+  if (!cur) return;
+  const data = res && res.data && typeof res.data === 'object' ? res.data : null;
+  const ws = data && data.workspace && typeof data.workspace === 'object' ? data.workspace : null;
+  if (ws) {
+    if (typeof ws.cwd === 'string' && ws.cwd) cur.cwd = ws.cwd;
+    if (ws.visibility === 'public' || ws.visibility === 'private') cur.visibility = ws.visibility;
+    if (typeof ws.isPublic === 'boolean') cur.isPublic = ws.isPublic;
+    else cur.isPublic = cur.visibility === 'public';
+    if (typeof ws.syncable === 'boolean') cur.syncable = ws.syncable;
+    if (ws.git && typeof ws.git === 'object') cur.git = Object.assign({}, cur.git && typeof cur.git === 'object' ? cur.git : {}, ws.git);
+  } else if (fallback && typeof fallback === 'object') {
+    if (fallback.visibility === 'public' || fallback.visibility === 'private') cur.visibility = fallback.visibility;
+    if (typeof fallback.isPublic === 'boolean') cur.isPublic = fallback.isPublic;
+    else cur.isPublic = cur.visibility === 'public';
+    if (typeof fallback.syncable === 'boolean') cur.syncable = fallback.syncable;
+  }
+  const cwd = cur.cwd || '';
+  const vis = cur.visibility === 'public' ? 'public' : 'private';
+  for (const b of state.bases) {
+    if (b.kind !== 'category') continue;
+    if (cwd && b.workspace && b.workspace !== cwd) continue;
+    b.visibility = vis;
+    b.isPublic = vis === 'public';
+    b.syncable = cur.syncable === true;
+  }
+  // 同步更新 workspaces 列表中对应项，后续 workspaceById 查询保持一致。
+  const listed = cwd ? workspaceById(cwd) : null;
+  if (listed && listed !== cur) {
+    listed.visibility = cur.visibility;
+    listed.isPublic = cur.isPublic;
+    listed.syncable = cur.syncable;
+    if (cur.git) listed.git = cur.git;
+  }
+}
+function handleWsVisibilityClick(btn) {
+  const ws = currentWorkspace();
+  if (!ws) { showToast('未识别当前工作区'); return; }
+  const cur = ws.visibility === 'public' ? 'public' : 'private';
+  const vis = btn && typeof btn.dataset.nextVisibility === 'string'
+    ? (btn.dataset.nextVisibility === 'public' ? 'public' : 'private')
+    : (cur === 'public' ? 'private' : 'public');
+  if (cur === vis) return;
+  const applyLocal = () => {
+    mergeWorkspaceFromResponse(null, { visibility: vis, isPublic: vis === 'public', syncable: vis === 'public' ? ws.syncable === true : false });
+    renderSettings();
+    renderAll();
+  };
+  showToast('正在切换可见范围…');
+  kbRequest('setWorkspaceVisibility', { workspace: ws.cwd, visibility: vis }).then(res => {
+    if (res && res.ok !== false && !res.timeout && !res.offline) {
+      mergeWorkspaceFromResponse(res, { visibility: vis, isPublic: vis === 'public' });
+      showToast(vis === 'public' ? '已切换为公有工作区' : '已切换为私有工作区（知识只保存在本地）');
+      renderSettings();
+      renderAll();
+      return;
+    }
+    if (res && res.offline) {
+      // 独立打开或宿主无桥时允许本地演示切换，但明确提示不会持久化。
+      applyLocal();
+      showToast('未连接宿主，已临时切换为' + visibilityLabel(vis) + '（刷新后不保留）');
+      return;
+    }
+    showToast('切换失败：' + ((res && res.error) || '宿主没有响应'));
+  });
+}
+function handleWsGitSave() {
+  const ws = currentWorkspace();
+  if (!ws) { showToast('未识别当前工作区'); return; }
+  if (ws.visibility !== 'public') { showToast('私有工作区不支持 git 同步，请先切换为公有'); return; }
+  const urlEl = $('#ws-git-url');
+  const branchEl = $('#ws-git-branch');
+  const url = ((urlEl && urlEl.value) || '').trim();
+  const branch = ((branchEl && branchEl.value) || '').trim() || 'main';
+  if (!url) { showToast('请填写 git 仓库地址'); if (urlEl) urlEl.focus(); return; }
+  showToast('正在保存仓库配置…');
+  kbRequest('setWorkspaceGit', { workspace: ws.cwd, url, branch, remote: 'origin', enabled: true }).then(res => {
+    if (res && res.ok !== false && !res.timeout && !res.offline) {
+      mergeWorkspaceFromResponse(res, null);
+      showToast('仓库配置已保存');
+      renderSettings();
+      renderAll();
+      return;
+    }
+    if (res && res.offline) { showToast('未连接宿主，无法保存仓库配置'); return; }
+    showToast('保存失败：' + ((res && res.error) || '宿主没有响应'));
+  });
+}
+function handleWsSyncNow() {
+  const ws = currentWorkspace();
+  if (!ws) { showToast('未识别当前工作区'); return; }
+  if (state.syncUi.running) return;
+  if (ws.visibility !== 'public') { showToast('私有工作区的知识永不上传，不会同步'); return; }
+  state.syncUi.running = true;
+  state.syncUi.error = '';
+  state.syncUi.status = null;
+  renderSettings();
+  kbRequest('syncNow', { workspace: ws.cwd }).then(res => {
+    state.syncUi.running = false;
+    state.syncUi.status = res || null;
+    const failed = !res || res.ok === false || res.timeout || res.offline;
+    state.syncUi.error = failed ? ((res && (res.error || (res.timeout ? '宿主没有响应' : '同步失败'))) || '同步失败') : '';
+    mergeWorkspaceFromResponse(res, null);
+    renderSettings();
+    renderAll();
+    if (failed) showToast('同步失败：' + state.syncUi.error);
+    else showToast('同步完成');
+  });
+}
+
 function renderSettings() {
   const root = $('#settings-root');
   if (!root) return;
@@ -4234,19 +4983,22 @@ function renderSettings() {
 
     <section class="setting-section">
       <div class="setting-section-head"><h2>注入方式</h2><span class="ss-note">全局设置</span></div>
-      <p class="setting-desc">决定知识库内容以什么方式交给模型：按需检索只在需要时取用，全文注入则把常驻库内容直接放进上下文。</p>
-      <div class="setting-row">
+      <p class="setting-desc">注入方式是每个库的默认值：按需检索只给标题和触发条件，模型需要时再取正文；全文注入把库的正文直接写进提示词。在画布中编辑或右键节点，可单独选全文或按需。</p>
+      ${cats.map(b => {
+        const mode = state.inject[b.id] === 'full' ? 'full' : 'index';
+        return `<div class="setting-row" data-setting-base="${esc(b.id)}">
         <div class="setting-row-copy">
-          <div class="setting-row-title">${icon('layers')}如何注入</div>
-          <p class="setting-row-desc">按需检索：模型先搜索知识库，再取相关正文；全文注入：每轮对话都带上常驻库的正文。</p>
+          <div class="setting-row-title">${icon(b.icon)}${esc(b.name)}</div>
+          <p class="setting-row-desc">${esc(b.description || '')}</p>
         </div>
         <div class="setting-row-control">
-          <div class="seg" id="inject-seg" role="group" aria-label="注入方式">
-            <button type="button" data-inject="on-demand" class="${state.injectMode === 'on-demand' ? 'on' : ''}">按需检索</button>
-            <button type="button" data-inject="full" class="${state.injectMode === 'full' ? 'on' : ''}">全文注入</button>
+          <div class="seg" data-inject-seg="${esc(b.id)}" role="group" aria-label="${esc(b.name)} 注入方式">
+            <button type="button" data-inject-base="${esc(b.id)}" data-inject-mode="index"${mode === 'index' ? ' class="on" aria-pressed="true"' : ''} title="只给标题和触发条件，正文由模型按需取。适合大库。">按需检索</button>
+            <button type="button" data-inject-base="${esc(b.id)}" data-inject-mode="full"${mode === 'full' ? ' class="on" aria-pressed="true"' : ''} title="正文直接写进提示词，模型不用去取。适合不大、但你希望它每次知道的库。">全文注入</button>
           </div>
         </div>
-      </div>
+      </div>`;
+      }).join('')}
     </section>
 
     <section class="setting-section">
@@ -4274,6 +5026,56 @@ function renderSettings() {
     </section>
 
     <section class="setting-section">
+      <div class="setting-section-head"><h2>附件读取方式</h2><span class="ss-note">全局知识库</span></div>
+      <p class="setting-desc">读取节点时如何处理附件：按需读取只列附件清单，必须读取则自动附上可解析的文本和图片。此设置作用于全局知识库读取工具；手动拖入对话的附件仍作为会话附件发送。</p>
+      <div class="setting-row">
+        <div class="setting-row-copy">
+          <div class="setting-row-title">${icon('file')}附件读取方式</div>
+          <p class="setting-row-desc">${state.attachmentMode === 'required'
+            ? '读取节点时自动附上可解析文本和图片，会增加 token 消耗。每个文本附件最多 8,000 字符、每次最多 6 张图片，其余按需续读；不支持解析的格式仅列路径。'
+            : '读取节点时只列附件清单，模型需要时再读取指定文件或图片。文本支持分段读取，减少无关内容占用上下文。'}</p>
+        </div>
+        <div class="setting-row-control">
+          <div class="seg" id="attachment-seg" role="group" aria-label="附件读取方式">
+            <button type="button" data-attachment-mode="on-demand"${state.attachmentMode === 'on-demand' ? ' class="on" aria-pressed="true"' : ''}>按需读取（默认）</button>
+            <button type="button" data-attachment-mode="required"${state.attachmentMode === 'required' ? ' class="on" aria-pressed="true"' : ''}>必须读取</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="setting-section">
+      <div class="setting-section-head"><h2>知识库 Agent 模型</h2><span class="ss-note">会话入库</span></div>
+      <p class="setting-desc">入库到中枢时，知识库 Agent 用这个模型提炼会话。填写 provider 与 model 后保存；留空表示使用宿主默认模型。</p>
+      <div class="setting-row">
+        <div class="setting-row-copy">
+          <div class="setting-row-title">${icon('sliders')}知识库 Agent 模型</div>
+          <p class="setting-row-desc">当前：${state.ingestModel.provider || state.ingestModel.model ? esc(state.ingestModel.provider || '—') + ' / ' + esc(state.ingestModel.model || '—') : '尚未单独配置（使用宿主默认模型）'}</p>
+        </div>
+        <div class="setting-row-control">
+          <input class="setting-input" id="setting-model-provider" type="text" placeholder="provider" aria-label="模型 provider" value="${esc(state.ingestModel.provider)}" spellcheck="false" autocomplete="off">
+          <span class="setting-sep">/</span>
+          <input class="setting-input" id="setting-model-model" type="text" placeholder="model" aria-label="模型 model" value="${esc(state.ingestModel.model)}" spellcheck="false" autocomplete="off">
+          <button class="btn-outline btn-small" type="button" data-setting="save-model">${icon('check')}保存模型</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="setting-section">
+      <div class="setting-section-head"><h2>记录调用过程</h2><span class="ss-note">activity.log</span></div>
+      <p class="setting-desc">打开后，宿主会在每次工具调用开始时也写一行 activity.log，面板才能显示“正在做什么”。代价是日志大约翻倍。</p>
+      <div class="setting-row">
+        <div class="setting-row-copy">
+          <div class="setting-row-title">${icon('history')}记录调用过程</div>
+          <p class="setting-row-desc">${state.live ? '已开启：工具调用开始时也会记录，日志大约翻倍。' : '关闭中：只记录工具调用完成后的结果。'}</p>
+        </div>
+        <div class="setting-row-control">
+          <span class="switch" role="switch" tabindex="0" data-setting-live aria-checked="${state.live ? 'true' : 'false'}" aria-label="记录调用过程"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="setting-section">
       <div class="setting-section-head"><h2>数据与存储</h2><span class="ss-note">工作区</span></div>
       <p class="setting-desc">知识库以 JSON 文件保存在工作区的 .dsh-dev-knowledge/ 目录中，规则、方案、应用都收在同一个目录下。</p>
       <div class="setting-row">
@@ -4292,8 +5094,10 @@ function renderSettings() {
         </div>
         <div class="setting-row-control"><span class="setting-stat">${state.bases.length} 个库</span></div>
       </div>
-      <div class="setting-note">${icon('info')}<span>知识库全局生效，位于会话之上；从不同会话收录精华将在后续版本支持。演示稿不会写入磁盘。</span></div>
+      <div class="setting-note">${icon('info')}<span>知识库全局生效，位于会话之上；从不同会话收录精华将在后续版本支持。连接宿主时修改会写入工作区的 .dsh-dev-knowledge/ 目录，未连接宿主时只保留在当前页面、刷新后不保留。</span></div>
     </section>
+
+    ${workspaceSyncSectionHTML()}
 
     <div class="settings-foot">
       <button class="btn-outline" type="button" data-action="go-home">${icon('arrow-left')}返回知识库首页</button>
@@ -4335,13 +5139,16 @@ function bindStaticEvents() {
     ev.preventDefault();
     openCategory(card.dataset.catId);
   });
-  $('#new-base-btn').addEventListener('click', openNewBaseModal);
+  $('#new-cat-btn').addEventListener('click', () => openNewCategoryModal(defaultScopeBaseId(), null));
+  $('#new-node-btn').addEventListener('click', () => openNewNodeModal(defaultScopeBaseId(), null));
 
   // 类目页
   const catRoot = $('#category-root');
   catRoot.addEventListener('click', ev => {
     const t = ev.target;
     if (t.closest('[data-cat-back]')) { openHome(); return; }
+    if (t.closest('[data-cat-new]')) { if (state.baseId) openNewCategoryModal(state.baseId, state.catSub || null); return; }
+    if (t.closest('[data-node-new]')) { if (state.baseId) openNewNodeModal(state.baseId, state.catSub || null); return; }
     const modeBtn = t.closest('[data-cat-mode]');
     if (modeBtn) { setCategoryMode(modeBtn.dataset.catMode); return; }
     if (t.closest('[data-clear-search]') || t.closest('#cat-search-clear')) { clearCategorySearch(); return; }
@@ -4349,6 +5156,8 @@ function bindStaticEvents() {
     if (t.closest('#cat-canvas')) { handleCanvasEvent(ev, catRoot.querySelector('#cat-canvas')); return; }
     const subBtn = t.closest('.sub-card[data-sub-id]');
     if (subBtn && state.baseId) { openCategory(state.baseId, subBtn.dataset.subId); return; }
+    const vt = t.closest('[data-node-vis-toggle]');
+    if (vt) { ev.preventDefault(); ev.stopPropagation(); toggleNodeVis(vt.dataset.nodeVisToggle); return; }
     const nodeBtn = t.closest('.know-card[data-node-id]');
     if (nodeBtn && state.baseId) { openNode(state.baseId, nodeBtn.dataset.nodeId); }
   });
@@ -4362,6 +5171,9 @@ function bindStaticEvents() {
     }
   });
   catRoot.addEventListener('keydown', ev => {
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.closest && ev.target.closest('[data-node-vis-toggle]')) {
+      ev.preventDefault(); ev.stopPropagation(); toggleNodeVis(ev.target.closest('[data-node-vis-toggle]').dataset.nodeVisToggle); return;
+    }
     if (ev.target && ev.target.id === 'cat-search-input' && ev.key === 'Escape') {
       ev.preventDefault();
       ev.stopPropagation();
@@ -4407,6 +5219,16 @@ function bindStaticEvents() {
 
   const article = $('#article');
   article.addEventListener('click', ev => {
+    if (ev.target.closest('[data-cat-new]')) {
+      const cb = currentBase();
+      if (cb) openNewCategoryModal(cb.id, state.nodeId || null);
+      return;
+    }
+    if (ev.target.closest('[data-node-new]')) {
+      const cb = currentBase();
+      if (cb) openNewNodeModal(cb.id, state.nodeId || null);
+      return;
+    }
     const btn = ev.target.closest('[data-action]');
     if (!btn) return;
     const base = currentBase();
@@ -4443,18 +5265,39 @@ function bindStaticEvents() {
   const settingsRoot = $('#settings-root');
   settingsRoot.addEventListener('click', ev => {
     if (ev.target.closest('#settings-back') || ev.target.closest('[data-action="go-home"]')) { openHome(); return; }
-    const inj = ev.target.closest('[data-inject]');
-    if (inj) { setInjectMode(inj.dataset.inject); return; }
+    const inj = ev.target.closest('[data-inject-base]');
+    if (inj) { setInjectMode(inj.dataset.injectBase, inj.dataset.injectMode); return; }
     const sw = ev.target.closest('.switch[data-enabled-base]');
     if (sw) { toggleBaseEnabled(sw.dataset.enabledBase); return; }
+    const liveSw = ev.target.closest('[data-setting-live]');
+    if (liveSw) { toggleLive(); return; }
+    const att = ev.target.closest('[data-attachment-mode]');
+    if (att) { setAttachmentModeMode(att.dataset.attachmentMode); return; }
+    if (ev.target.closest('[data-setting="save-model"]')) { saveIngestModelFromForm(); return; }
     if (ev.target.closest('[data-setting="copy-path"]')) { copyDemoPath(); return; }
+    const visBtn = ev.target.closest('[data-ws-visibility]');
+    if (visBtn) { handleWsVisibilityClick(visBtn); return; }
+    if (ev.target.closest('[data-ws-git-save]')) { handleWsGitSave(); return; }
+    if (ev.target.closest('[data-ws-sync-now]')) { handleWsSyncNow(); return; }
   });
   settingsRoot.addEventListener('keydown', ev => {
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
     const sw = ev.target.closest('.switch[data-enabled-base]');
-    if (!sw) return;
-    ev.preventDefault();
-    toggleBaseEnabled(sw.dataset.enabledBase);
+    if (sw) { ev.preventDefault(); toggleBaseEnabled(sw.dataset.enabledBase); return; }
+    const liveSw = ev.target.closest('[data-setting-live]');
+    if (liveSw) { ev.preventDefault(); toggleLive(); return; }
+  });
+  settingsRoot.addEventListener('change', ev => {
+    const t = ev.target;
+    if (t && t.id === 'setting-model-provider') state.ingestModel.provider = String(t.value || '').trim();
+    else if (t && t.id === 'setting-model-model') state.ingestModel.model = String(t.value || '').trim();
+  });
+  settingsRoot.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    if (ev.target && (ev.target.id === 'setting-model-provider' || ev.target.id === 'setting-model-model')) {
+      ev.preventDefault();
+      saveIngestModelFromForm();
+    }
   });
 
   // 弹层
@@ -4467,10 +5310,18 @@ function bindStaticEvents() {
     if (type === 'send-confirm') confirmSend(act.dataset.nodeId);
     else if (type === 'archive-confirm') confirmArchive(act.dataset.nodeId);
   });
+  modalLayer.addEventListener('change', ev => {
+    const t = ev.target;
+    if (!t || !t.id) return;
+    if (t.id === 'new-node-base') syncNewFormScope('knowledge', t.value, '');
+    else if (t.id === 'new-cat-base') syncNewFormScope('category', t.value, '');
+    else if (t.id === 'new-node-parent') syncNewNodeNewCatField();
+  });
   modalLayer.addEventListener('submit', ev => {
-    if (ev.target && ev.target.id === 'new-base-form') {
+    if (ev.target && ev.target.id === 'new-node-form') {
       ev.preventDefault();
-      createNewBase();
+      submitNewNodeForm(ev.target.dataset.kind === 'category' ? 'category' : 'knowledge')
+        .catch(err => showToast('创建失败：' + ((err && err.message) || err)));
     }
   });
 

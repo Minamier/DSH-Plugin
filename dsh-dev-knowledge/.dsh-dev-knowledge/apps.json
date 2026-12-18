@@ -167,7 +167,7 @@
     },
     {
       "id": "n1",
-      "parent": null,
+      "parent": "a-plugin",
       "title": "dsh-dev-knowledge 默认数据与运行数据分离",
       "body": "插件目录内 `dsh-dev-knowledge/.dsh-dev-knowledge/` 中，只有 5 个随包默认文件被跟踪并发布：`welcome.json`、`rules.json`、`solutions.json`、`apps.json`、`selection.json`（配置类）；`package.json` 的 `files` 显式列出它们。运行时产生的 `activity.log`、`events.jsonl`、`layout.json`、`pending.json`、`session-ingest-*.json`、`*.bak` 以及用户写入的知识点属于运行产物，不在 `files` 清单中，不会随 npm 包上传。\n\n- 仓库根 `.gitignore:19` 的 `/.dsh-dev-knowledge/` 整个忽略根目录同名目录。\n- `.gitignore:21` 的 `dsh-dev-knowledge/.dsh-dev-knowledge/*` 忽略插件内全部文件，随后第 22–26 行用 `!` 例外规则放行上述 5 个默认文件；插件内 `.gitignore` 的 `*.log` 等规则另忽略部分产物。\n- 发布前有两道自动拦截：`scripts/prepublish-check.mjs` 用 `npm pack --dry-run --json` 校验包中必须含这 5 个 JSON 且 `.dsh-dev-knowledge/` 下只允许 `.json`；`test/test-bundle-install.mjs` 断言安装包里没有 `activity.log`、`events.jsonl`、`pending.json`。\n- 风险边界：默认 JSON 本身被 git 跟踪，若被运行时写入（例如 `session-ingest` 追加节点）会污染发布内容，发布前应确认这几个文件与 HEAD 无 diff。\n- 直接用整个插件目录做本地路径上传或复制不会走 `files` 清单，需另行留意。\n\n什么时候该想起它：要确认哪些数据会随插件发布、排查 `.dsh-dev-knowledge` 是否会被 git 忽略或打包，或发现默认知识库被运行时写入污染时。",
       "change": "added",
@@ -632,6 +632,191 @@
       "contentHash": "f889180fc2b7e655faeb5e585ade5ee7a64c8b4edcba5f191d2740417c79faa3",
       "updatedAt": "2026-12-17T09:27:50.667Z",
       "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n9",
+      "parent": "a-guide",
+      "title": "DSH review-lite preset 的 compaction 配置口径",
+      "body": "在 DSH 自定义 preset（如 `review-lite`）中补齐 compaction 能力时，沿用标准 preset 的写法：\n\n- 建一个 `cordis:group` 组：`id: compaction`、`name: cordis:group`、`group: true`、`isolate: { compaction: true, toolResultPruner: true }`；\n- 组内三个子插件：`compaction-basic`（`@deepseek-ai/dsh-compaction-basic`）、`command-compact`（`@deepseek-ai/dsh-command-compact`）、`tool-result-pruner`（`@deepseek-ai/dsh-compaction-tool-result-pruner`，config `thresholdChars: 8192` / `headChars: 4096` / `tailChars: 1024`）；\n- 不需要在 preset 内再挂 `token-meter`：LLM / session / token-meter 由 host 平面提供，只有 compaction 三件移到 preset 平面；\n- 三个包由 DSH 安装包自身依赖提供，preset 的 bundle `package.json` 无需声明 dependencies；\n- 只读 preset 应保持 persona 只读声明与 `tool-fs`（read/readImage=true，write/edit/applyPatch=false）不变，不引入写工具或无关插件。\n\n什么时候该想起它：要给某个 DSH preset 补 compaction、或核对 preset 的 compaction 字段是否与 DSH 官方 standard/minimal preset 对齐时。",
+      "change": "added",
+      "at": "2026-12-17 19:26",
+      "history": [
+        {
+          "at": "2026-12-17 19:26",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "DSH",
+        "compaction",
+        "cordis:group",
+        "preset",
+        "tool-result-pruner",
+        "token-meter",
+        "isolate"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "preset",
+            "compaction",
+            "dsh",
+            "review-lite",
+            "true",
+            "三个"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-2171f510-fa60-4f10-9db1-8c2ec660da44",
+      "contentHash": "19ee8a5590d3b3fb7fffc3602188f50214ff915aac1ddcad5332dcdd59ac51f6",
+      "updatedAt": "2026-12-17T11:26:17.709Z",
+      "createdAt": "2026-12-17 19:26"
+    },
+    {
+      "id": "n10",
+      "parent": "a-guide",
+      "title": "计划合理率与并行度指标（dsh-dev-workflow）",
+      "body": "dsh-dev-workflow 用「任务合理率」衡量评估产出的工作包计划是否真能并行：\n\n- `makespanMinutes` = 依赖 DAG 上关键路径的工时和（`lib/metrics.js` createPredictedMetrics 口径：`finish = estimatedMinutes + max(finish(dep))`）\n- `busyMinutes = Σ estimatedMinutes`\n- `reasonableRatio = busy / (n × makespan)`，n = 工作包数，夹在 0..1\n- `idleRatio = (n×makespan − busy)/(n×makespan)`；`parallelWidth` 按最早开工区间取峰值（串行链=1，n 个无依赖包=n）\n\n`lib/evaluate.js` 的 `computePlanBalance(packages)` 返回 `packageCount/makespanMinutes/busyMinutes/totalWindowMinutes/idleRatio/reasonableRatio/criticalPath/criticalPathMinutes/parallelWidth`；遇环（三色 DFS 检测）、未知依赖、重复 id、自依赖、非法输入一律返回 `{ error }` 而不抛错。`normalizeEvaluation` 把结果写入 `planBalance` 但**不做硬拒绝**。\n\n展示侧：`lib/workflow.js` 的 `resolvePlanBalance` 优先取 `evaluation.planBalance`，缺失或带 error 时回退到 `flow.metrics.predicted`（仅能给出合理率与 makespan），再取值用 `formatPlanBalance` 输出为「评估观测：预估合理率 X% · 并行度 N · 关键路径 a→b（M 分钟）」，<0.5 时追加重排提示。\n\n什么时候该想起它：需要解释或修改 dsh-dev-workflow 的任务合理率、并行度、关键路径相关指标与展示，或排查指标与预估工时不一致时。",
+      "change": "added",
+      "at": "2026-12-17 19:50",
+      "history": [
+        {
+          "at": "2026-12-17 19:50",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dsh-dev-workflow",
+        "合理率",
+        "reasonableRatio",
+        "computePlanBalance",
+        "planBalance",
+        "criticalPath",
+        "parallelWidth",
+        "makespan",
+        "lib/metrics.js"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "合理",
+            "理率",
+            "并行",
+            "依赖",
+            "行度",
+            "指标"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-583b94d7-ccbb-4434-8dda-2abfbffa814a",
+      "contentHash": "00683f215a439c88ed4ed5fe31831fbf2ab91ece616aab2c822d92b80018d557",
+      "updatedAt": "2026-12-17T11:50:54.509Z",
+      "createdAt": "2026-12-17 19:50"
+    },
+    {
+      "id": "n11",
+      "parent": "a-guide-what",
+      "title": "dsh-dev-knowledge 模块与校验脚本分布",
+      "body": "项目 `dsh-dev-knowledge`（中枢苏达·知识库）的主要组成：\n- `lib/store.js`：节点/分类存储与最底层入库规则；`lib/brain/service.js`：knowledge API；`lib/panel.js`：向面板注入 workspace/visibility/isPublic/syncable 等字段；\n- `lib/workspace-scope.js`：工作区隔离、路径/C 盘/remote/branch 校验、`.gitignore` 兜底；`lib/git-sync.js`：防抖写入、定时拉取推送、冲突策略 manual/ours/theirs；\n- `lib/routes.js`：面板/同步路由分发与 notify；`index.js`：接线同步生命周期 effect；\n- `demo.html` + `client.js`：面板页与 MainPanel iframe 的 `postMessage` 桥（白名单：createCategory / createNode / setWorkspaceVisibility / setWorkspaceGit / syncNow）；\n- `lib/seed.js`：内置教程/手册生成源；`scripts/build-manual.mjs` 生成 MANUAL.md；`scripts/prepublish-check.mjs` 校验版本记录与 mtime；\n- `test/*.mjs` 由 `package.json` 的 scripts.test 汇总（`npm test`），`check/` 下的 check 脚本走静态校验（如 check-actions 只比对 client 发出的动作名与路由白名单，新增路由动作需同步该白名单）。\n\n证据与产物统一放 `test-artifacts/`，截图在 `test-artifacts/screenshots/`。\n\n什么时候该想起它：定位某个功能属于哪个模块、或判断改一个文件是否会影响生成物/校验脚本时。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "dsh-dev-knowledge",
+        "lib",
+        "scripts",
+        "check/",
+        "test-artifacts",
+        "postMessage 桥",
+        "模块分工"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "校验",
+            "脚本",
+            "面板",
+            "同步",
+            "路由",
+            "白名"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "cc276ec195d9ea0b0b25f6810c3e3a86d0c3ddc955a9291d097a3ed1d61584b3",
+      "updatedAt": "2026-12-17T11:52:02.650Z",
+      "createdAt": "2026-12-17 19:52"
     }
   ],
   "links": [

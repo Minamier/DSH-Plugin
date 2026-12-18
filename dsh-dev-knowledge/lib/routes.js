@@ -22,12 +22,14 @@ import { readDiaryReplies, submitDiaryReply } from './diary-replies.js'
  */
 
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import {
   addLink, assertId, DIRNAME, listBases, loadBase, purgeNode, removeBase, removeLink, setLinkNote, removeNode, renameBase, saveBase,
-  revertNode, revertUnreviewed, upsertNode,
-  mimeOfAny, putAssetBytes,
+  revertNode, revertUnreviewed, upsertNode, setNodeVisibility,
+  mimeOfAny, putAssetBytes, readWorkspaceSettings,
 } from './store.js'
+import { resolveScope, assertWorkspacePath } from './workspace-scope.js'
+import { createGitSync } from './git-sync.js'
 import { parseActivity } from './tools.js'
 import {
   readAttachmentMode, writeAttachmentMode, basesInOrder, readColors, readInject, readNodeInject, writeNodeInject, pruneNodeInject, readLayout, readLive, readNames, readShapes, readSizes, readSelection, readCollapsed, writeCollapsed, pruneCollapsed,
@@ -45,6 +47,8 @@ import {
   ingestModelSet as saveIngestModel,
 } from './session-ingest/routes.js'
 import {
+  createCategory,
+  createNode,
   ingestDocument,
   listKnowledge,
   reviewNode,
@@ -52,6 +56,29 @@ import {
   searchKnowledge,
   verifyKnowledge,
 } from './brain/service.js'
+
+let sharedGitSync = null
+
+/** 进程内共享的同步引擎（路由动作与 index.js 生命周期共用同一实例）。 */
+export function getSharedGitSync() {
+  if (!sharedGitSync) sharedGitSync = createGitSync({ root: () => knowledgeRoot(), onStatus: () => {} })
+  return sharedGitSync
+}
+
+/** 测试注入替代引擎。 */
+export function setSharedGitSyncForTests(engine) {
+  sharedGitSync = engine
+}
+
+/** 写入知识库后触发同步通知：仅公有且已配置仓库的工作区生效，失败不影响写入。 */
+async function notifyWorkspaceWrite(cwd) {
+  try {
+    const settings = await readWorkspaceSettings(knowledgeRoot())
+    const scope = resolveScope(settings, cwd)
+    if (!scope.isPublic || !scope.syncable) return
+    getSharedGitSync().notifyWrite(cwd)
+  } catch { /* 同步失败不影响写入 */ }
+}
 
 /** Presentation writes for the lingshu projection are local, but knowledge edits are refused. */
 function assertWritable(id) {
@@ -572,13 +599,35 @@ export async function listWorkspaces(ctx, currentSessionId, home = process.env.D
   }
   // 当前会话 id 只用于旧客户端的会话开关语义；数据目录永远是全局根。
   const sessionId = typeof currentSessionId === 'string' && currentSessionId.length > 0 ? currentSessionId : null
+  // 工作区可见性/同步字段来自全局 workspaces 配置；未配置时按最保守的 private 处理。
+  // 保留原有字段（name 仍是「全局知识库」）以兼容旧客户端与既有测试，另外提供真实的目录名 workspaceName
+  // 供宿主侧栏工作区行胶囊（client.js installWorkspaceVisibilityPills）按目录名匹配。
+  let settings = { version: 1, workspaces: {} }
+  try {
+    settings = await readWorkspaceSettings(cwd)
+  } catch {
+    settings = { version: 1, workspaces: {} }
+  }
+  const scope = resolveScope(settings, cwd)
+  const isPublic = scope.isPublic === true
+  const git = scope.git && typeof scope.git === 'object' ? scope.git : {}
   return [{
     global: true,
     scope: 'global',
     sessionId,
     name: '全局知识库',
+    workspaceName: basename(cwd) || cwd,
     cwd,
     dataDir: cwd,
+    visibility: isPublic ? 'public' : 'private',
+    isPublic,
+    syncable: scope.syncable === true,
+    git: {
+      url: isPublic && typeof git.url === 'string' ? git.url : '',
+      branch: typeof git.branch === 'string' && git.branch.trim() ? git.branch.trim() : 'main',
+      enabled: git.enabled !== false,
+      remote: typeof git.remote === 'string' && git.remote.trim() ? git.remote.trim() : 'origin',
+    },
     // 'full' injects the bodies, 'index' only the summary. Absence means index, which is what every
     // base did before this existed.
     bases: bases.map((base) => ({ id: base.id, name: base.name, mode: inject[base.id] || 'index' })),
@@ -619,9 +668,27 @@ export function createHandler(ctx) {
       // action === 'state' as well, which no /workspaces request can satisfy.
       if (req.method === 'GET' && action === 'workspaces') {
         const cwd = knowledgeRoot()
+        // 各工作区（workspaces.json 的 key=cwd）的可见性映射，供侧栏工作区行胶囊显示状态；
+        // 只暴露非敏感字段，既有 workspaces 数组/global 条目形状保持不变。
+        const workspaceStates = {}
+        try {
+          const settings = await readWorkspaceSettings(cwd)
+          const entries = settings && typeof settings.workspaces === 'object' && settings.workspaces ? settings.workspaces : {}
+          for (const key of Object.keys(entries)) {
+            if (!key) continue
+            const scope = resolveScope(settings, key)
+            workspaceStates[key] = {
+              name: basename(key) || key,
+              visibility: scope.isPublic ? 'public' : 'private',
+              isPublic: scope.isPublic === true,
+              syncable: scope.syncable === true,
+            }
+          }
+        } catch { /* 读不到配置时返回空映射，客户端按默认 private 处理 */ }
         send(res, 200, {
           ok: true,
           workspaces: await listWorkspaces(ctx, url.searchParams.get('session')),
+          workspaceStates,
           dataDir: cwd,
         })
         return
@@ -658,6 +725,16 @@ export function createHandler(ctx) {
       if (req.method === 'GET' && action === 'ingestModel') {
         const cwd = knowledgeRoot()
         send(res, 200, await readIngestModel(ctx, cwd))
+        return
+      }
+
+      // 同步状态查询：workspace 缺省为全局知识根；C 盘路径被拒绝。
+      if (req.method === 'GET' && action === 'syncStatus') {
+        const ws = url.searchParams.get('workspace') || knowledgeRoot()
+        assertWorkspacePath(ws)
+        const status = await getSharedGitSync().status(ws)
+        const settings = await readWorkspaceSettings(knowledgeRoot())
+        send(res, 200, { ok: true, status, workspace: resolveScope(settings, ws) })
         return
       }
 
@@ -873,24 +950,106 @@ export function createHandler(ctx) {
     return
   }
   if (action === 'createNode') {
-        send(res, 200, {
-          ok: true,
-          ...(await createNodeFromPanel(cwd, payload.base, {
-            title: payload.title,
-            body: payload.body,
-            parent: payload.parent,
-            type: payload.type,
-            layer: payload.layer,
-            state: payload.state,
-            tags: payload.tags,
-            aliases: payload.aliases,
-            keywords: payload.keywords,
-            inject: payload.inject,
-            onConflict: payload.onConflict,
-          })),
-        })
-        return
-      }
+    const result = await createNode(cwd, {
+      baseId: payload.base,
+      title: payload.title,
+      body: payload.body,
+      parent: payload.parent,
+      autoParent: payload.autoParent,
+      by: payload.by === undefined ? null : payload.by,
+      eventBy: 'user',
+      writeMode: 'human',
+      exec: payload.exec,
+      args: {
+        type: payload.type,
+        layer: payload.layer,
+        state: payload.state,
+        tags: payload.tags,
+        aliases: payload.aliases,
+        keywords: payload.keywords,
+        inject: payload.inject,
+        onConflict: payload.onConflict,
+      },
+    })
+    void notifyWorkspaceWrite(cwd)
+    send(res, 200, { ok: true, ...result })
+    return
+  }
+  if (action === 'createCategory') {
+    const result = await createCategory(cwd, {
+      baseId: payload.base,
+      title: payload.title,
+      body: payload.body,
+      parent: payload.parent ?? null,
+      by: payload.by === undefined ? null : payload.by,
+      eventBy: 'user',
+      exec: payload.exec,
+    })
+    void notifyWorkspaceWrite(cwd)
+    send(res, 200, { ok: true, ...result })
+    return
+  }
+  // 逐知识点公有/私有：只改节点自身 visibility 字段，不影响工作区级配置。
+  if (action === 'setNodeVisibility') {
+    if (payload.visibility !== 'public' && payload.visibility !== 'private') {
+      send(res, 400, { ok: false, error: 'visibility must be public or private' })
+      return
+    }
+    const baseId = String(payload.base ?? payload.baseId ?? '').trim()
+    const nodeId = String(payload.node ?? payload.nodeId ?? '').trim()
+    try {
+      assertWritable(baseId)
+      const result = await setNodeVisibility(cwd, baseId, nodeId, payload.visibility)
+      invalidate(cwd)
+      void notifyWorkspaceWrite(cwd)
+      send(res, 200, { ok: true, base: result.base, node: result.node })
+    } catch {
+      send(res, 404, { ok: false, error: 'node not found' })
+    }
+    return
+  }
+  if (action === 'setWorkspaceVisibility') {
+    if (payload.visibility !== 'public' && payload.visibility !== 'private') {
+      send(res, 400, { ok: false, error: 'visibility must be public or private' })
+      return
+    }
+    const ws = String(payload.workspace || knowledgeRoot())
+    assertWorkspacePath(ws)
+    const engine = getSharedGitSync()
+    await engine.setVisibility(ws, payload.visibility)
+    if (payload.visibility === 'private') { try { await engine.stopInterval(ws) } catch {} }
+    const settings = await readWorkspaceSettings(knowledgeRoot())
+    send(res, 200, { ok: true, workspace: resolveScope(settings, ws), status: await engine.status(ws) })
+    return
+  }
+  if (action === 'setWorkspaceGit') {
+    const ws = String(payload.workspace || knowledgeRoot())
+    assertWorkspacePath(ws)
+    const engine = getSharedGitSync()
+    let settings = await readWorkspaceSettings(knowledgeRoot())
+    if (resolveScope(settings, ws).visibility !== 'public') await engine.setVisibility(ws, 'public')
+    await engine.configure(ws, { url: payload.url, branch: payload.branch, remote: payload.remote, enabled: payload.enabled !== false }, 'public')
+    settings = await readWorkspaceSettings(knowledgeRoot())
+    const scope = resolveScope(settings, ws)
+    if (scope.isPublic && scope.syncable) { try { await engine.startInterval(ws) } catch {} }
+    send(res, 200, { ok: true, workspace: scope, status: await engine.status(ws) })
+    return
+  }
+  if (action === 'syncNow') {
+    const ws = String(payload.workspace || knowledgeRoot())
+    assertWorkspacePath(ws)
+    const engine = getSharedGitSync()
+    const result = await engine.sync(ws, { message: payload.message, pull: payload.pull, push: payload.push })
+    const settings = await readWorkspaceSettings(knowledgeRoot())
+    send(res, 200, {
+      ok: result.ok !== false,
+      ...(result.ok === false ? { error: result.message || result.error || '同步失败' } : {}),
+      sync: result,
+      status: await engine.status(ws),
+      workspace: resolveScope(settings, ws),
+    })
+    return
+  }
       if (action === 'purgeNode') {
         send(res, 200, { ok: true, ...(await purgeNodeFromPanel(cwd, payload.base, payload.node)) })
         return

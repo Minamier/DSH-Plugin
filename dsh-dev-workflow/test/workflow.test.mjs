@@ -319,6 +319,36 @@ test('treats a failed review subagent as a failed round', async (t) => {
   assert.match(steerText(world), /第 1\/3 轮独立测试审核未通过/)
 })
 
+test('dev_status 最近审核区块展示 failureTag=review-execution-error 与 reason（含 401 无可用渠道）', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  // 模拟审核执行失败（401 无可用渠道）：startActivation 直接抛错 → onTurnStopping catch 写入 failureTag 与 reason
+  const originalStartActivation = world.ctx.subagents.startActivation
+  world.ctx.subagents.startActivation = async () => {
+    throw new Error('spawn turn failed: 401 无可用渠道 (distributor)')
+  }
+  try {
+  await manager.onTurnStopping({ agent: world.root })
+  } finally {
+    world.ctx.subagents.startActivation = originalStartActivation
+  }
+  let current = manager.store.load('root1').flow
+  assert.notEqual(current.status, 'passed')
+  assert.notEqual(current.review.verdict, 'pass')
+  assert.equal(current.review.failureTag, 'review-execution-error')
+  const status = await manager.status(world.root)
+  assert.match(status, /审核执行失败（failureTag=review-execution-error）：/)
+  assert.match(status, /401 无可用渠道/)
+  assert.match(status, /结束状态：/)
+  assert.doesNotMatch(status, /最近审核（第 1 轮，revision 2）：通过/)
+})
+
 function splitMergeEvaluation() {
   return {
     projectComplexity: 4,
@@ -400,7 +430,17 @@ test('createPlan uses evaluation packages for flow items, team tasks, todo and s
   assert.match(result, /动作=拆分/)
   assert.match(result, /动作=合并/)
   assert.match(result, /预估任务合理率 58\.2%（空转比例 41\.8%）/)
+  // 评估观测：来自 evaluation.planBalance（n=3，makespan=67，busy=117，parallelWidth=2）
+  assert.match(result, /评估观测：预估合理率 58\.2% · 并行度 2 · 关键路径 big-a→util（67 分钟）/)
+  assert.doesNotMatch(result, /旧评估无 planBalance/)
+  assert.doesNotMatch(result, /预估合理率低于 50%/)
   const flow = manager.store.load('root1').flow
+  assert.ok(flow.evaluation.planBalance)
+  assert.ok(Math.abs(flow.evaluation.planBalance.reasonableRatio - 117 / 201) < 1e-12)
+  assert.equal(flow.evaluation.planBalance.parallelWidth, 2)
+  assert.deepEqual(flow.evaluation.planBalance.criticalPath, ['big-a', 'util'])
+  assert.equal(flow.evaluation.planBalance.makespanMinutes, 67)
+  assert.equal(flow.evaluation.planBalance.criticalPathMinutes, 67)
   assert.deepEqual(flow.items.map((item) => item.id), ['big-a', 'big-b', 'util'])
   const util = flow.items.find((item) => item.id === 'util')
   assert.deepEqual(util.originalIds, ['small1', 'small2'])
@@ -458,6 +498,7 @@ test('dev_status shows evaluation summary and predicted/actual idle metric state
   assert.match(status, /util：预计 17 分钟，复杂度 2\/5，动作=合并，originalIds=small1, small2/)
   assert.match(status, /任务合理率与空转比例：/)
   assert.match(status, /预估任务合理率 58\.2%（空转比例 41\.8%）/)
+  assert.match(status, /- 评估观测：预估合理率 58\.2% · 并行度 2 · 关键路径 big-a→util（67 分钟）/)
   assert.match(status, /实测空转：待全部模块完成后计算/)
   assert.match(status, /实测任务合理率：待全部模块完成后计算（空转比例：待全部模块完成后计算）/)
   const flow = manager.store.load('root1').flow
@@ -1394,6 +1435,111 @@ test('审核落盘时更新 knownIssues 与 reviewMemory（fail→unresolved，�
   assert.match(status, /审核轮次记忆：2 轮；未解决 0 项/)
 })
 
+test('评估观测：低合理率（<0.5）回执与 dev_status 追加提示文案', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  const evaluation = splitMergeEvaluation()
+  // big-b 依赖 big-a → 串行链 makespan=100、busy=117、n=3 → 合理率 0.39
+  evaluation.packages[1].dependsOn = ['big-a']
+  world.setEvaluation(evaluation)
+  const result = await manager.createPlan(world.root, {
+    goal: '低合理率计划',
+    items: [
+      { id: 'big', title: '大模块', writeScopes: ['src/core/a/**', 'src/core/b/**'] },
+      { id: 'small1', title: '小工具 A', writeScopes: ['src/util/a.js'] },
+      { id: 'small2', title: '小工具 B', writeScopes: ['src/util/b.js'] },
+    ],
+  })
+  assert.match(result, /评估观测：预估合理率 39\.0% · 并行度 2 · 关键路径 big-a→big-b（100 分钟）/)
+  assert.match(result, /；提示：预估合理率低于 50%，评估 reason 应说明关键路径与重排方案/)
+  const flow = manager.store.load('root1').flow
+  assert.equal(flow.evaluation.planBalance.reasonableRatio, 0.39)
+  assert.deepEqual(flow.evaluation.planBalance.criticalPath, ['big-a', 'big-b'])
+  const status = await manager.status(world.root)
+  assert.match(status, /- 评估观测：预估合理率 39\.0% · 并行度 2 · 关键路径 big-a→big-b（100 分钟）；提示：预估合理率低于 50%，评估 reason 应说明关键路径与重排方案/)
+})
+
+test('评估观测旧状态回退：无 planBalance 时由 flow.metrics.predicted 推导并标注回退', async (t) => {
+  const now = new Date().toISOString()
+  const makeLegacyWorld = (t) => {
+    const world = makeWorld(t)
+    const oldState = {
+      version: 1,
+      rootId: 'root1',
+      flow: {
+        goal: '旧评估状态回退',
+        description: '',
+        ui: false,
+        requiresScreenshots: false,
+        items: [
+          { id: 'a', title: 'A', module: null, description: '', writeScopes: ['src/a.js'], dependsOn: [], status: 'pending', tests: [], notes: '', teamTaskId: null, estimatedMinutes: 10, complexity: 1, originalIds: ['a'], recommendation: 'keep', reason: '保留' },
+          { id: 'b', title: 'B', module: null, description: '', writeScopes: ['src/b.js'], dependsOn: ['a'], status: 'pending', tests: [], notes: '', teamTaskId: null, estimatedMinutes: 10, complexity: 1, originalIds: ['b'], recommendation: 'keep', reason: '保留' },
+        ],
+        screenshots: [], summary: '', status: 'active', revision: 1, round: 0,
+        review: null, reviewForRevision: null, nudgedRevision: null, evidenceNudged: false,
+        channel: 'full',
+        evaluation: {
+          projectComplexity: 1,
+          thresholdReason: '旧阈值',
+          thresholds: { splitMinutes: 60, mergeMinutes: 30, maxPackageMinutes: 45, complexitySplitAt: 4, complexityMergeAt: 2 },
+          modules: [
+            { id: 'a', complexity: 1, estimatedMinutes: 10, recommendation: 'keep', reason: '保留' },
+            { id: 'b', complexity: 1, estimatedMinutes: 10, recommendation: 'keep', reason: '保留' },
+          ],
+        },
+        metrics: {
+          predicted: {
+            kind: 'predicted', idleRatio: 0.5, reasonableRatio: 0.5, agentCount: 2,
+            packageCount: 2, makespanMinutes: 20, busyMinutes: 20, totalWindowMinutes: 40, complete: true,
+          },
+          actual: null, actualFrozen: false, updatedAt: now,
+        },
+        subagentRuns: [],
+        knownIssues: [], reviewMemory: { rounds: [], unresolved: [] },
+        createdAt: now, updatedAt: now,
+      },
+    }
+    fs.mkdirSync(world.stateDir, { recursive: true })
+    fs.writeFileSync(stateFileFor(world), JSON.stringify(oldState), 'utf8')
+    return world
+  }
+
+  const world = makeLegacyWorld(t)
+  const manager = makeManager(world, { team: false })
+  const legacyFlow = manager.store.load('root1').flow
+  assert.equal(legacyFlow.evaluation.planBalance, undefined)
+  const status = await manager.status(world.root)
+  // 无 parallelWidth / criticalPath 时展示 makespan 时长并带旧评估回退说明
+  assert.match(status, /- 评估观测：预估合理率 50\.0% · 关键路径 20 分钟（旧评估无 planBalance，由预估指标回退）/)
+  assert.doesNotMatch(status, /并行度/)
+  assert.doesNotMatch(status, /预估合理率低于 50%/)
+
+  // 有 planBalance 时走 evaluation 来源，不标旧评估回退
+  legacyFlow.evaluation.planBalance = {
+    packageCount: 2, makespanMinutes: 20, busyMinutes: 20, totalWindowMinutes: 40,
+    idleRatio: 0.5, reasonableRatio: 0.5, criticalPath: ['a', 'b'], criticalPathMinutes: 20, parallelWidth: 1,
+  }
+  const statusWithBalance = await manager.status(world.root)
+  assert.match(statusWithBalance, /- 评估观测：预估合理率 50\.0% · 并行度 1 · 关键路径 a→b（20 分钟）/)
+  assert.doesNotMatch(statusWithBalance, /旧评估无 planBalance/)
+
+  // planBalance 带 error（异常/损坏）时同样回退到 predicted
+  legacyFlow.evaluation.planBalance = { error: '损坏的 planBalance' }
+  const statusBroken = await manager.status(world.root)
+  assert.match(statusBroken, /- 评估观测：预估合理率 50\.0% · 关键路径 20 分钟（旧评估无 planBalance，由预估指标回退）/)
+
+  // 既无 planBalance 又无 metrics.predicted 时不输出评估观测行
+  const worldNoMetrics = makeWorld(t)
+  const noMetricsState = JSON.parse(fs.readFileSync(stateFileFor(world), 'utf8'))
+  delete noMetricsState.flow.metrics
+  delete noMetricsState.flow.evaluation.planBalance
+  fs.mkdirSync(worldNoMetrics.stateDir, { recursive: true })
+  fs.writeFileSync(stateFileFor(worldNoMetrics), JSON.stringify(noMetricsState), 'utf8')
+  const noMetricsStatus = await makeManager(worldNoMetrics, { team: false }).status(worldNoMetrics.root)
+  assert.doesNotMatch(noMetricsStatus, /评估观测：/)
+  assert.match(noMetricsStatus, /- 预估任务合理率：不可用（空转比例：不可用）；暂无空转指标（旧流程）/)
+})
+
 test('旧代码 mtime 检测：detectStaleCode 正反样本与 manager/status 集成', async (t) => {
   assert.deepEqual(detectStaleCode([{ path: 'lib/a.js', mtimeMs: 200 }, { path: 'index.js', mtimeMs: 50 }], 100), {
     stale: true,
@@ -1444,4 +1590,155 @@ test('quick 默认值兼容：不传 channel 视为 full，旧状态无 channel 
   const status = await manager.status(world.root)
   assert.match(status, /通道：full（完整通道）/)
   assert.doesNotMatch(status, /quick 准入/)
+})
+
+/* ---------- provider 能力失败提示 / failureTag / failureKind 展示 ---------- */
+
+test('provider 不可用（outputSchema=false）：dev_plan fail-closed 且给出可操作建议', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  world.provider.capabilities.outputSchema = false
+  await assert.rejects(
+    () => manager.createPlan(world.root, { goal: 'g', items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'] }] }),
+    (error) => {
+      assert.match(error.message, /不支持结构化输出/)
+      assert.match(error.message, /可操作建议/)
+      assert.match(error.message, /channel="quick"/)
+      return true
+    },
+  )
+  assert.equal(world.activations.length, 0)
+  assert.equal(world.team.tasks.size, 0)
+  assert.equal(world.session.events.filter((event) => event.type === 'todo/write').length, 0)
+  assert.equal(manager.store.load('root1'), null)
+  assert.deepEqual(fs.readdirSync(world.stateDir), [])
+})
+
+test('provider 无可用渠道（401）：dev_plan 报错含修复建议且不写状态', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  world.setEvaluation(() => Promise.reject(new Error('spawn turn failed: 401 {"error":{"type":"invalid_request_error","message":"无可用渠道 (distributor)"}}')))
+  await assert.rejects(
+    () => manager.createPlan(world.root, { goal: 'g', items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'] }] }),
+    (error) => {
+      assert.match(error.message, /无可用渠道/)
+      assert.match(error.message, /更换可用模型/)
+      assert.match(error.message, /provider/)
+      assert.match(error.message, /channel="quick"/)
+      return true
+    },
+  )
+  assert.equal(world.team.tasks.size, 0)
+  assert.equal(world.session.events.filter((event) => event.type === 'todo/write').length, 0)
+  assert.equal(manager.store.load('root1'), null)
+  assert.deepEqual(fs.readdirSync(world.stateDir), [])
+})
+
+test('无 spawn provider：dev_plan 报错含 provider 不可用与修复建议且无副作用', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  world.ctx.subagents.getProvider = () => undefined
+  await assert.rejects(
+    () => manager.createPlan(world.root, { goal: 'g', items: [{ id: 'a', title: 'A', writeScopes: ['src/a.js'] }] }),
+    (error) => {
+      assert.match(error.message, /spawn 子agent provider 不可用/)
+      assert.match(error.message, /no-spawn-provider/)
+      assert.match(error.message, /可操作建议/)
+      return true
+    },
+  )
+  assert.equal(world.team.tasks.size, 0)
+  assert.equal(manager.store.load('root1'), null)
+  assert.deepEqual(fs.readdirSync(world.stateDir), [])
+})
+
+test('dev_status 展示最近审核执行失败的 failureTag 与 reason，且不伪造通过', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  const originalGetProvider = world.ctx.subagents.getProvider
+  world.ctx.subagents.getProvider = () => undefined
+  try {
+    await manager.onTurnStopping({ agent: world.root })
+  } finally {
+    world.ctx.subagents.getProvider = originalGetProvider
+  }
+  const current = manager.store.load('root1').flow
+  assert.equal(current.review.failureTag, 'review-execution-error')
+  assert.notEqual(current.status, 'passed')
+  assert.notEqual(current.review.verdict, 'pass')
+  assert.equal(current.round, 1)
+  assert.equal(current.status, 'active')
+  const status = await manager.status(world.root)
+  assert.match(status, /审核执行失败（failureTag=review-execution-error）：/)
+  assert.match(status, /spawn 子agent provider 不可用/)
+  assert.match(status, /独立审核执行失败 \[environment\]/)
+})
+
+test('审核执行失败（401 无可用渠道）：summary/blockingIssues 追加修复提示', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  world.ctx.subagents.startActivation = async () => {
+    throw new Error('spawn turn failed: 401 无可用渠道 (distributor)')
+  }
+  await manager.onTurnStopping({ agent: world.root })
+  const current = manager.store.load('root1').flow
+  assert.equal(current.review.failureTag, 'review-execution-error')
+  assert.match(current.review.summary, /401 无可用渠道/)
+  assert.match(current.review.summary, /可操作建议/)
+  assert.match(current.review.summary, /channel="quick"/)
+  assert.equal(current.review.blockingIssues[0].failureKind, 'environment')
+  assert.match(current.review.blockingIssues[0].detail, /更换可用模型/)
+  assert.match(steerText(world), /更换可用模型/)
+})
+
+test('formatBlockingIssues 展示阻断项的 failureKind', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const flow = manager.store.load('root1').flow
+  world.team.completeBy(flow.items[0].teamTaskId)
+  await manager.updatePlan(world.root, {
+    items: [{ id: 'core', status: 'completed', tests: [{ command: 'npm test', result: 'pass' }] }],
+  })
+  world.reviewState.result = {
+    stopReason: 'completed',
+    structured: {
+      verdict: 'fail',
+      summary: '发现阻断问题',
+      tests: '',
+      screenshots: '',
+      blockingIssues: [{ title: '环境受限', detail: '无法执行测试', failureKind: 'environment' }],
+    },
+  }
+  await manager.onTurnStopping({ agent: world.root })
+  const current = manager.store.load('root1').flow
+  assert.equal(current.review.blockingIssues[0].failureKind, 'environment')
+  assert.match(steerText(world), /1\. 环境受限 \[environment\]：无法执行测试/)
+  const status = await manager.status(world.root)
+  assert.match(status, /环境受限 \[environment\]/)
+})
+
+test('坏样本/防回归：评估缺失时不输出评估计数，旧流程状态仍可读', async (t) => {
+  const world = makeWorld(t)
+  const manager = makeManager(world)
+  await manager.createPlan(world.root, { goal: 'g', items: [{ id: 'core', title: '核心', writeScopes: ['src/core.js'] }] })
+  const state = manager.store.load('root1')
+  state.flow.evaluation = null
+  state.flow.metrics = null
+  manager.store.save('root1', state)
+  const status = await manager.status(world.root)
+  assert.doesNotMatch(status, /原模块 \d+ 个 → 最终工作包 \d+ 个/)
+  assert.match(status, /暂无评估数据/)
 })

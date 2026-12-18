@@ -1,4 +1,5 @@
 // 分发前任务评估：评估子agent提示词、结构化输出 schema、强校验与最终 flow items 转换。
+// 同时提供纯函数 computePlanBalance，基于规范化后的 packages 计算关键路径、并行宽度与合理率。
 // 纯模块：只依赖 ./util.js 与标准库，不访问 ctx、不读写文件、不自动派单。
 import {
   WorkflowError,
@@ -476,7 +477,7 @@ function normalizeThresholds(raw) {
  * @param {object|string} raw 评估结果对象（或 JSON 字符串），结构须符合 EVALUATION_SCHEMA
  * @param {Array} sourceItems 原始模块列表（来自 dev_plan items）
  * @param {number} [maxItems=50] 最终包数量上限
- * @returns {{projectComplexity:number, thresholdReason:string, thresholds:object, modules:Array, packages:Array}}
+ * @returns {{projectComplexity:number, thresholdReason:string, thresholds:object, modules:Array, packages:Array, planBalance:object}}
  */
 export function normalizeEvaluation(raw, sourceItems, maxItems) {
   const sources = normalizeSourceItems(sourceItems)
@@ -709,12 +710,159 @@ export function normalizeEvaluation(raw, sourceItems, maxItems) {
   }
   for (const pkg of packages) visit(pkg.id)
 
+  // 9) 计算计划并行性与合理率（仅写入返回值供展示/后续使用，不做硬拒绝）
+  const planBalance = computePlanBalance(packages)
+
   return {
     projectComplexity,
     thresholdReason,
     thresholds,
     modules,
     packages,
+    planBalance,
+  }
+}
+
+/**
+ * 计算最终包计划的并行性与合理率（纯函数，只做算术，不依赖 ctx、文件或外部库）。
+ *
+ * 口径（与 lib/metrics.js 的 createPredictedMetrics 一致）：
+ * - makespanMinutes：依赖 DAG 的关键路径工时；每个包 ASAP 开工，finish(id) = estimatedMinutes + max(finish(dep))。
+ * - busyMinutes：各包 estimatedMinutes 之和。
+ * - totalWindowMinutes = n * makespanMinutes（n = 包数，每个包视为一个并行 agent 槽位）。
+ * - idleRatio = clamp((n*makespan - busy) / (n*makespan), 0, 1)；
+ *   reasonableRatio = 1 - idleRatio（合理率，取值夹在 0..1）。
+ * - criticalPath：关键路径上的包 id，按执行顺序（被依赖的包在前、最终包在后）。
+ * - parallelWidth：按最早开工时间排程后，同时处于执行中的包的最大数量（真实并行度：
+ *   纯串行链为 1，n 个互不依赖的包为 n）。
+ *
+ * 容错：输入非法、未知依赖、自依赖、重复 id 或依赖环时不抛错，统一返回 { error: string }，
+ * 避免异常评估结果在渲染/校验路径上崩溃；调用方必须先检查是否带 error 再读取指标。
+ * 依赖环用三色 DFS 检测（与 normaliseEvaluation 的步骤 8 相同的路径格式），不会死循环。
+ *
+ * @param {Array<{ id: string, estimatedMinutes: number, dependsOn?: string[] }>} packages 规范化后的最终包数组
+ * @returns {{ packageCount:number, makespanMinutes:number, busyMinutes:number, totalWindowMinutes:number,
+ *   idleRatio:number, reasonableRatio:number, criticalPath:string[], criticalPathMinutes:number,
+ *   parallelWidth:number } | { error: string }}
+ */
+export function computePlanBalance(packages) {
+  if (!Array.isArray(packages)) return { error: 'computePlanBalance 输入必须是最终包数组' }
+  if (packages.length === 0) return { error: 'computePlanBalance 至少需要 1 个最终包' }
+
+  const byId = new Map()
+  for (const [index, rawPkg] of packages.entries()) {
+    if (!rawPkg || typeof rawPkg !== 'object' || Array.isArray(rawPkg)) {
+      return { error: `computePlanBalance packages[${index}] 必须是对象` }
+    }
+    const id = typeof rawPkg.id === 'string' ? rawPkg.id.trim() : ''
+    if (!id) return { error: `computePlanBalance packages[${index}].id 必须是非空字符串` }
+    if (byId.has(id)) return { error: `最终包 id 重复：${id}` }
+    const estimatedMinutes = rawPkg.estimatedMinutes
+    if (typeof estimatedMinutes !== 'number' || !Number.isFinite(estimatedMinutes) || estimatedMinutes <= 0) {
+      return { error: `包 ${id} 的 estimatedMinutes 必须是有限正数` }
+    }
+    const rawDeps = rawPkg.dependsOn === undefined ? [] : rawPkg.dependsOn
+    if (!Array.isArray(rawDeps)) return { error: `包 ${id} 的 dependsOn 必须是包 id 数组` }
+    const dependsOn = []
+    for (const dep of rawDeps) {
+      if (typeof dep !== 'string' || !dep) return { error: `包 ${id} 的 dependsOn 必须是包 id 字符串数组` }
+      if (dep === id) return { error: `最终包 ${id} 不能依赖自己` }
+      if (!dependsOn.includes(dep)) dependsOn.push(dep)
+    }
+    byId.set(id, { id, estimatedMinutes, dependsOn })
+  }
+  for (const pkg of byId.values()) {
+    for (const dep of pkg.dependsOn) {
+      if (!byId.has(dep)) return { error: `最终包 ${pkg.id} 依赖了不存在的包 id：${dep}` }
+    }
+  }
+
+  // 三色 DFS：0 未访问 / 1 访问中 / 2 已完成；finish(id) = estimatedMinutes + max(finish(dep))
+  const state = new Map()
+  const finish = new Map()
+  const nextDep = new Map()
+  const stack = []
+  const visit = (id) => {
+    const current = state.get(id)
+    if (current === 2) return finish.get(id)
+    if (current === 1) {
+      const start = stack.indexOf(id)
+      const cycle = [...stack.slice(start), id].join(' -> ')
+      const error = new Error(`最终包依赖存在循环：${cycle}`)
+      error.isDependencyCycle = true
+      throw error
+    }
+    state.set(id, 1)
+    stack.push(id)
+    const pkg = byId.get(id)
+    let depsMax = 0
+    let chosen = null
+    for (const dep of pkg.dependsOn) {
+      const depFinish = visit(dep)
+      if (chosen === null || depFinish > depsMax) {
+        depsMax = depFinish
+        chosen = dep
+      }
+    }
+    stack.pop()
+    state.set(id, 2)
+    const total = pkg.estimatedMinutes + depsMax
+    finish.set(id, total)
+    if (chosen !== null) nextDep.set(id, chosen)
+    return total
+  }
+
+  let makespanMinutes = 0
+  let criticalEnd = null
+  try {
+    for (const pkg of byId.values()) {
+      const total = visit(pkg.id)
+      if (total > makespanMinutes) {
+        makespanMinutes = total
+        criticalEnd = pkg.id
+      }
+    }
+  } catch (error) {
+    if (error && error.isDependencyCycle) return { error: error.message }
+    throw error
+  }
+
+  // 从关键路径终点沿 nextDep 回溯，再反转为执行顺序（被依赖的包在前）
+  const criticalPath = []
+  for (let cursor = criticalEnd; cursor; cursor = nextDep.get(cursor)) criticalPath.push(cursor)
+  criticalPath.reverse()
+
+  const packageCount = byId.size
+  const busyMinutes = [...byId.values()].reduce((sum, pkg) => sum + pkg.estimatedMinutes, 0)
+  const totalWindowMinutes = packageCount * makespanMinutes
+  const clampRatio = (value) => Math.min(1, Math.max(0, value))
+  // 公式：idle = (n*makespan - busy) / (n*makespan)，reasonable = 1 - idle
+  const idleRatio = clampRatio((totalWindowMinutes - busyMinutes) / totalWindowMinutes)
+  const reasonableRatio = clampRatio(1 - idleRatio)
+
+  // 最早开工时间 = finish(id) - estimatedMinutes；统计任意时刻同时执行中的包数峰值
+  let parallelWidth = 0
+  for (const pkg of byId.values()) {
+    const startAt = finish.get(pkg.id) - pkg.estimatedMinutes
+    let active = 0
+    for (const other of byId.values()) {
+      const otherEnd = finish.get(other.id)
+      const otherStart = otherEnd - other.estimatedMinutes
+      if (otherStart <= startAt && startAt < otherEnd) active += 1
+    }
+    if (active > parallelWidth) parallelWidth = active
+  }
+
+  return {
+    packageCount,
+    makespanMinutes,
+    busyMinutes,
+    totalWindowMinutes,
+    idleRatio,
+    reasonableRatio,
+    criticalPath,
+    criticalPathMinutes: makespanMinutes,
+    parallelWidth,
   }
 }
 
@@ -911,6 +1059,7 @@ export function buildEvaluationPrompt(options = {}) {
   lines.push('11. writeScopes 必须是工作区内的相对路径或 glob：禁止 C 盘路径、绝对路径、网络路径、~、.. 和空路径段。')
   lines.push('12. recommendation 语义必须与最终包一致：原模块 keep 表示只出现在 1 个仅含它自己的包（包 recommendation=keep）；原模块 split 表示拆分到至少 2 个最终包（其单片单原模块包 recommendation=split）；原模块 merge 表示只出现在 1 个合并包（originalIds 多于 1 个，包 recommendation=merge）；达到拆分阈值的原模块必须标 "split"。')
   lines.push('13. 最终 packages 数量必须在 1 到 maxItems 之间，且每个包应包含 id、title、module、description、writeScopes、dependsOn、originalIds、estimatedMinutes、complexity、recommendation、reason 字段，其中 reason 说明拆分/合并/保留理由。')
+  lines.push('14. 合理率与并行性（硬性要求）：禁止为了刷合理率把任务塞成单包（合理率恒为 100% 但退化为单线程）；包数 n 越大越要求各包能同时开工、工时均衡。dependsOn 只表达真实的接口/数据前置，不表达「等对方完整实现」；无写冲突且可并行的包之间应删除非必要依赖。收尾专属包（tests、docs 等）应拆入各相关模块，最多只保留一个薄的集成验证包。输出前自算预估合理率 = 1 - busy/(n × makespan)（busy 为各包 estimatedMinutes 之和，makespan 为依赖图关键路径工时，n 为包数）：合理率 < 0.5 必须重排（合并强串行的小包、删除非必要依赖、拆分收尾包），并在 thresholdReason 或对应包 reason 中说明关键路径。estimatedMinutes 要贴近真实工时并接近阈值上限，不要为凑并行而虚报或压低。')
   lines.push('')
   lines.push('## 输出结构（必须严格符合 EVALUATION_SCHEMA，并通过 structured_output 提交）')
   lines.push('- 顶层：{ projectComplexity, thresholdReason, thresholds, modules, packages }')

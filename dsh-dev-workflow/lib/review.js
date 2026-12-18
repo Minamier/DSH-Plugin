@@ -1,6 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { WorkflowError, workspaceCwd, formatError } from './util.js'
+import {
+  WorkflowError,
+  workspaceCwd,
+  formatError,
+  describeProviderCapability,
+  classifyProviderError,
+  providerHint,
+} from './util.js'
 import { normalizeKnownIssues, normalizeReviewMemory } from './state.js'
 
 export const REVIEW_SCHEMA = {
@@ -700,14 +707,12 @@ function writeReviewArtifact({ cwd, flow, result, retried }) {
 }
 
 export async function runReview({ subagents, root, flow, teamTasks, signal, timeoutMs, agentPreset }) {
-  if (!subagents || typeof subagents.getProvider !== 'function' || typeof subagents.startActivation !== 'function') {
-    throw new WorkflowError('子agent服务不可用，无法创建独立测试审核子agent')
+  const capability = describeProviderCapability(subagents)
+  if (!capability.ok) {
+    const kind = capability.kind === 'no-structured-output' ? '无法进行独立审核' : '无法创建独立测试审核子agent'
+    throw new WorkflowError(`${capability.message}，${kind}（原因：${capability.kind}）`)
   }
-  const provider = subagents.getProvider('spawn')
-  if (!provider) throw new WorkflowError('spawn 子agent provider 不可用，无法创建独立测试审核子agent')
-  if (provider.capabilities && provider.capabilities.outputSchema !== true) {
-    throw new WorkflowError('spawn 子agent provider 不支持结构化输出（outputSchema），无法进行独立审核')
-  }
+  const provider = capability.provider
   const timeout = AbortSignal.timeout(timeoutMs)
   const reviewSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
   const cwd = workspaceCwd(root)
@@ -738,12 +743,18 @@ export async function runReview({ subagents, root, flow, teamTasks, signal, time
       }
       activation = await subagents.startActivation(activationSpec)
     } catch (error) {
-      throw new WorkflowError(`无法启动独立测试审核子agent：${formatError(error)}`)
+      const reason = formatError(error)
+      const diagnostic = classifyProviderError(reason)
+      const hint = diagnostic === 'provider-unavailable' ? `；${providerHint(diagnostic)}` : ''
+      throw new WorkflowError(`无法启动独立测试审核子agent：${reason}${hint}`)
     }
     try {
       return await activation.result
     } catch (error) {
-      throw new WorkflowError(`独立测试审核子agent执行失败：${formatError(error)}`)
+      const reason = formatError(error)
+      const diagnostic = classifyProviderError(reason)
+      const hint = diagnostic === 'provider-unavailable' ? `；${providerHint(diagnostic)}` : ''
+      throw new WorkflowError(`独立测试审核子agent执行失败：${reason}${hint}`)
     } finally {
       try {
         await activation.dispose()

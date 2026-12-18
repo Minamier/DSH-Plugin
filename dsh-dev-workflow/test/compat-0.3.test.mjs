@@ -282,11 +282,11 @@ test('compat 0.3: token-guard 优先通过 agentPresets.serviceFor(agent, compac
   world.emit('subagent/start', { id: 'sub1', runId: 'run-sub1', parentSessionId: 'root1', provider: 'spawn', agent: world.sub })
   feed(world, world.sub, [
     [1200000, 0],
-    [800000, 0],
+    [2000000, 0],
   ])
   await flush()
 
-  assert.equal(calls.length, 1, '累计到 2M 应触发一次 preset compaction')
+  assert.equal(calls.length, 1, '窗口快照增长到 2M 应触发一次 preset compaction')
   assert.equal(calls[0].method, 'compactIfNeeded')
   // 传给 compaction 的 agent 是带 session/options/runMaintenance 的合并上下文（不是原对象引用）
   assert.equal(calls[0].agent.id, world.sub.id)
@@ -319,7 +319,7 @@ test('compat 0.3: serviceFor 无结果时回退 agent.ctx（host compaction 仍�
   world.emit('subagent/start', { id: 'sub1', runId: 'run-sub1', parentSessionId: 'root1', provider: 'spawn', agent: world.sub })
   feed(world, world.sub, [
     [1200000, 0],
-    [800000, 0],
+    [2000000, 0],
   ])
   await flush()
 
@@ -349,7 +349,7 @@ test('compat 0.3: serviceFor 抛错时静默回退 agent.ctx，不破坏事件�
   world.emit('subagent/start', { id: 'sub1', runId: 'run-sub1', parentSessionId: 'root1', provider: 'spawn', agent: world.sub })
   feed(world, world.sub, [
     [1200000, 0],
-    [800000, 0],
+    [2000000, 0],
   ])
   await flush()
   assert.equal(scopedCalls.length, 1)
@@ -369,11 +369,12 @@ test('坏样本：无 agentPresets 且 host 无 compaction 时必须告警且 3M
   world.emit('subagent/start', { id: 'sub1', runId: 'run-sub1', parentSessionId: 'root1', provider: 'spawn', agent: world.sub })
   feed(world, world.sub, [
     [1200000, 0],
-    [800000, 0],
+    [2000000, 0],
   ])
   await flush()
   assert.equal(world.compaction.calls.length, 0)
-  feed(world, world.sub, [[1000000, 0]])
+  // 窗口快照增长到 3M 才触发 interrupt（窗口口径取快照最大值而非增量累加）
+  feed(world, world.sub, [[3000000, 0]])
   await flush()
   assert.equal(world.interrupts.length, 1, 'compaction 不可用时 3M 必须 interrupt 终止（不得被跳过）')
   assert.equal(world.interrupts[0].targetSessionId, 'sub1')

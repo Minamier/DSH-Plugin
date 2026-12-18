@@ -101,7 +101,10 @@ function localNamesOf(component) {
 
 // Not preceded by a dot or a dollar: `workspace.sessionId` is a property, not the Body-scoped name, and
 // `\b` alone cannot tell them apart.
-const pattern = new RegExp('(?<![.\\w$])(' + BODY_ONLY.join('|') + ')(?![\\w$])')
+// The trailing `(?!\s*:)` excludes object property keys: `state: true` in a keyed map is not a bare
+// reference to Body's `state` (the same exclusion bareOpen uses below). A value use such as
+// `if (state)`, `state.foo` or `return state` still matches.
+const pattern = new RegExp('(?<![.\\w$])(' + BODY_ONLY.join('|') + ')(?![\\w$])(?!\\s*:)')
 const problems = []
 for (const [index, line] of lines.entries()) {
   const owner = ownerOf(index + 1)

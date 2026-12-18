@@ -16,15 +16,19 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { isDiary, isSealed, open, seal } from './seal.js'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { attachmentPage, attachmentPaths } from './attachments.js'
-import { serialize, writeText } from './fsjson.js'
+import { readJson, serialize, writeJson, writeText } from './fsjson.js'
+import { knowledgeRoot } from './home.js'
 
 /** Directory holding the bases, relative to the Session workspace. */
 export const DIRNAME = '.dsh-dev-knowledge'
 
+/** 工作区（公有/私有 + git 同步）配置文件：存在 .dsh-dev-knowledge/ 下，但不是知识库。 */
+export const WORKSPACES_FILE = 'workspaces.json'
+
 /** Files in that directory that are not bases. */
-const NOT_A_BASE = new Set(['selection.json', 'layout.json', '.attachment-settings.json', 'pending.json'])
+const NOT_A_BASE = new Set(['selection.json', 'layout.json', '.attachment-settings.json', 'pending.json', WORKSPACES_FILE])
 
 /** A base id becomes a file name, so it is constrained rather than escaped. */
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/i
@@ -140,6 +144,10 @@ export async function loadBase(cwd, id) {
   const base = isSealed(text) ? open(id, text) : JSON.parse(text)
   if (!Array.isArray(base.nodes)) base.nodes = []
   if (!Array.isArray(base.links)) base.links = []
+  // 逐知识点可见性：旧数据没有该字段时一律按最保守的 private 处理（私有内容永不被上传）。
+  for (const node of base.nodes) {
+    node.visibility = node.visibility === 'public' ? 'public' : 'private'
+  }
   return { base, path }
 }
 
@@ -176,6 +184,7 @@ export function newBase(id, name, firstTitle, firstBody) {
     title: typeof firstTitle === 'string' && firstTitle.trim() ? firstTitle.trim() : label,
     body: typeof firstBody === 'string' ? firstBody : '',
     change: 'added',
+    visibility: 'private',
     // newBase does not go through upsertNode, so it stamps its own node. A root with no date would be
     // the one node whose age is unknown, and it is usually the oldest thing in the base.
     at: stamp(),
@@ -228,7 +237,7 @@ function nextNodeId(base) {
  * it is injected into the prompt, so a marker that never clears tells the agent that something
  * is unreviewed forever.
  */
-export function upsertNode(base, { node, title, body, parent, reviewed, by }) {
+export function upsertNode(base, { node, title, body, parent, reviewed, by, kind, autoParent }) {
   const existing = node ? base.nodes.find((entry) => entry.id === node) : undefined
   if (node && !existing) throw new Error(`node "${node}" is not in this base`)
 
@@ -237,18 +246,39 @@ export function upsertNode(base, { node, title, body, parent, reviewed, by }) {
     if (parent && !base.nodes.some((entry) => entry.id === parent)) {
       throw new Error(`parent "${parent}" is not in this base`)
     }
+    // 最底层入库规则：
+    // - kind:'knowledge'（知识节点）绝不允许挂到顶层（parent==null）或带下级分类的目录节点下，
+    //   必须落到最底层分类节点；找不到时自动新建分类（autoParent:false 则直接报错）。
+    // - 未显式声明 kind 的写入（通用 upsertNode 调用方、旧测试、无 type 的普通节点、分类节点）
+    //   保持原有行为：允许任意 parent（包括 null / 目录），只要 parent 存在即可。
+    let resolvedParent = parent || null
+    let autoCreatedCategory = null
+    const knowledgeLike = kind === 'knowledge'
+    if (knowledgeLike && !isBottomSlot(base, resolvedParent)) {
+      if (autoParent === false) {
+        throw new Error(
+          'knowledge nodes cannot sit at the top level beside second-level categories: '
+          + 'choose a bottom-level category as parent, or let the store create one automatically',
+        )
+      }
+      const category = ensureBottomCategory(base, title, resolvedParent)
+      resolvedParent = category.node.id
+      autoCreatedCategory = category.created ? category.node : null
+    }
     const created = {
       id: nextNodeId(base),
-      parent: parent || null,
+      parent: resolvedParent,
       title: title.trim(),
       body: typeof body === 'string' ? body : '',
       change: 'added',
       at: stamp(),
+      visibility: 'private',
       history: [{ at: stamp(), ...(typeof by === 'string' && by.length > 0 ? { by } : {}) }],
       ...(typeof by === 'string' && by.length > 0 ? { by } : {}),
+      ...(kind === 'knowledge' || kind === 'category' ? { kind } : {}),
     }
     base.nodes.push(created)
-    return { node: created, created: true }
+    return { node: created, created: true, ...(autoCreatedCategory ? { autoCategory: autoCreatedCategory } : {}) }
   }
 
   if (parent !== undefined) {
@@ -304,6 +334,291 @@ export function upsertNode(base, { node, title, body, parent, reviewed, by }) {
   else existing.change = 'modified'
   return { node: existing, created: false }
 }
+
+/**
+ * 判断一个节点是不是「分类节点」。
+ * 显式 kind 优先；旧数据没有 kind 时：节点自身带 knowledge 类型（type 落在五类知识里）视为知识，
+ * 否则（分类/目录，或测试中无 type 的普通节点）按「有子节点或顶层」视作分类容器。
+ */
+export function isCategoryNode(base, node) {
+  if (!node) return false
+  if (node.kind === 'category') return true
+  if (node.kind === 'knowledge') return false
+  return !node.type
+}
+
+/** 最底层分类 = 分类节点且下面没有活着的子分类节点（可以有知识子节点，也可为空叶子）。 */
+export function isBottomCategory(base, node) {
+  if (!isCategoryNode(base, node)) return false
+  return !(base.nodes || []).some((entry) => entry && entry.parent === node.id && entry.change !== 'removed' && isCategoryNode(base, entry))
+}
+
+/**
+ * parent 是否是一个可直接挂知识节点的「最底层位置」：
+ * - 顶层（null）不是；
+ * - 未声明的 parent 不是；
+ * - 分类节点必须是「最底层分类」；
+ * - 知识节点理论上不应有子节点，但旧数据里可能有人把知识当父挂过子节点，这里仍放行。
+ */
+export function isBottomParent(base, parentId) {
+  if (parentId === null || parentId === undefined || parentId === '') return false
+  const parent = (base.nodes || []).find((entry) => entry && entry.id === parentId)
+  if (!parent) return false
+  if (!isCategoryNode(base, parent)) return true
+  return isBottomCategory(base, parent)
+}
+
+/** 内部：知识是否可以直接挂这个 parent（顶层/目录都不行）。 */
+function isBottomSlot(base, parentId) {
+  return isBottomParent(base, parentId)
+}
+
+/**
+ * 在 parentId 之下（或找不到时在顶层）找一个/建一个最底层分类节点，供知识节点挂载。
+ * - parentId 是最底层分类 → 就用它；
+ * - parentId 是目录/顶层 → 优先找已有最底层子分类；没有则新建一个以 title 主题命名的分类；
+ * - 完全没有分类节点时，建「未分类」。
+ * 返回 { node, created }。
+ */
+export function ensureBottomCategory(base, title, parentId) {
+  const nodes = (base.nodes || []).filter((entry) => entry && entry.change !== 'removed')
+  const anchor = parentId || null
+  /** 沿分类子节点递归找到最底层分类（没有分类子节点即自身）。 */
+  const descend = (node) => {
+    const children = nodes.filter((entry) => entry.parent === node.id && isCategoryNode(base, entry))
+    for (const child of children) {
+      const bottom = descend(child)
+      if (bottom) return bottom
+    }
+    return node
+  }
+  if (anchor) {
+    const parent = nodes.find((entry) => entry.id === anchor)
+    if (parent && isCategoryNode(base, parent)) {
+      return descend(parent) === parent
+        ? { node: parent, created: false }
+        : { node: descend(parent), created: false }
+    }
+  }
+  // 顶层：优先选择已有真实层级（带下级分类）的顶层目录，其次显式 kind:'category'
+  // 或不是 newBase 根节点（id 为 n1 / 标题等于库名）的顶层分类；都没有时再退回其它顶层节点，
+  // 避免每次写入都新建分类，也避免把知识挂到 newBase 自动生成的 n1 根节点上。
+  const topCategories = nodes.filter((entry) => (entry.parent === null || entry.parent === undefined) && isCategoryNode(base, entry))
+  const hasCategoryChildren = (top) => nodes.some((entry) => entry.parent === top.id && isCategoryNode(base, entry))
+  const isLikelyRoot = (top) => top.id === 'n1' && (top.kind === undefined || top.kind === null)
+  const ranked = [...topCategories].sort((left, right) => {
+    const score = (top) => (hasCategoryChildren(top) ? 0 : 2) + (isLikelyRoot(top) ? 1 : 0)
+    return score(left) - score(right)
+  })
+  for (const top of ranked) {
+    return { node: descend(top), created: false }
+  }
+  const label = typeof title === 'string' && title.trim() ? title.trim().slice(0, 24) : '未分类'
+  const category = upsertNode(base, {
+    title: label,
+    body: '',
+    parent: anchor,
+    kind: 'category',
+  }).node
+  return { node: category, created: true }
+}
+
+/**
+ * 任意层级新建分类节点（首页/类目/子分类/最底层均可创建自己的分类）。
+ * parent 为空表示顶层分类。
+ */
+export function createCategory(base, { title, body = '', parent = null, by } = {}) {
+  const parentId = parent === undefined || parent === '' ? null : parent
+  if (parentId !== null && !base.nodes.some((entry) => entry.id === parentId)) {
+    throw new Error(`parent "${parentId}" is not in this base`)
+  }
+  const created = upsertNode(base, {
+    title,
+    body,
+    parent: parentId,
+    kind: 'category',
+    ...(by !== undefined ? { by } : {}),
+  }).node
+  return created
+}
+
+/**
+ * 新建知识节点（严格落最底层）：parent 可以是已有最底层分类，也可以留空/指向目录，
+ * 后者会自动归到最底层分类（必要时新建分类节点）。返回 { node, created, category }。
+ */
+export function createNode(base, { title, body = '', parent = null, by, autoParent = true } = {}) {
+  const parentId = parent === undefined || parent === '' ? null : parent
+  let resolved = parentId
+  let category = null
+  if (!isBottomParent(base, resolved)) {
+    if (autoParent === false) {
+      throw new Error(
+        'knowledge nodes cannot sit at the top level beside second-level categories: '
+        + 'choose a bottom-level category as parent',
+      )
+    }
+    const found = ensureBottomCategory(base, title, resolved)
+    resolved = found.node.id
+    category = found.node
+  }
+  const made = upsertNode(base, {
+    title,
+    body,
+    parent: resolved,
+    kind: 'knowledge',
+    by,
+  })
+  return { node: made.node, created: made.created, category: category || base.nodes.find((n) => n.id === resolved) || null }
+}
+
+/**
+ * 判断两个路径是否落在同一知识库根（Windows 大小写不敏感）。
+ */
+function sameRoot(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
+  const norm = (value) => resolve(value).replace(/[\\/]+$/, '').toLowerCase()
+  const left = norm(a)
+  const right = norm(b)
+  return left === right
+}
+
+/** 工作区配置文件的路径：知识根 .dsh-dev-knowledge/workspaces.json。 */
+export function workspacesFile(root = knowledgeRoot()) {
+  return join(dirFor(root), WORKSPACES_FILE)
+}
+
+/** 规范化一个 workspace 记录，缺省字段安全回退：默认 private（私有永不自动上传）。 */
+export function normalizeWorkspace(entry = {}) {
+  const visibility = entry && entry.visibility === 'public' ? 'public' : 'private'
+  const git = entry && typeof entry.git === 'object' && entry.git !== null ? entry.git : {}
+  return {
+    visibility,
+    syncable: visibility === 'public' && git.enabled !== false && (typeof git.url === 'string' ? git.url.trim().length > 0 : false),
+    git: {
+      enabled: git.enabled !== false,
+      url: typeof git.url === 'string' ? git.url : '',
+      branch: typeof git.branch === 'string' && git.branch.trim() ? git.branch.trim() : 'main',
+      remote: typeof git.remote === 'string' && git.remote.trim() ? git.remote.trim() : 'origin',
+      status: git.status && typeof git.status === 'object' ? git.status : {},
+      updatedAt: typeof git.updatedAt === 'string' ? git.updatedAt : null,
+    },
+  }
+}
+
+/**
+ * 读工作区配置。旧数据没有该文件/字段时安全回退：
+ * 返回 { version:1, workspaces:{ [workspaceKey]: { visibility, syncable, git } } }。
+ */
+export async function readWorkspaceSettings(root = knowledgeRoot()) {
+  const path = workspacesFile(root)
+  const parsed = await readJson(path)
+  const raw = parsed && typeof parsed === 'object' ? (parsed.workspaces && typeof parsed.workspaces === 'object' ? parsed.workspaces : {}) : {}
+  const workspaces = {}
+  for (const [key, entry] of Object.entries(raw)) {
+    workspaces[key] = normalizeWorkspace(entry)
+  }
+  return { version: 1, workspaces }
+}
+
+/** 写工作区配置（原子写 + 按文件串行，私有字段不会被抹成公有）。 */
+export async function writeWorkspaceSettings(root, settings) {
+  const path = workspacesFile(root)
+  const workspaces = settings && typeof settings.workspaces === 'object' && settings.workspaces ? settings.workspaces : {}
+  const normalized = {}
+  for (const [key, entry] of Object.entries(workspaces)) normalized[key] = normalizeWorkspace(entry)
+  return serialize(path, () => writeJson(path, { version: 1, workspaces: normalized }))
+}
+
+/** 某个工作区的配置（不传 key 视为不可同步的最保守私有态）。 */
+export function workspaceOf(settings, cwd) {
+  const key = typeof cwd === 'string' && cwd.trim() ? cwd : ''
+  const entry = key ? (settings?.workspaces?.[key] ?? null) : null
+  return normalizeWorkspace(entry || {})
+}
+
+/** 设置工作区公有/私有：private 立即清空 git.url（私有内容绝不能被上传）。 */
+export async function setWorkspaceVisibility(root, cwd, visibility, git = undefined) {
+  if (visibility !== 'public' && visibility !== 'private') throw new Error('visibility must be "public" or "private"')
+  const key = typeof cwd === 'string' && cwd.trim() ? cwd : null
+  if (!key) throw new Error('a workspace key (absolute cwd) is required')
+  const settings = await readWorkspaceSettings(root)
+  const prev = settings.workspaces[key] || normalizeWorkspace({})
+  const next = normalizeWorkspace({
+    ...prev,
+    ...(git && typeof git === 'object' ? { git: { ...prev.git, ...git } } : {}),
+    visibility,
+  })
+  if (visibility === 'private') {
+    next.syncable = false
+    next.git.url = ''
+    next.git.enabled = false
+  }
+  settings.workspaces[key] = next
+  await writeWorkspaceSettings(root, settings)
+  return next
+}
+
+/** 写某个工作区的 git 配置（url/branch/remote/status）。私有工作区拒绝配置仓库。 */
+export async function setWorkspaceGit(root, cwd, git = {}, visibility = undefined) {
+  const key = typeof cwd === 'string' && cwd.trim() ? cwd : null
+  if (!key) throw new Error('a workspace key (absolute cwd) is required')
+  if (git && typeof git.url === 'string' && git.url.trim() && /^[A-Za-z]:[\\/]/.test(git.url.trim()) && /^C:/i.test(git.url.trim())) {
+    throw new Error('refusing to point the git repo at the C: drive; choose a workspace path on another drive')
+  }
+  const settings = await readWorkspaceSettings(root)
+  const prev = settings.workspaces[key] || normalizeWorkspace({ visibility: visibility || 'private' })
+  const mode = visibility !== undefined ? visibility : prev.visibility
+  const next = normalizeWorkspace({
+    visibility: mode,
+    git: { ...prev.git, ...(git && typeof git === 'object' ? git : {}) },
+  })
+  if (mode !== 'public') {
+    next.visibility = 'private'
+    next.syncable = false
+    next.git.enabled = false
+    next.git.url = ''
+  }
+  settings.workspaces[key] = next
+  await writeWorkspaceSettings(root, settings)
+  return next
+}
+
+/** 工作区是否可同步（公有 + git 已启用 + 有仓库地址）。私有永远 false。
+ *  注意：这是工作区级开关（工作区行胶囊 / 整库公有语义），用于控制 git 引擎与仓库配置；
+ *  逐知识点的可见性由节点自身 `visibility` 决定，同步时按节点过滤（git-sync/panel 负责），
+ *  不再因节点 private 而否定整个工作区配置。 */
+export function isWorkspaceSyncable(settings, cwd) {
+  const entry = workspaceOf(settings, cwd)
+  return entry.visibility === 'public' && entry.git.enabled !== false
+    && typeof entry.git.url === 'string' && entry.git.url.trim().length > 0
+}
+
+/** 设置单个知识点的可见性：'public' | 'private'（缺省 private，私有永不上传）。 */
+export async function setNodeVisibility(cwd, baseId, nodeId, visibility) {
+  if (visibility !== 'public' && visibility !== 'private') {
+    throw new Error('visibility must be "public" or "private"')
+  }
+  const id = assertId(String(baseId ?? ''), 'base id')
+  const target = String(nodeId ?? '').trim()
+  const { base, path } = await loadBase(cwd, id)
+  const node = (base.nodes || []).find((entry) => entry.id === target)
+  if (!node) throw new Error(`node "${target}" is not in this base`)
+  node.visibility = visibility
+  await saveBase(path, base)
+  return { base: id, node }
+}
+
+/** 当前知识根下，哪些工作区是公有的。 */
+export function listWorkspaces(settings) {
+  const list = []
+  const workspaces = settings?.workspaces || {}
+  for (const [key, entry] of Object.entries(workspaces)) {
+    list.push({ cwd: key, ...normalizeWorkspace(entry) })
+  }
+  return list
+}
+
+export { sameRoot }
 
 /** Link two nodes. The pair is unordered for duplicate purposes, so A→B and B→A collide. */
 export function addLink(base, { from, to, note }) {

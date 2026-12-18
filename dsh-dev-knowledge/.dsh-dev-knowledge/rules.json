@@ -150,7 +150,7 @@
     },
     {
       "id": "n1",
-      "parent": null,
+      "parent": "r-project",
       "title": "串行队列中避免嵌套死锁",
       "body": "在同一把按路径 key 的写锁（`serialize(path)`）内，不要再调用会获取同一 key 的写入 API。dsh-dev-knowledge 中 `write.js` 的 pending 流程把 `read→push→write` 整体放进同一个 `serialize(pendingPath)` 执行；如果中途再调用内部会再次加锁的写入函数，就会自我死锁。做法是提供不加锁的底层写入函数（如 `writePendingFile`）供已在临界区内的代码调用，外部入口才加锁。\n\n同理：读改写（loadBase→saveBase、link/unlink/remove）也必须整体串行，而不是只锁写入那一步；凡是有 `loadBase → 修改 → saveBase` 的路由或工具函数，都应视为一个事务。\n\n什么时候该想起它：给有并发要求的文件存储加串行队列、把读改写改成事务化，或出现“测试挂起/请求不返回”的疑似死锁时。",
       "change": "added",
@@ -203,7 +203,7 @@
     },
     {
       "id": "n2",
-      "parent": null,
+      "parent": "r-project",
       "title": "默认数据入库前核对与 HEAD 的 diff",
       "body": "插件包内的默认数据文件（`.dsh-dev-knowledge/*.json`）一旦被测试或 `session-ingest` 等运行时流程写入，就会被打包发布出去。验证默认数据未被污染的方法：\n\n- `git diff --stat -- dsh-dev-knowledge/.dsh-dev-knowledge/` 应为空，必要时用 `git restore --source=HEAD -- <文件>` 恢复；\n- 测试应断言跑完全套测试后这些文件的 SHA256 不变。\n\n什么时候该想起它：改动知识库插件、新增会写盘的测试或脚本、或发布前做最终检查时。",
       "change": "added",
@@ -256,7 +256,7 @@
     },
     {
       "id": "n3",
-      "parent": null,
+      "parent": "r-collab",
       "title": "检索关键词过滤元数据与类型词",
       "body": "构造 BM25／预筛的关键词列表时，必须先用 `cleanKeyword` 去掉 Markdown 碎片、停用词和元数据词（`layer`、`type` 等），并且只取 L2/L3 层关键词；L1 类型词属于分类标签而非语义内容，不参与 `tier1Prefilter`、BM25、短语加分和计数，否则所有同类型节点都会互相命中。dsh-dev-knowledge 的做法：`bm25.js` 导出 `isMetadataKeyword`/`cleanKeyword` 并在 `FIELD_WEIGHTS` 中移除 `layer`/`type`；`search.js` 统一通过 `usableKeywords`/`flatKeywords` 取词。\n\n什么时候该想起它：写或调检索/排序逻辑，或发现搜索结果被分类标签、元数据字段污染时。",
       "change": "added",
@@ -1255,7 +1255,7 @@
     },
     {
       "id": "n20",
-      "parent": null,
+      "parent": "r-project",
       "title": "静态检查被守卫拦截时的替代闭环",
       "body": "审核会话里 `npm run check:all`、`prepublish-check.mjs`、`check/check-*.mjs` 可能被 dev-workflow 守卫拦截（报「修改代码或项目配置前必须先走开发流程」），此时无法现场复跑。\n\n应对：由主 agent（在开发流程内）实际跑一遍并把输出日志贴进交付说明或文档，让审核方据此闭环；不要要求用户充当 QA，也不要只声明「已通过」而不留证据。\n\n什么时候该想起它：审核标明「无法独立确认静态检查通过」、或你要在只读/守卫环境中验证别人的改动时。",
       "change": "added",
@@ -1305,6 +1305,310 @@
       "contentHash": "5d518967827f9b9f3f4c5ee8bd4cd18394bd61d4b25465ef9bf7ff49a8981177",
       "updatedAt": "2026-12-17T09:27:52.093Z",
       "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n21",
+      "parent": "r-project",
+      "title": "评估提示词：合理率与并行性硬性条款",
+      "body": "`dsh-dev-workflow/lib/evaluate.js` 的 `buildEvaluationPrompt` 第 14 条为硬性要求，现状要点：\n\n- 禁止通过合并成单包来刷高合理率（n=1 时合理率恒为 100%，等于退回单线程）\n- `dependsOn` 只表达真实的接口/数据前置；删除无写冲突且非必要的依赖\n- 不允许「所有前置包完成后才跑」的 tests/docs 收尾专属包：拆入各模块，或只留薄的集成验证\n- 输出前自行计算预估合理率 = 1 − busy/(n×makespan)；若 < 0.5 必须重排，并在 `reason` 中给出关键路径与依赖依据\n- n 越大越要保证各包可同时开工且工时均衡；`estimatedMinutes` 应贴近真实工时与阈值上限\n\n什么时候该想起它：设计或审查评估子 agent 的提示词、或计划合理率偏低需要重排依赖结构时。",
+      "change": "added",
+      "at": "2026-12-17 19:50",
+      "history": [
+        {
+          "at": "2026-12-17 19:50",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "buildEvaluationPrompt",
+        "合理率",
+        "并行性",
+        "dependsOn",
+        "关键路径",
+        "收尾包",
+        "evaluate.js"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "合理",
+            "理率",
+            "依赖",
+            "评估",
+            "提示",
+            "示词"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-583b94d7-ccbb-4434-8dda-2abfbffa814a",
+      "contentHash": "8912121bf56ce7049c630eb802e9cf9154491b34050925fda04434b9f0bc52db",
+      "updatedAt": "2026-12-17T11:50:54.596Z",
+      "createdAt": "2026-12-17 19:50"
+    },
+    {
+      "id": "n22",
+      "parent": "r-project-files",
+      "title": "MANUAL.md 不可手写，须改 lib/seed.js 后重新生成",
+      "body": "`MANUAL.md` 文件头明确声明「由 `lib/seed.js` 生成，改动请改源再运行 `node scripts/build-manual.mjs`」，该脚本会完整覆盖 MANUAL.md。因此直接往 MANUAL.md 追加章节会在下次重新生成时无声丢失，并导致目录与正文不一致、内置教程（seed）与手册漂移。\n\n正确改文档的步骤：\n1. 在 `lib/seed.js` 的 `NODES` 数组新增节点（含 id、parent、标题），`SEED_VERSION` 递增，`SEED_FINGERPRINT` 由其哈希函数自动重算，不可手改；\n2. 运行 `node scripts/build-manual.mjs` 重新生成 MANUAL.md；\n3. 同步 `scripts/.seed-record.json` 为 `{\"version\":N,\"bytes\":M}`，其中 bytes 必须等于 `readFileSync('lib/seed.js','utf8').length`（与 `scripts/prepublish-check.mjs` 的度量方式一致）；\n4. 运行 `node scripts/prepublish-check.mjs` 确认 publish 前置条件成立（它还校验 seed.js 的 mtime 早于 MANUAL.md）。\n\n什么时候该想起它：要往 MANUAL.md 增删任何章节或修改其内容之前。\n\n> 注：若仓库中不存在 `scripts/check-manual.mjs`，可用「两次运行 build-manual 后对比 SHA256 是否一致」+ grep 目录/正文验证生成结果与幂等性。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "MANUAL.md",
+        "lib/seed.js",
+        "build-manual.mjs",
+        ".seed-record.json",
+        "prepublish-check",
+        "生成源",
+        "漂移"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "manual.md",
+            "生成",
+            "运行",
+            "lib/seed.js",
+            "重新",
+            "新生"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "e3f406ac4089d9424ccb8e6f81bfe3c6bd541c2cb430b72438c1854962ceb3fc",
+      "updatedAt": "2026-12-17T11:52:00.080Z",
+      "createdAt": "2026-12-17 19:52"
+    },
+    {
+      "id": "n23",
+      "parent": "r-project-files",
+      "title": "知识入库只能落到最底层节点",
+      "body": "`lib/store.js` 的 `upsertNode` 在 kind 为 knowledge 时强制落到最底层：内置 `ensureBottomCategory`、`isBottomCategory`、`isBottomParent` 判定与自动新建分类，`autoParent` 默认开启，传 `autoParent:false` 会直接报错。需要显式建结构时使用 `createCategory` / `createNode`（`lib/brain/service.js` 亦暴露同名 API）。\n\n什么时候该想起它：新增或修改知识节点写入逻辑、或设计「新建知识」入口时——不要在非最底层直接挂知识节点。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "store.js",
+        "upsertNode",
+        "autoParent",
+        "ensureBottomCategory",
+        "createNode",
+        "createCategory",
+        "最底层"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "最底",
+            "底层",
+            "节点",
+            "落到",
+            "到最",
+            "新建"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "43271681483833be6ad90d2aadc3a689e9cb4f125d59544363e78ace24c3f3a8",
+      "updatedAt": "2026-12-17T11:52:02.073Z",
+      "createdAt": "2026-12-17 19:52"
+    },
+    {
+      "id": "n24",
+      "parent": "r-project-files",
+      "title": "私有工作区必须拒绝 git 同步并清空仓库配置",
+      "body": "工作区切为 private 时必须同时清空 `git.url` 与 `enabled`（在 store / workspace-scope 两处落地），`lib/git-sync.js` 在私有模式下直接拒绝并返回 `PRIVATE_WORKSPACE` 错误，远端 log 与文件不得产生任何私有内容；`.gitignore` 作为兜底防护。此外对 git remote 做路径校验，C 盘地址、非法 remote/branch 一律拒绝。\n\n什么时候该想起它：实现或测试工作区可见性、同步开关、仓库地址配置时（尤其是验收「私有内容永不上传」这类断言）。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "私有工作区",
+        "PRIVATE_WORKSPACE",
+        "git.url",
+        "workspace-scope.js",
+        "git-sync.js",
+        "C 盘防护",
+        ".gitignore"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "私有",
+            "工作",
+            "作区",
+            "拒绝",
+            "必须",
+            "git"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "d570fedd1c6c6e1f34eec9c570f3f1accdba43aab38c0cebda07beda1f413789",
+      "updatedAt": "2026-12-17T11:52:02.123Z",
+      "createdAt": "2026-12-17 19:52"
+    },
+    {
+      "id": "n25",
+      "parent": "r-agent-check",
+      "title": "未验证项必须如实列出，不得以局部测试冒充端到端验证",
+      "body": "汇报时需单列「未验证到的」，典型包括：真实宿主（DSH 会话）内的面板点击与 iframe `postMessage` 往返、真实远程 git（https/SSH）推送、插件经 `plugin_manager` 重载后新代码才在运行会话生效、真实面板中种子版本显示/升级。\n\n同理，测试环境限制（如守卫拒绝 pwsh 读取/执行）要在证据中注明为环境限制而非缺陷，并用等价只读校验（直接读文件、`node -e` 计算长度、grep）替代。\n\n什么时候该想起它：提交模块状态、写测试记录、回复「已完成」之前。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "未验证项",
+        "host",
+        "plugin_manager",
+        "环境限制",
+        "证据",
+        "验收"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "验证",
+            "测试",
+            "真实",
+            "未验",
+            "会话",
+            "面板"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "62cdad02b997f80584618bb390d1eacb8d3fa7e817691e0d0f669c0df1ec22b8",
+      "updatedAt": "2026-12-17T11:52:02.705Z",
+      "createdAt": "2026-12-17 19:52"
     }
   ],
   "links": [

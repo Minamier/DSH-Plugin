@@ -12,6 +12,9 @@ import {
   userMessage,
   formatError,
   isCDriveLocation,
+  describeProviderCapability,
+  classifyProviderError,
+  providerHint,
 } from './util.js'
 import {
   WorkflowStore,
@@ -620,6 +623,55 @@ function formatPredictedMetrics(metrics) {
   return `预估任务合理率 ${formatReasonablePercent(metrics)}（空转比例 ${formatIdlePercent(metrics)}）；${describeMetrics(metrics)}`
 }
 
+function formatBalanceMinutes(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  const rounded = Math.round(value * 1000) / 1000
+  return String(rounded === 0 ? 0 : rounded)
+}
+
+/**
+ * 解析评估观测（planBalance）：优先用 evaluation.planBalance；
+ * 旧状态缺失或带 error 时，回退用 flow.metrics?.predicted 推导可用字段。
+ */
+function resolvePlanBalance(evaluation, metrics) {
+  const balance = evaluation?.planBalance
+  if (balance && typeof balance === 'object' && !balance.error && typeof balance.reasonableRatio === 'number') {
+    return { source: 'evaluation', ...balance }
+  }
+  const predicted = metrics?.predicted
+  if (predicted && typeof predicted === 'object' && typeof predicted.reasonableRatio === 'number') {
+    return {
+      source: 'predicted',
+      reasonableRatio: predicted.reasonableRatio,
+      makespanMinutes: predicted.makespanMinutes,
+      criticalPathMinutes: predicted.makespanMinutes,
+      criticalPath: [],
+      parallelWidth: null,
+    }
+  }
+  return null
+}
+
+function formatPlanBalance(evaluation, metrics) {
+  const balance = resolvePlanBalance(evaluation, metrics)
+  if (!balance) return null
+  const parts = [`预估合理率 ${formatReasonablePercent(balance.reasonableRatio)}`]
+  if (typeof balance.parallelWidth === 'number' && Number.isFinite(balance.parallelWidth)) {
+    parts.push(`并行度 ${balance.parallelWidth}`)
+  }
+  const path = Array.isArray(balance.criticalPath) ? balance.criticalPath.filter((id) => typeof id === 'string' && id) : []
+  if (path.length) {
+    parts.push(`关键路径 ${path.join('→')}（${formatBalanceMinutes(balance.criticalPathMinutes)} 分钟）`)
+  } else if (typeof balance.makespanMinutes === 'number' && Number.isFinite(balance.makespanMinutes)) {
+    parts.push(`关键路径 ${formatBalanceMinutes(balance.makespanMinutes)} 分钟`)
+  }
+  const fallbackNote = balance.source === 'predicted' ? '（旧评估无 planBalance，由预估指标回退）' : ''
+  const lowRatioNote = balance.reasonableRatio < 0.5
+    ? '；提示：预估合理率低于 50%，评估 reason 应说明关键路径与重排方案'
+    : ''
+  return `评估观测：${parts.join(' · ')}${fallbackNote}${lowRatioNote}`
+}
+
 function formatActualMetrics(flow) {
   const metrics = flow?.metrics
   if (!metrics || typeof metrics !== 'object') return '实测任务合理率：不可用（空转比例：不可用）；实测空转：暂无空转指标（旧流程）'
@@ -673,6 +725,8 @@ function formatPlanCreated(flow) {
       lines.push(`  - ${item.id}：预计 ${item.estimatedMinutes ?? '未知'} 分钟，复杂度 ${item.complexity ?? '未知'}/5，动作=${action}${originalPart}${reasonPart}`)
     }
     lines.push(formatPredictedMetrics(flow.metrics?.predicted))
+    const balanceLine = formatPlanBalance(evaluation, flow.metrics)
+    if (balanceLine) lines.push(balanceLine)
   } else {
     lines.push('任务评估：暂无评估数据（旧流程）')
   }
@@ -723,7 +777,10 @@ function formatBlockingIssues(review) {
   const issues = Array.isArray(review.blockingIssues) ? review.blockingIssues : []
   if (issues.length) {
     lines.push('阻断问题：')
-    issues.forEach((issue, index) => lines.push(`${index + 1}. ${issue.title}：${issue.detail}`))
+    issues.forEach((issue, index) => {
+      const kind = issue && issue.failureKind ? ` [${issue.failureKind}]` : ''
+      lines.push(`${index + 1}. ${issue?.title ?? ''}${kind}：${issue?.detail ?? ''}`)
+    })
   }
   if (review.tests) lines.push(`测试核查：${review.tests}`)
   if (review.screenshots) lines.push(`截图核查：${review.screenshots}`)
@@ -976,16 +1033,11 @@ export class DevWorkflowManager {
    */
   async evaluatePlan(root, flow, sourceItems, signal) {
     const subagents = this.ctx.subagents
-    if (!subagents || typeof subagents.getProvider !== 'function' || typeof subagents.startActivation !== 'function') {
-      throw new WorkflowError('子agent服务不可用，无法启动独立任务评估子agent')
+    const capability = describeProviderCapability(subagents)
+    if (!capability.ok) {
+      throw new WorkflowError(`${capability.message}，无法启动独立任务评估子agent（原因：${capability.kind}）`)
     }
-    const provider = subagents.getProvider('spawn')
-    if (!provider) {
-      throw new WorkflowError('spawn 子agent provider 不可用，无法启动独立任务评估子agent')
-    }
-    if (provider.capabilities?.outputSchema !== true) {
-      throw new WorkflowError('spawn 子agent provider 不支持结构化输出（outputSchema），无法启动独立任务评估子agent')
-    }
+    const provider = capability.provider
     const cwd = workspaceCwd(root)
     let promptText
     try {
@@ -1109,7 +1161,14 @@ export class DevWorkflowManager {
       dependsOn: [...item.dependsOn],
     }))
     // 独立评估子agent：失败时直接抛错，不创建 Team 任务、不写 state、不写 todo（fail-closed）
-    const evaluation = await this.evaluatePlan(root, flow, sourceItems, signal)
+    let evaluation
+    try {
+      evaluation = await this.evaluatePlan(root, flow, sourceItems, signal)
+    } catch (error) {
+      const message = formatError(error)
+      const diagnostic = classifyProviderError(message)
+      throw new WorkflowError(`${message}。评估失败未写入任何状态（fail-closed）；${providerHint(diagnostic)}`)
+    }
     let finalItems
     try {
       finalItems = evaluationToFlowItems(evaluation)
@@ -1125,6 +1184,7 @@ export class DevWorkflowManager {
       thresholdReason: evaluation.thresholdReason,
       thresholds: evaluation.thresholds,
       modules: evaluation.modules,
+      planBalance: evaluation.planBalance && typeof evaluation.planBalance === 'object' ? evaluation.planBalance : null,
     }
     try {
       flow.metrics = {
@@ -1413,8 +1473,10 @@ export class DevWorkflowManager {
         const depsPart = `；依赖=${item.dependsOn.join(',') || '无'}`
         lines.push(`  - ${item.id}：预计 ${item.estimatedMinutes ?? '未知'} 分钟，复杂度 ${item.complexity ?? '未知'}/5，动作=${action}${originalPart}${reasonPart}${depsPart}`)
       }
+      const balanceLine = formatPlanBalance(evaluation, flow.metrics)
+      if (balanceLine) lines.push(`- ${balanceLine}`)
     } else {
-      lines.push('- 暂无评估数据（旧流程）')
+      lines.push('- 暂无评估数据（旧流程）或评估子agent未运行/失败；用 dev_plan 重新创建流程可重试评估')
     }
     lines.push('任务合理率与空转比例：')
     if (flow.metrics && typeof flow.metrics === 'object') {
@@ -1441,10 +1503,18 @@ export class DevWorkflowManager {
     }
     if (flow.review && !(channel === 'quick' && flow.review.quick === true)) {
       lines.push(`最近审核（第 ${flow.review.round} 轮，revision ${flow.review.revision}）：${flow.review.verdict === 'pass' ? '通过' : '未通过'}`)
-      const reviewStatus = flow.review.status || flow.review.statusLabel
-        ? `${flow.review.statusLabel || statusLabel(flow.review.status)}（${flow.review.status || 'unknown'}）`
-        : '未知'
-      lines.push(`- 结束状态：${reviewStatus}`)
+      if (flow.review.failureTag === 'review-execution-error') {
+        lines.push(`- 审核执行失败（failureTag=review-execution-error）：${flow.review.reason || flow.review.summary}`)
+        const failureStatus = flow.review.status || flow.review.statusLabel
+          ? `${flow.review.statusLabel || statusLabel(flow.review.status)}（${flow.review.status || 'unknown'}）`
+          : '未知'
+        lines.push(`- 结束状态：${failureStatus}；注意：执行失败时该状态可能来自 token-guard 的 env 判定，不代表审核意见`)
+      } else {
+        const reviewStatus = flow.review.status || flow.review.statusLabel
+          ? `${flow.review.statusLabel || statusLabel(flow.review.status)}（${flow.review.status || 'unknown'}）`
+          : '未知'
+        lines.push(`- 结束状态：${reviewStatus}`)
+      }
       lines.push(`- 上次审核用量：${formatReviewUsage(flow.review.usage)}`)
       lines.push(formatBlockingIssues(flow.review))
     } else if (channel === 'quick' && flow.review && flow.review.quick === true) {
@@ -1775,7 +1845,10 @@ export class DevWorkflowManager {
           this.store.save(root.id, state)
           return
         }
-        const message = `独立测试审核执行失败：${formatError(error)}`
+        const rawReason = formatError(error)
+        const diagnostic = classifyProviderError(rawReason)
+        const recoveryHint = providerHint(diagnostic)
+        const message = `独立测试审核执行失败：${rawReason}；${recoveryHint}`
         const tokensAfterReview = this.readTokenTotals()?.tokens
         const usage = this.buildReviewUsage(reviewStartedAt, tokensBeforeReview, tokensAfterReview)
         const endedStatus = this.readLastEnded()?.status
@@ -1785,7 +1858,11 @@ export class DevWorkflowManager {
           summary: message,
           tests: '',
           screenshots: '',
-          blockingIssues: [{ title: '独立审核执行失败', detail: message }],
+          blockingIssues: [{
+            title: '独立审核执行失败',
+            detail: message,
+            failureKind: 'environment',
+          }],
           round: flow.round,
           revision: flow.revision,
           at: now,
@@ -1793,7 +1870,7 @@ export class DevWorkflowManager {
           status: failureStatus,
           statusLabel: statusLabel(failureStatus),
           failureTag: 'review-execution-error',
-          reason: formatError(error),
+          reason: rawReason,
         }
         updateReviewMemory(flow, flow.review, flow.round, flow.revision)
         flow.reviewForRevision = flow.revision

@@ -29,7 +29,10 @@ import { TOOLS, useHostAttachments } from './lib/tools.js'
 import { needsRefresh, outlineFor, refresh } from './lib/outline.js'
 import { sessionIdOf } from './lib/session.js'
 import { seedIfFirstTime, upgradeTutorial } from './lib/seed.js'
-import { PREFIX, createHandler } from './lib/routes.js'
+import { migrateHierarchy } from './lib/migrate.js'
+import { PREFIX, createHandler, getSharedGitSync } from './lib/routes.js'
+import { readWorkspaceSettings } from './lib/store.js'
+import { resolveScope } from './lib/workspace-scope.js'
 import { diaryBaseFor, readDiary } from './lib/state.js'
 import { knowledgeRoot } from './lib/home.js'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -116,6 +119,7 @@ export function apply(ctx) {
     // narrow (only when the directory is absent); the upgrade only touches nodes whose text is still ours.
     void seedIfFirstTime(root)
       .then(() => upgradeTutorial(root))
+      .then(() => migrateHierarchy(root).catch((e) => log(`hierarchy migration failed: ${describeError(e)}`)))
       .then(() => {
         if (needsRefresh(root, sessionId)) return refresh(root, sessionId)
         return undefined
@@ -290,6 +294,38 @@ export function apply(ctx) {
     } catch (error) {
       log(`FAIL registering the panel write route: ${describeError(error)}`)
     }
+  }
+
+  // 公有工作区的定时同步：启动时为已配置仓库的工作区启动定时器，dispose 时清理；未配置/私有工作区无副作用。
+  try {
+    ctx.effect(() => {
+      const engine = getSharedGitSync()
+      let disposed = false
+      const started = []
+      const boot = async () => {
+        try {
+          const root = knowledgeRoot()
+          const settings = await readWorkspaceSettings(root)
+          for (const key of Object.keys(settings.workspaces || {})) {
+            if (disposed) break
+            const scope = resolveScope(settings, key)
+            if (!scope.isPublic || !scope.syncable) continue
+            try { await engine.startInterval(scope.cwd) } catch (e) { log(`git sync interval failed: ${describeError(e)}`) }
+            started.push(scope.cwd)
+          }
+        } catch (e) { log(`git sync boot failed: ${describeError(e)}`) }
+      }
+      void boot()
+      return () => {
+        disposed = true
+        try {
+          for (const cwd of started) { void Promise.resolve(engine.stopInterval(cwd)).catch(() => {}) }
+          engine.stop()
+        } catch { /* ignore */ }
+      }
+    }, 'dev-knowledge: git sync lifecycle')
+  } catch (e) {
+    log(`FAIL registering git sync lifecycle: ${describeError(e)}`)
   }
 
   if (!ctx.systemPrompt || typeof ctx.systemPrompt.section !== 'function') {

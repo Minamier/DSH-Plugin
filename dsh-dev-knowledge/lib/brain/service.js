@@ -13,6 +13,7 @@ import {
   pathFor,
   upsertNode,
   writeBaseFile,
+  createCategory as createCategoryInBase,
 } from '../store.js'
 import { serialize } from '../fsjson.js'
 import {
@@ -36,7 +37,7 @@ import {
   titleFromFileName,
 } from './ingest.js'
 import { docsOfBases, searchDocs, listDocs } from './search.js'
-import { appendEvents, readEvents, verifyEvents } from './events.js'
+import { appendEvents, hashOfNode, readEvents, verifyEvents } from './events.js'
 
 /** 数据目录（workspace/.dsh-dev-knowledge）。 */
 function dataDir(cwd) {
@@ -129,6 +130,8 @@ export async function saveNode(cwd, options = {}) {
       parent: options.parent,
       reviewed: options.reviewed,
       by: options.by,
+      kind: options.kind,
+      autoParent: options.autoParent,
     })
     const eventBy = options.eventBy !== undefined
       ? options.eventBy
@@ -153,12 +156,85 @@ export async function saveNode(cwd, options = {}) {
     })
     if (result.action === 'deduped' || result.action === 'deferred' || result.action === 'near-duplicate') {
       // 新的内存节点已由 commitNode 撤回（near-duplicate 同样未写入）；不落盘。
+      // 自动新建的分类同样还在内存里，未落盘前从 base 中撤回，保证返回的 base 与磁盘一致。
+      if (upserted.autoCategory) base.nodes = base.nodes.filter((entry) => entry !== upserted.autoCategory)
       return { ...result, base, created: false }
     }
     await writeBaseFile(path, base)
     invalidate(cwd)
-    return { ...result, base, created: upserted.created }
+    return {
+      ...result,
+      base,
+      created: upserted.created,
+      ...(upserted.autoCategory ? { autoCategory: upserted.autoCategory } : {}),
+    }
   })
+}
+
+/**
+ * 新建分类节点：首页（顶层）、类目页、子分类页、最底层均可创建自己的分类。
+ * parent 为空/null 表示顶层分类；parent 指向已有节点时挂在其下。
+ * 分类节点保持 kind:'category'，不经过知识节点的元数据/判重管线，避免分类被当成知识条目。
+ *
+ * @param options { baseId|base, title, body?, parent?, by?, eventBy?, exec? }
+ * @returns { action:'added', node, base, created:true, meta:null }
+ */
+export async function createCategory(cwd, options = {}) {
+  if (isSubagentExec(options.exec)) {
+    throw new Error('子代理/委派会话不写知识库；请由主会话合并结论后再写，避免调研/RAG 污染')
+  }
+  const baseId = assertId(String(options.baseId ?? options.base ?? '').trim(), 'base id')
+  const title = typeof options.title === 'string' ? options.title.trim() : ''
+  if (!title) throw new Error('新建分类需要一个标题（title）')
+  const parent = options.parent === undefined || options.parent === null || options.parent === ''
+    ? null
+    : String(options.parent)
+  const body = typeof options.body === 'string' ? options.body : ''
+  const by = options.by === undefined ? null : options.by
+  const path = pathFor(cwd, baseId)
+  return serialize(path, async () => {
+    const { base } = await loadBase(cwd, baseId)
+    const created = createCategoryInBase(base, { title, body, parent, by })
+    await writeBaseFile(path, base)
+    invalidate(cwd)
+    const actor = options.eventBy !== undefined
+      ? options.eventBy
+      : (options.by === null || options.by === undefined ? 'user' : options.by)
+    await appendEvents(dataDir(cwd), [{
+      baseId: base.id,
+      node: created.id,
+      actor: actor || 'user',
+      type: 'write',
+      payload: {
+        title: created.title,
+        contentHash: contentHashOf(created.title, created.body),
+        kind: 'category',
+        nodeHash: hashOfNode(created),
+      },
+    }])
+    return { action: 'added', node: created, base, created: true, meta: null }
+  })
+}
+
+/**
+ * 新建知识节点：强制走最底层入库规则（store.upsertNode kind:'knowledge'）。
+ * - parent 是已有最底层分类/知识节点 → 直接挂入；
+ * - parent 为目录/顶层或留空 → 自动归到最底层分类，必要时自动新建分类节点；
+ * - autoParent:false 时非法层级直接抛错，不自动归类。
+ *
+ * @param options { baseId|base, title, body?, parent?, autoParent?, by?, exec?, args?, source?, sourcePath?, writeMode?, eventBy? }
+ * @returns saveNode 结果 + { category, autoCategory }
+ */
+export async function createNode(cwd, options = {}) {
+  const result = await saveNode(cwd, {
+    ...options,
+    kind: 'knowledge',
+    autoParent: options.autoParent === false ? false : true,
+  })
+  const baseNodes = (result.base && result.base.nodes) || []
+  const parentId = result.node && typeof result.node.parent === 'string' ? result.node.parent : ''
+  const category = parentId ? baseNodes.find((entry) => entry.id === parentId) || null : null
+  return { ...result, category, autoCategory: result.autoCategory || null }
 }
 
 /**

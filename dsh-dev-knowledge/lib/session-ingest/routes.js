@@ -23,7 +23,7 @@
  *     `resolveModelInfo` 可用时校验 effort 合法性
  */
 
-import { createHostReader } from './session-reader.js'
+import { createHostReader, cursorOf } from './session-reader.js'
 import { refineSession } from './refine.js'
 import { writeCandidates } from './write.js'
 import {
@@ -428,16 +428,14 @@ export async function listIngestModels(ctx) {
 
 // 进程内短期颜色缓存：带 ?session= 的请求只实时计算目标会话，列表里其它会话优先复用最近结果
 // 或按记录推导（已入库=green，否则 red），避免被无关会话的宿主快照读取串行拖慢。
-// 无 session 的列表请求仍并发实时计算全部会话并以最新结果回填缓存。
+// 进度轮询不读历史会话。仅菜单查询实时计算目标，避免并发解压并复制所有会话。
 const COLOR_CACHE_TTL_MS = 5000
 const COLOR_CACHE_MAX = 256
 const colorCache = new Map()
-function colorCacheKey(cwd, sessionId) {
-  return String(cwd || '') + '\0' + String(sessionId || '')
+function colorCacheKey(cwd, sessionId, record) {
+  return JSON.stringify([cwd, sessionId, record.lastIngestedAt, record.lastCursor])
 }
-function rememberColor(cwd, sessionId, color) {
-  if (!color) return
-  const key = colorCacheKey(cwd, sessionId)
+function rememberColor(key, color) {
   colorCache.delete(key)
   colorCache.set(key, { color, at: Date.now() })
   while (colorCache.size > COLOR_CACHE_MAX) {
@@ -445,8 +443,7 @@ function rememberColor(cwd, sessionId, color) {
     colorCache.delete(oldest)
   }
 }
-function cachedColor(cwd, sessionId) {
-  const key = colorCacheKey(cwd, sessionId)
+function cachedColor(key) {
   const hit = colorCache.get(key)
   if (!hit) return null
   if (Date.now() - hit.at > COLOR_CACHE_TTL_MS) {
@@ -459,10 +456,36 @@ function recordIngested(record) {
   return Boolean(record && (record.lastIngestedAt || (record.lastCursor !== null && record.lastCursor !== undefined)))
 }
 
+// 只共享在途颜色，不缓存宿主快照。不同入库游标必须重新判定。
+const pendingColors = new Map()
+function targetColor(ctx, cwd, sessionId, status) {
+  const record = status.sessions[sessionId]
+  if (!recordIngested(record)) return 'red'
+  const key = colorCacheKey(cwd, sessionId, record)
+  if (pendingColors.has(key)) return pendingColors.get(key)
+  let reader
+  try { reader = createHostReader(ctx) } catch { return 'green' }
+  // listEvents 仍可能解压目标日志，但不再额外复制正文、读取标题或生成对话文本。
+  const readCursor = typeof reader.query.listEvents === 'function'
+    ? async (id) => {
+        const events = await reader.query.listEvents(id)
+        return cursorOf(events.filter((event) => event?.type !== 'session'))
+      }
+    : undefined
+  const pending = sessionColor(cwd, sessionId, { status, reader, readCursor })
+    .then((color) => {
+      rememberColor(key, color)
+      return color
+    })
+    .finally(() => pendingColors.delete(key))
+  pendingColors.set(key, pending)
+  return pending
+}
+
 /**
  * GET /ingestState[?session=id]；任何内部错误都降级为已存状态，绝不抛错。
  * 带 `?session=` 时只实时读取该会话的宿主快照（其它记录不会被 await，也不会被其慢读/抛错影响）；
- * 无 session 的列表请求并发计算各会话颜色，避免逐条串行把单次响应拖到数秒。
+ * 无 session 的进度请求只投影状态记录和近期颜色，绝不调用宿主会话服务。
  */
 export async function ingestState(ctx, cwd, options = {}) {
   const active = (() => {
@@ -476,31 +499,16 @@ export async function ingestState(ctx, cwd, options = {}) {
     status = { version: 1, sessions: {} }
   }
   const records = Object.entries(status.sessions || {}).map(([sessionId, record]) => ({ sessionId, ...record }))
-  let reader = null
-  try {
-    reader = createHostReader(ctx)
-  } catch {
-    reader = null
-  }
-  const colorOptions = { status, ...(reader ? { reader } : {}) }
   const requested = asTrimmed(options.session)
+  let state
   if (requested) {
     const existing = records.find((item) => item.sessionId === requested)
-    let state
     if (existing) {
-      let color = 'red'
-      let computed = false
-      try {
-        color = await sessionColor(cwd, requested, colorOptions)
-        computed = true
-      } catch {
-        color = 'red'
-      }
-      if (computed) rememberColor(cwd, requested, color)
+      let color = recordIngested(existing) ? 'green' : 'red'
+      try { color = await targetColor(ctx, cwd, requested, status) } catch { /* 保留已存状态 */ }
       state = { ...existing, color, status: color, active: active.includes(requested) }
     } else {
       // 未知会话（未入库）：无需读宿主快照，直接 red。
-      rememberColor(cwd, requested, 'red')
       state = {
         sessionId: requested,
         color: 'red',
@@ -510,26 +518,14 @@ export async function ingestState(ctx, cwd, options = {}) {
         phase: PHASES.IDLE,
       }
     }
-    const sessions = records.map((record) => {
-      if (record.sessionId === requested) return { ...state }
-      const color = cachedColor(cwd, record.sessionId) || (recordIngested(record) ? 'green' : 'red')
-      return { ...record, color, status: color, active: active.includes(record.sessionId) }
-    })
-    return { ok: true, active, sessions, state }
   }
-
-  const sessions = await Promise.all(records.map(async (record) => {
+  const sessions = records.map((record) => {
     const sessionId = record.sessionId
-    let color = 'red'
-    try {
-      color = await sessionColor(cwd, sessionId, colorOptions)
-    } catch {
-      color = 'red'
-    }
-    rememberColor(cwd, sessionId, color)
+    if (state && sessionId === requested) return { ...state }
+    const color = recordIngested(record) ? (cachedColor(colorCacheKey(cwd, sessionId, record)) || 'green') : 'red'
     return { ...record, color, status: color, active: active.includes(sessionId) }
-  }))
-  return { ok: true, active, sessions }
+  })
+  return state ? { ok: true, active, sessions, state } : { ok: true, active, sessions }
 }
 
 /**

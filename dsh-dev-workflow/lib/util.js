@@ -163,3 +163,40 @@ export function formatError(error) {
   if (error instanceof Error) return error.message
   return String(error)
 }
+
+/**
+ * 探测子agent provider 能力（纯函数，供评估/审核子agent共用）。
+ * 返回 { ok: true, provider } 或 { ok: false, kind, message }，
+ * kind 取 'no-subagents-service' | 'no-spawn-provider' | 'no-structured-output'。
+ */
+export function describeProviderCapability(subagents) {
+  if (!subagents || typeof subagents.getProvider !== 'function' || typeof subagents.startActivation !== 'function') {
+    return { ok: false, kind: 'no-subagents-service', message: '子agent服务不可用' }
+  }
+  const provider = subagents.getProvider('spawn')
+  if (!provider) return { ok: false, kind: 'no-spawn-provider', message: 'spawn 子agent provider 不可用' }
+  if (provider.capabilities && provider.capabilities.outputSchema !== true) {
+    return { ok: false, kind: 'no-structured-output', message: 'spawn 子agent provider 不支持结构化输出（outputSchema）' }
+  }
+  return { ok: true, provider }
+}
+
+const PROVIDER_UNAVAILABLE_PATTERN = /无可用渠道|no available channel|no available (provider|channels)|invalid_request_error|401|model .* not (found|available)/i
+
+/**
+ * 按错误信息粗分类 provider 相关故障（纯函数）。
+ * 命中“无可用渠道/401/模型不可用”等返回 'provider-unavailable'，其余返回 'unknown'。
+ */
+export function classifyProviderError(message) {
+  return PROVIDER_UNAVAILABLE_PATTERN.test(String(message ?? '')) ? 'provider-unavailable' : 'unknown'
+}
+
+/**
+ * 按故障分类生成可操作的修复建议（纯函数）。
+ */
+export function providerHint(kind) {
+  if (kind === 'provider-unavailable') {
+    return '可操作建议：1) 检查 DSH 当前 profile 的 provider 配置是否可用（模型/渠道是否有效，无可用渠道/401 时请更换可用模型或检查 provider 配置）；2) 配置或切换到支持结构化输出（outputSchema）的 spawn provider；3) 在 cordis.patch.yml 检查 evaluateAgentPreset / reviewAgentPreset 是否为可用的 agent preset；4) 仍不可用时，可改用 channel="quick" 走轻量流程，或简化任务范围后重试。'
+  }
+  return '可操作建议：检查子agent服务与 spawn provider 配置（含 outputSchema 能力与 agent preset 配置）后可重试；若评估/审核子agent持续不可用，可改用 channel="quick" 或更换可用模型后重试。'
+}

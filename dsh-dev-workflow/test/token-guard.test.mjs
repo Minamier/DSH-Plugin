@@ -147,11 +147,14 @@ test('达到 2M 后继续累计 0.1M 不重复压缩（shadowed 未把窗口压�
 test('达到 3M（killAt）时立即 interrupt 子agent一次，且 authority 为真实祖先 agent', async (t) => {
   const world = setup(t)
   emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
-  // 跨事件累计：2M 触发压缩（shadowed=0），再到 3M 触发中断（2_000_000 + 500_000 + 500_000 = 3_000_000）
+  // 窗口快照口径：2M 触发压缩（shadowed=0 未把窗口压下），窗口快照继续增长到 3M 才触发中断
   world.compaction.state.result = { compactionId: 'cmp-1', summary: 'ok', shadowedTokenCount: 0 }
-  feedUsage(world, world.session, [usageOf(1000000, 1000000), usageOf(500000, 500000)])
+  feedUsage(world, world.session, [usageOf(1000000, 1000000)])
   await flush()
   assert.equal(world.compaction.calls.length, 1)
+  assert.equal(world.interrupts.length, 0)
+  feedUsage(world, world.session, [usageOf(1500000, 1500000)])
+  await flush()
   assert.equal(world.interrupts.length, 1)
   const call = world.interrupts[0]
   assert.equal(call.targetSessionId, SUB_SESSION_ID)
@@ -159,8 +162,8 @@ test('达到 3M（killAt）时立即 interrupt 子agent一次，且 authority �
   assert.equal(call.authority.kind, 'ancestor')
   assert.equal(call.authority.agent, world.root)
   assert.notEqual(call.authority.agent, world.ctx.agents.get(SUB_SESSION_ID))
-  // 继续累加不重复中断
-  feedUsage(world, world.session, [usageOf(100000, 0)])
+  // 继续增长不重复中断
+  feedUsage(world, world.session, [usageOf(3100000, 0)])
   await flush()
   assert.equal(world.interrupts.length, 1)
 })
@@ -190,19 +193,19 @@ test('单次 usage 直接超过 3M 时直接中断（不先压缩）', async (t)
   assert.equal(world.compaction.calls.length, 0)
 })
 
-test('跨事件累计：多次 usage 求和后才触发阈值', async (t) => {
+test('跨事件窗口增长：多次 usage 快照逐次增大到阈值才触发压缩（不再按累计求和）', async (t) => {
   const world = setup(t)
   emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
-  // 每次 500K，3 次合计 1.5M -> 未达阈值
+  // usage.totalTokens 是当前窗口大小快照：500K -> 1M -> 1.5M 都未达阈值
   feedUsage(world, world.session, [
-    usageOf(500000, 0),
-    usageOf(500000, 0),
-    usageOf(500000, 0),
+    usageOf(250000, 250000),
+    usageOf(500000, 500000),
+    usageOf(750000, 750000),
   ])
   await flush()
   assert.equal(world.compaction.calls.length, 0)
-  // 第 4 次累计 2M -> 触发压缩
-  feedUsage(world, world.session, [usageOf(500000, 0)])
+  // 第 4 个事件窗口快照增大到 2M -> 触发压缩
+  feedUsage(world, world.session, [usageOf(1000000, 1000000)])
   await flush()
   assert.equal(world.compaction.calls.length, 1)
 })
@@ -241,7 +244,8 @@ test('config.tokenGuard 覆盖默认阈值', async (t) => {
   await flush()
   assert.equal(world.compaction.calls.length, 1)
   assert.equal(world.interrupts.length, 0)
-  feedUsage(world, world.session, [usageOf(400, 0)])
+  // 窗口快照增长到 1.6M >= 1.5M（killAt）-> interrupt
+  feedUsage(world, world.session, [usageOf(1600, 0)])
   await flush()
   assert.equal(world.interrupts.length, 1)
 })
@@ -252,7 +256,8 @@ test('扁平配置 tokenCompressAt / tokenKillAt 兼容覆盖默认阈值', asyn
   feedUsage(world, world.session, [usageOf(1200, 0)])
   await flush()
   assert.equal(world.compaction.calls.length, 1)
-  feedUsage(world, world.session, [usageOf(400, 0)])
+  // 窗口快照增长到 1.6M >= 1.5M（killAt）-> interrupt
+  feedUsage(world, world.session, [usageOf(1600, 0)])
   await flush()
   assert.equal(world.interrupts.length, 1)
 })
@@ -359,29 +364,73 @@ test('tokenMeter.measure 给出的更大读数也会参与累计', () => {
   assert.equal(guard.getState('s1').tokens, 2000000)
 })
 
-test('口径：2M 压缩按 shadowedTokenCount 扣减，再累计 0.5M 不 kill，到 3M 才 kill', async (t) => {
+test('口径：2M 压缩按 shadowedTokenCount 扣减，窗口增长不触发 kill，到 3M 才 kill', async (t) => {
   const world = setup(t)
   world.compaction.state.result = { compactionId: 'cmp-1', summary: 'ok', shadowedTokenCount: 600000 }
-  emitSubagentStart(world, subagentRunInfo(SUB_SESSION_ID))
+  const guard = createTokenGuard({ ctx: world.ctx, config: {} })
+  guard.onSubagentStart(subagentRunInfo(SUB_SESSION_ID))
 
-  // 累计到 2M -> 压缩一次，窗口 2M - 0.6M = 1.4M
-  feedUsage(world, world.session, [usageOf(1000000, 1000000)])
+  // 窗口快照 2M -> 压缩一次，窗口 2M - 0.6M = 1.4M
+  guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(1000000, 1000000)))
   await flush()
   assert.equal(world.compaction.calls.length, 1)
   assert.equal(world.interrupts.length, 0)
+  assert.equal(guard.getState(SUB_SESSION_ID).tokens, 1400000)
+  assert.equal(guard.getState(SUB_SESSION_ID).compressed, true)
+  assert.equal(guard.getState(SUB_SESSION_ID).uncompressedTokens, 2000000)
 
-  // 继续累计 0.5M -> 窗口 1.9M，不触发 kill（关键口径：3M 用当前累计窗口判断）
-  feedUsage(world, world.session, [usageOf(250000, 250000)])
+  // 窗口快照增长到 2.5M：按快照更新窗口并再次压缩（2.5M - 0.6M = 1.9M），不触发 kill
+  guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(1250000, 1250000)))
   await flush()
   assert.equal(world.interrupts.length, 0)
-  assert.equal(world.compaction.calls.length, 1)
+  assert.equal(world.compaction.calls.length, 2)
+  assert.equal(guard.getState(SUB_SESSION_ID).tokens, 1900000)
 
-  // 再累计 1.1M -> 窗口 3M，触发 kill 一次
-  feedUsage(world, world.session, [usageOf(550000, 550000)])
+  // 窗口快照增长到 3M -> 触发 kill 一次
+  guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(1500000, 1500000)))
   await flush()
   assert.equal(world.interrupts.length, 1)
   assert.equal(world.interrupts[0].authority.kind, 'ancestor')
   assert.equal(world.interrupts[0].authority.agent, world.root)
+  // 未压缩累计保持只增不减（2M + 2.5M + 3M = 7.5M）
+  assert.equal(guard.getState(SUB_SESSION_ID).uncompressedTokens, 7500000)
+})
+
+test('回归：41 步 × 52K 窗口快照不累加，不触发压缩也不触发 kill（仅按窗口最大快照判定）', async (t) => {
+  const world = setup(t)
+  const guard = createTokenGuard({ ctx: world.ctx, config: {} })
+  guard.onSubagentStart(subagentRunInfo(SUB_SESSION_ID))
+  // 41 步每步 usage.totalTokens 都是 52K 的窗口快照：累计 2.132M（旧累加口径会超过 compressAt=2M），
+  // 但窗口最大值始终只有 52K，不得触发压缩或 kill。
+  for (let i = 0; i < 41; i += 1) {
+    guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(52000, 0)))
+  }
+  await flush()
+  assert.equal(world.compaction.calls.length, 0)
+  assert.equal(world.interrupts.length, 0)
+  const state = guard.getState(SUB_SESSION_ID)
+  assert.equal(state.tokens, 52000)
+  assert.equal(state.uncompressedTokens, 41 * 52000)
+  assert.equal(guard.totals().tokens, 41 * 52000)
+})
+
+test('回归：shadowedTokenCount=0 时不置 compressed，10 个事件内按重试上限/冷却收敛而非每事件压缩', async (t) => {
+  const world = setup(t)
+  world.compaction.state.result = { compactionId: 'cmp-zero', summary: 'ok', shadowedTokenCount: 0 }
+  const guard = createTokenGuard({ ctx: world.ctx, config: {} })
+  guard.onSubagentStart(subagentRunInfo(SUB_SESSION_ID))
+  // 10 个事件窗口快照都停在 2.05M：首次压缩未回写窗口，只允许按 maxCompressRetries=1 再重试 1 次
+  for (let i = 0; i < 10; i += 1) {
+    guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(2050000, 0)))
+    await flush()
+  }
+  assert.equal(world.interrupts.length, 0)
+  const state = guard.getState(SUB_SESSION_ID)
+  assert.equal(state.compressed, false)
+  assert.equal(state.compressRetries, 2) // 首次 + 1 次重试
+  assert.equal(world.compaction.calls.length, 1 + guard.config.maxCompressRetries)
+  assert.ok(world.compaction.calls.length < 10, `10 个事件不应触发 10 次压缩，实际 ${world.compaction.calls.length}`)
+  assert.equal(state.tokens, 2050000)
 })
 
 test('口径：压缩失败（服务抛错）不置 compressed，后续事件按去抖重试', async (t) => {
@@ -543,7 +592,8 @@ test('回归：compaction 为 undefined（ctx.get 返回空）时 3M 仍 interru
   feedUsage(world, world.session, [usageOf(1000000, 1000000)])
   await flush()
   assert.equal(world.interrupts.length, 0)
-  feedUsage(world, world.session, [usageOf(500000, 500000)])
+  // 窗口快照增长到 3M -> 必须 kill
+  feedUsage(world, world.session, [usageOf(1500000, 1500000)])
   await flush()
   assert.equal(world.interrupts.length, 1)
   assert.equal(world.interrupts[0].targetSessionId, SUB_SESSION_ID)
@@ -605,8 +655,8 @@ test('回归：host 平面取不到 compaction 时从目标 agent 的 scoped ctx
   // host 平面 stub 的 world.compaction 未被调用，也不会因为 host 无 compaction 而 kill
   assert.equal(world.compaction.calls.length, 0)
   assert.equal(world.interrupts.length, 0)
-  // 继续累计到 3M：scoped compaction 可用，恢复正常 kill
-  feedUsage(world, world.session, [usageOf(500000, 500000)])
+  // 窗口快照增长到 3M：scoped compaction 可用，恢复正常 kill
+  feedUsage(world, world.session, [usageOf(1500000, 1500000)])
   await flush()
   assert.equal(world.interrupts.length, 1)
   assert.equal(world.interrupts[0].targetSessionId, SUB_SESSION_ID)
@@ -629,7 +679,8 @@ test('回归：host 无 compaction 且 agent 无 ctx 时 3M 仍 interrupt 终止
   feedUsage(world, world.session, [usageOf(1000000, 1000000)])
   await flush()
   assert.equal(world.interrupts.length, 0)
-  feedUsage(world, world.session, [usageOf(500000, 500000)])
+  // 窗口快照增长到 3M -> 必须 kill
+  feedUsage(world, world.session, [usageOf(1500000, 1500000)])
   await flush()
   assert.equal(world.interrupts.length, 1)
   assert.equal(world.interrupts[0].targetSessionId, SUB_SESSION_ID)
@@ -654,16 +705,16 @@ test('审核/评估子agent通过 subagent/start 注册后计数，到 compressA
   assert.equal(world.compaction.calls.length, 0)
   assert.equal(world.interrupts.length, 0)
 
-  // 累计到 2M：触发压缩（窗口 2M，shadowed=0）
+  // 窗口快照增长到 2M：触发压缩（窗口 2M，shadowed=0）
   world.compaction.state.result = { compactionId: 'cmp-review', summary: 'ok', shadowedTokenCount: 0 }
-  feedUsage(world, reviewSession, [usageOf(1100000, 0)])
+  feedUsage(world, reviewSession, [usageOf(2000000, 0)])
   await flush()
   assert.equal(world.compaction.calls.length, 1)
   assert.equal(world.compaction.calls[0].args[0].session.id, reviewId)
   assert.equal(world.interrupts.length, 0)
 
-  // 继续累计到 3.1M（> killAt）：触发 interrupt 终止，且不重复
-  feedUsage(world, reviewSession, [usageOf(1100000, 0)])
+  // 窗口快照增长到 3.1M（> killAt）：触发 interrupt 终止，且不重复
+  feedUsage(world, reviewSession, [usageOf(3100000, 0)])
   await flush()
   assert.equal(world.interrupts.length, 1)
   assert.equal(world.interrupts[0].targetSessionId, reviewId)
@@ -688,7 +739,7 @@ test('注册的审核子agent在 compaction 不可用时到 3.1M 仍强制 inter
   await flush()
   assert.equal(world.interrupts.length, 0)
   // 到 3.1M：必须强制 interrupt，且只告警一次
-  feedUsage(world, reviewSession, [usageOf(1000000, 0)])
+  feedUsage(world, reviewSession, [usageOf(3100000, 0)])
   await flush()
   assert.equal(world.interrupts.length, 1)
   assert.equal(world.interrupts[0].targetSessionId, reviewId)
@@ -825,6 +876,9 @@ test('totals()：记录子agent会话数、活跃/结束数、累计 token 与 l
   guard.onSessionEvent({ id: 'sub1' }, assistantMessageEvent(usageOf(200, 300)))
   let totals = guard.totals()
   assert.equal(totals.tokens, 1200)
+  // 未压缩累计与窗口快照分别保持：累计=快照之和(1200)，窗口=最大快照(500)
+  assert.equal(guard.getState('sub1').uncompressedTokens, 1200)
+  assert.equal(guard.getState('sub1').tokens, 500)
   assert.equal(totals.last.sessionId, 'sub2') // 最近创建的活跃会话
   assert.equal(totals.last.tokens, 0)
   assert.equal(typeof totals.last.durationMs, 'number')
@@ -862,8 +916,8 @@ test('totals()：压缩回写/中断不清零累计，addTokens 与 trackRoot �
   // 根会话（trackRoot=true）也累计
   feedUsage(world, world.root.session, [usageOf(50000, 0)])
   await flush()
-  // 子agent 再累计 1.6M（1.4M → 3M）直到 killAt 终止
-  feedUsage(world, world.session, [usageOf(800000, 800000)])
+  // 子agent 窗口快照增长到 3M（1.4M → 3M）直到 killAt 终止
+  feedUsage(world, world.session, [usageOf(1500000, 1500000)])
   await flush()
   assert.equal(world.interrupts.length, 1)
 
@@ -1000,8 +1054,8 @@ test('near-limit 告知：2.9M 只告知不终止，3M 才走 killAt interrupt �
   guard.onSessionEvent(session, assistantMessageEvent(usageOf(1000000, 1900000)))
   assert.equal(w.steered.length, 1)
   assert.equal(w.interrupts.length, 0)
-  // 到达 3M：interrupt 终止
-  guard.onSessionEvent(session, assistantMessageEvent(usageOf(100000, 0)))
+  // 窗口快照增长到 3M：interrupt 终止
+  guard.onSessionEvent(session, assistantMessageEvent(usageOf(3000000, 0)))
   await flush()
   assert.equal(w.interrupts.length, 1)
   assert.equal(w.interrupts[0].targetSessionId, 'sub1')
@@ -1143,12 +1197,12 @@ test('回归：压缩失败或结果未回写（shadowedTokenCount 缺失/0）�
   assert.equal(world.compaction.calls.length, 1)
   assert.equal(guard.getState(SUB_SESSION_ID).compressed, false)
   assert.equal(guard.getState(SUB_SESSION_ID).tokens, 2000000)
-  // 再累计 1M：窗口 3M → 达到 killAt，必须中断
-  guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(500000, 500000)))
+  // 窗口快照增长到 3M → 达到 killAt，必须中断
+  guard.onSessionEvent(world.session, assistantMessageEvent(usageOf(1500000, 1500000)))
   await flush()
   assert.equal(world.interrupts.length, 1)
 
-  // 坏样本 B：压缩 resolve 但结果未带 shadowedTokenCount（未回写），窗口仍 2M，不误杀，继续累计到 3M 才杀
+  // 坏样本 B：压缩 resolve 但结果未带 shadowedTokenCount（未回写），不置 compressed、窗口仍 2M，不误杀，窗口增长到 3M 才杀
   const world2 = setup(t)
   world2.compaction.state.result = { compactionId: 'cmp-no-shadow', summary: 'ok' }
   const guard2 = createTokenGuard({ ctx: world2.ctx, config: {} })
@@ -1157,8 +1211,10 @@ test('回归：压缩失败或结果未回写（shadowedTokenCount 缺失/0）�
   await flush()
   assert.equal(world2.compaction.calls.length, 1)
   assert.equal(guard2.getState(SUB_SESSION_ID).tokens, 2000000)
-  assert.equal(guard2.getState(SUB_SESSION_ID).compressed, true)
-  guard2.onSessionEvent(world2.session, assistantMessageEvent(usageOf(500000, 500000)))
+  // 新语义：未回写窗口不算压缩成功，不置 compressed，重试计数 +1
+  assert.equal(guard2.getState(SUB_SESSION_ID).compressed, false)
+  assert.equal(guard2.getState(SUB_SESSION_ID).compressRetries, 1)
+  guard2.onSessionEvent(world2.session, assistantMessageEvent(usageOf(1500000, 1500000)))
   await flush()
   assert.equal(world2.interrupts.length, 1)
 })

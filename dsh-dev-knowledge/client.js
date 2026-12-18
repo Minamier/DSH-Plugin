@@ -7462,6 +7462,76 @@ function estimateBox(node) {
      * 没有当前会话也照常渲染，只把会话 id 作为可选参数带上（日记 / 会话开关用）。
      * `main` 是无 Session 绑定的 root keyed slot，当前会话仍从标准 prop `useSessions` 里取。
      */
+    // demo.html 的 iframe 桥（kbRequest）：只放行需要持久化到服务端的动作，其余一律回 unsupported action。
+    const KB_BRIDGE_ACTIONS = {
+      createCategory: true,
+      createNode: true,
+      setWorkspaceVisibility: true,
+      setWorkspaceGit: true,
+      syncNow: true,
+      setNodeVisibility: true,
+      nodeInject: true,
+      inject: true,
+      attachmentMode: true,
+      selection: true,
+      name: true,
+      layout: true,
+      ingestModel: true,
+      ingestRun: true,
+      verify: true,
+      linkNote: true,
+      changes: true,
+      activity: true,
+      revert: true,
+      purgeNode: true,
+      removeNode: true,
+      live: true,
+      diary: true,
+      'diary-get': true,
+      diaryreplies: true,
+      diaryreply: true,
+      search: true,
+      list: true,
+      ingest: true,
+      assetBytes: true,
+      putAsset: true,
+      parent: true,
+      width: true,
+      shape: true,
+      collapse: true,
+      color: true,
+      order: true,
+      rename: true,
+      remove: true,
+      // 只读 GET 动作（routes.js GET 分支）：走 GET + 查询参数，不携带 JSON 请求体。
+      workspaces: true,
+      state: true,
+      ingestState: true,
+      syncStatus: true,
+    };
+
+    // routes.js 里 GET-only 的只读动作；其余桥动作仍走 PUT + JSON（routes.js:725 要求 application/json）。
+    const KB_BRIDGE_GET_ACTIONS = {
+      workspaces: true,
+      state: true,
+      ingestState: true,
+      ingestModel: true,
+      syncStatus: true,
+    };
+
+    // 把 payload 扁平化成查询串（只接受原始值；嵌套对象/数组忽略，避免把写参数误当查询参数）。
+    function kbBridgeQuery(payload) {
+      const params = [];
+      for (const key of Object.keys(payload || {})) {
+        const value = payload[key];
+        if (value === undefined || value === null) continue;
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+          params.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(value)));
+        }
+      }
+      return params.join('&');
+    }
+
     function MainPanel({ useSessions }) {
       const sessionId = typeof useSessions === 'function'
         ? useSessions(pickMainSession)
@@ -7470,14 +7540,412 @@ function estimateBox(node) {
       const src = PREFIX + '/panel' + (sessionId ? '?session=' + encodeURIComponent(sessionId) : '');
       // The panel is demo.html served by the host with the global knowledge data injected into
       // #demo-data. A same-origin iframe keeps demo.html untouched and reuses its UI as-is.
+      // 宿主桥：接收 demo.html 通过 postMessage 发来的 {type:'dsh-kb-message', id, action, payload}，
+      // 转成对服务端的 PUT 请求后回 {type:'dsh-kb-response', id, ok, data|error}，任何情况都回包。
+      const iframeRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null };
+      if (typeof React.useEffect === 'function') {
+        React.useEffect(() => {
+          const onMessage = (event) => {
+            const frame = iframeRef.current;
+            if (!frame || event.source !== frame.contentWindow) return;
+            const data = event.data;
+            if (!data || typeof data !== 'object' || data.type !== 'dsh-kb-message') return;
+            const id = data.id;
+            const action = data.action;
+            const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+            const reply = (response) => {
+              try {
+                if (event.source && typeof event.source.postMessage === 'function') {
+                  event.source.postMessage(response, '*');
+                }
+              } catch { /* 窗口已销毁时忽略 */ }
+            };
+            const run = async () => {
+              if (typeof action !== 'string' || !Object.prototype.hasOwnProperty.call(KB_BRIDGE_ACTIONS, action)) {
+                return { type: 'dsh-kb-response', id, ok: false, error: 'unsupported action: ' + String(action) };
+              }
+              try {
+                // 按动作映射 HTTP 方法：GET-only 动作用 GET+query（ingestModel 读取等），
+                // 写动作一律 PUT+JSON（routes.js:719-729 对 PUT/POST 强制 content-type application/json）。
+                const readOnly = Object.prototype.hasOwnProperty.call(KB_BRIDGE_GET_ACTIONS, action);
+                const query = readOnly ? kbBridgeQuery(payload) : '';
+                const url = PREFIX + '/' + action + (query ? '?' + query : '');
+                const response = readOnly
+                  ? await fetch(url, { method: 'GET' })
+                  : await fetch(url, {
+                    method: 'PUT',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  });
+                const body = await response.json().catch(() => ({}));
+                if (response.ok && body && body.ok !== false) {
+                  return { type: 'dsh-kb-response', id, ok: true, data: body };
+                }
+                return {
+                  type: 'dsh-kb-response', id, ok: false,
+                  error: (body && body.error) || ('HTTP ' + response.status),
+                  data: body,
+                };
+              } catch (error) {
+                return { type: 'dsh-kb-response', id, ok: false, error: String((error && error.message) || error) };
+              }
+            };
+            void run().then(reply);
+          };
+          window.addEventListener('message', onMessage);
+          return () => window.removeEventListener('message', onMessage);
+        }, []);
+      }
       return h('div', { style: { position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } },
         h(IngestBall),
         h('iframe', {
+          ref: iframeRef,
           src,
           title: '中枢苏达',
           style: { border: 0, width: '100%', height: '100%', display: 'block', flex: 1, minHeight: 0 },
         }),
       );
+    }
+
+    // 工作区行胶囊开关：在左侧「工作区」每行「…」菜单左侧注入 公有/私有 开关（需求4）。
+    // 真实宿主 DOM 锚点（见 test-artifacts/host-dom-research.md）：
+    //   [data-sidebar-list-area] [data-row-key^="workspace:"]  → 行根（排除 key 恰为 "workspace:" 的未分组桶）
+    //   行内「…」按钮：button[data-context-menu-trigger][aria-haspopup="menu"]，
+    //   其 slot 包裹层是 span[data-slot-factory="contextMenu.button"]，位于 span[class*="rowActions"] 内。
+    // 行 → cwd：workspaceId = data-row-key.slice('workspace:'.length)，优先宿主 workspaces 服务快照
+    // （workspaceId → path），不可用时按行标题与工作区目录 basename 精确匹配（不做 includes）。
+    // 状态来源 GET /workspaces 的 workspaceStates（cwd → visibility，缺省 private）；
+    // 切换走 PUT /setWorkspaceVisibility，成功后回写、失败回滚。
+    function installWorkspaceVisibilityPills() {
+      if (typeof document === 'undefined') return () => {};
+      const style = document.createElement('style');
+      style.id = 'kb-ws-pill-style';
+      style.textContent = [
+        '.kb-ws-pill{display:inline-flex;align-items:center;justify-content:flex-end;position:relative;width:62px;height:22px;padding:0 8px 0 0;border:1px solid transparent;border-radius:999px;font-size:11px;line-height:1;cursor:pointer;user-select:none;box-sizing:border-box;flex:none}',
+        '.kb-ws-pill.private{background:#d64541;color:#fff;justify-content:flex-end;padding:0 8px 0 23px}',
+        '.kb-ws-pill.public{background:#2ea043;color:#fff;justify-content:flex-start;padding:0 23px 0 8px}',
+        '.kb-ws-knob{position:absolute;left:3px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s ease;box-shadow:0 1px 2px rgba(0,0,0,.25)}',
+        '.kb-ws-pill.private .kb-ws-knob{transform:translateX(0)}',
+        '.kb-ws-pill.public .kb-ws-knob{transform:translateX(37px)}',
+      ].join('');
+      document.head.appendChild(style);
+      const basenameOf = (value) => {
+        if (typeof value !== 'string') return '';
+        const parts = value.trim().replace(/[\\/]+$/, '').split(/[\\/]/);
+        return parts[parts.length - 1] || '';
+      };
+      const pathKey = (value) => {
+        if (typeof value !== 'string') return '';
+        return value.trim().replace(/[\\/]+$/, '').replace(/[\\/]+/g, '/');
+      };
+      const samePath = (a, b) => {
+        const left = pathKey(a);
+        const right = pathKey(b);
+        if (!left || !right) return false;
+        return left === right || left.toLowerCase() === right.toLowerCase();
+      };
+      // 工作区状态列表：[{ cwd, visibility, name, workspaceName, basename }]
+      const states = [];
+      const stateOf = (cwd) => {
+        for (const entry of states) {
+          if (samePath(entry.cwd, cwd)) return entry;
+        }
+        return null;
+      };
+      const upsertState = (next) => {
+        if (!next || typeof next.cwd !== 'string' || !next.cwd.trim()) return null;
+        const existing = stateOf(next.cwd);
+        if (existing) {
+          for (const key of Object.keys(next)) {
+            if (next[key] !== undefined) existing[key] = next[key];
+          }
+          return existing;
+        }
+        states.push(next);
+        return next;
+      };
+      const visibilityFor = (cwd) => {
+        const entry = stateOf(cwd);
+        return entry && entry.visibility === 'public' ? 'public' : 'private';
+      };
+      const setStateVisibility = (cwd, visibility) => {
+        const entry = stateOf(cwd);
+        if (entry) {
+          entry.visibility = visibility;
+          return;
+        }
+        states.push({
+          cwd,
+          name: basenameOf(cwd),
+          workspaceName: basenameOf(cwd),
+          basename: basenameOf(cwd),
+          visibility,
+        });
+      };
+      let loaded = false;
+      const load = async () => {
+        try {
+          const res = await fetch(PREFIX + '/workspaces');
+          const payload = await res.json().catch(() => ({}));
+          // 既有 workspaces 数组（单个全局条目等）保留兼容处理。
+          const list = Array.isArray(payload.workspaces) ? payload.workspaces : [];
+          for (const entry of list) {
+            if (!entry || typeof entry.cwd !== 'string' || !entry.cwd.trim()) continue;
+            const cwd = entry.cwd.trim();
+            const name = typeof entry.name === 'string' ? entry.name : '';
+            const workspaceName = typeof entry.workspaceName === 'string' && entry.workspaceName.trim() ? entry.workspaceName.trim() : '';
+            // 全局条目（global:true / scope:'global'）不是宿主工作区行，不能参与按标题回退匹配，
+            // 否则标题恰好等于插件目录 basename 的工作区行会与全局条目撞名而放弃注入。
+            const isGlobal = entry.global === true || entry.scope === 'global';
+            upsertState({
+              cwd,
+              name,
+              workspaceName: workspaceName || basenameOf(cwd),
+              basename: basenameOf(cwd),
+              visibility: entry.visibility === 'public' ? 'public' : 'private',
+              matchable: isGlobal ? false : true,
+            });
+          }
+          // 每个工作区 cwd 的可见性映射（服务端按 workspaces.json 的 key=cwd 给出）。
+          const map = payload.workspaceStates && typeof payload.workspaceStates === 'object' ? payload.workspaceStates : {};
+          for (const key of Object.keys(map)) {
+            if (!key || !key.trim()) continue;
+            const value = map[key] && typeof map[key] === 'object' ? map[key] : {};
+            const existing = stateOf(key);
+            const cwd = existing ? existing.cwd : key.trim();
+            upsertState({
+              cwd,
+              name: existing && existing.name ? existing.name : (typeof value.name === 'string' && value.name ? value.name : basenameOf(cwd)),
+              workspaceName: basenameOf(cwd),
+              basename: basenameOf(cwd),
+              visibility: value.visibility === 'public' || value.isPublic === true ? 'public' : 'private',
+              matchable: true,
+            });
+          }
+        } catch { /* 读取失败时保留默认私有 */ }
+        loaded = true;
+        scan();
+      };
+      const applyState = (pill, visibility) => {
+        const pub = visibility === 'public';
+        pill.classList.toggle('public', pub);
+        pill.classList.toggle('private', !pub);
+        let label = pill.querySelector('.kb-ws-label');
+        if (!label && typeof document !== 'undefined') {
+          label = document.createElement('span');
+          label.className = 'kb-ws-label';
+          pill.appendChild(label);
+        }
+        if (label) {
+          const nextLabel = pub ? '公有' : '私有';
+          if (label.textContent !== nextLabel) label.textContent = nextLabel;
+        }
+      };
+      const toggle = async (pill) => {
+        const cwd = pill && pill.dataset ? pill.dataset.workspace : '';
+        if (!cwd || pill.dataset.kbBusy === '1') return;
+        pill.dataset.kbBusy = '1';
+        const current = visibilityFor(cwd);
+        const next = current === 'public' ? 'private' : 'public';
+        applyState(pill, next);
+        try {
+          const res = await fetch(PREFIX + '/setWorkspaceVisibility', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ workspace: cwd, visibility: next }),
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok || payload.ok === false) throw new Error((payload && payload.error) || ('HTTP ' + res.status));
+          const serverVisibility = payload && payload.workspace && (payload.workspace.visibility === 'public' || payload.workspace.visibility === 'private')
+            ? payload.workspace.visibility
+            : next;
+          setStateVisibility(cwd, serverVisibility);
+          applyState(pill, serverVisibility);
+        } catch (error) {
+          applyState(pill, current);
+          if (typeof console !== 'undefined') console.warn('kb-pill: 切换可见性失败', error);
+        } finally {
+          pill.dataset.kbBusy = '';
+        }
+      };
+      // 宿主客户端 workspaces 服务快照（workspaceId -> path/cwd）。缺失或不可访问时返回 null，不抛错。
+      // 真实宿主的 CTX.get('workspaces') 返回 WorkspaceController（ctx/name/model/list，自身无 getSnapshot/items），
+      // 列表快照在 service.list.getSnapshot()（返回 { items: [{ workspaceId, path, ... }], ... }）。
+      const readWorkspaceSnapshot = () => {
+        try {
+          if (!CTX) return null;
+          const pickItems = (value) => {
+            if (!value) return null;
+            if (Array.isArray(value)) return value;
+            try {
+              if (typeof value.getSnapshot === 'function') {
+                const snap = value.getSnapshot();
+                if (Array.isArray(snap)) return snap;
+                if (snap && Array.isArray(snap.items)) return snap.items;
+              }
+            } catch { /* 继续尝试其它入口 */ }
+            if (Array.isArray(value.items)) return value.items;
+            return null;
+          };
+          // 优先 CTX.get('workspaces')（未 inject 时属性访问会抛 cannot get property "workspaces" without inject，已被 catch）。
+          let service = null;
+          if (typeof CTX.get === 'function') {
+            for (const key of ['workspaces', 'workspace']) {
+              try {
+                const value = CTX.get(key);
+                if (value) { service = value; break; }
+              } catch { /* 该服务不可用 */ }
+            }
+          }
+          if (!service) {
+            try { service = CTX.workspaces; } catch { service = null; }
+          }
+          if (!service) return null;
+          // WorkspaceController：先看 list 子服务（service.list.getSnapshot() / service.list.items）。
+          let list = null;
+          try { list = service.list; } catch { list = null; }
+          if (list) {
+            const fromList = pickItems(list);
+            if (fromList) return fromList;
+          }
+          // 也尝试 CTX.get('workspaces.list') 别名；失败不抛错。
+          if (typeof CTX.get === 'function') {
+            try {
+              const alias = CTX.get('workspaces.list');
+              const fromAlias = pickItems(alias);
+              if (fromAlias) return fromAlias;
+            } catch { /* 该别名不可用 */ }
+          }
+          // 兜底：service 自身是快照 / 有 getSnapshot / items。
+          const direct = pickItems(service);
+          if (direct) return direct;
+          return null;
+        } catch { return null; }
+      };
+      const cwdFromSnapshot = (snapshot, workspaceId) => {
+        if (!Array.isArray(snapshot)) return null;
+        for (const item of snapshot) {
+          if (!item || item.workspaceId !== workspaceId) continue;
+          const value = typeof item.path === 'string' ? item.path : (typeof item.cwd === 'string' ? item.cwd : '');
+          if (value && value.trim()) return value.trim();
+        }
+        return null;
+      };
+      // 行标题：优先类名含 title 的节点（真实宿主 span.DBLcWG_title，哈希前缀会变，只按子串 title 找）；
+      // 兜底取 rowActions 之外第一个有文本的子元素（folder/chevron 只含 svg，无文本）。
+      const rowTitle = (row, more) => {
+        let actions = more;
+        while (actions && actions.parentNode && actions.parentNode !== row) actions = actions.parentNode;
+        const actionsRoot = actions && actions.parentNode === row ? actions : null;
+        const titleEl = row.querySelector('[class*="title"]');
+        if (titleEl && titleEl !== row && !(actionsRoot && actionsRoot.contains(titleEl))) {
+          const title = (titleEl.textContent || '').trim();
+          if (title) return title;
+        }
+        const children = row.children ? Array.from(row.children) : [];
+        for (const child of children) {
+          if (child === actionsRoot) continue;
+          const title = (child.textContent || '').trim();
+          if (title) return title;
+        }
+        return '';
+      };
+      // 行 → cwd。优先快照按 workspaceId 精确取 path；否则用标题与每个工作区的 workspaceName/basename
+      // 精确相等匹配，多个同名工作区时放弃该行（返回 null），不做子串/包含匹配。
+      const resolveCwd = (row, workspaceId, more, snapshot) => {
+        const fromService = cwdFromSnapshot(snapshot, workspaceId);
+        if (fromService) {
+          const matched = stateOf(fromService);
+          return matched ? matched.cwd : fromService;
+        }
+        const title = rowTitle(row, more);
+        if (!title) return null;
+        const matches = [];
+        for (const entry of states) {
+          if (entry.matchable === false) continue;
+          const names = [entry.workspaceName, entry.basename].filter((value) => typeof value === 'string' && value.length > 0);
+          if (!names.some((value) => value === title)) continue;
+          if (!matches.some((item) => samePath(item.cwd, entry.cwd))) matches.push(entry);
+        }
+        if (matches.length !== 1) return null;
+        return matches[0].cwd;
+      };
+      const scan = () => {
+        if (!loaded || typeof document === 'undefined') return;
+        const snapshot = readWorkspaceSnapshot();
+        const rows = Array.from(document.querySelectorAll('[data-sidebar-list-area] [data-row-key^="workspace:"]'));
+        for (const row of rows) {
+          if (!row || !row.getAttribute) continue;
+          const rowKey = row.getAttribute('data-row-key') || '';
+          if (!rowKey.startsWith('workspace:')) continue;
+          const workspaceId = rowKey.slice('workspace:'.length);
+          if (!workspaceId) continue; // 未分组桶（无菜单按钮），跳过
+          if (row.closest && row.closest('[data-kb-ws-pill]')) continue;
+          const more = row.querySelector('button[data-context-menu-trigger][aria-haspopup="menu"]');
+          if (!more) continue; // 非真实工作区行（如未分组桶）没有「…」按钮
+          const cwd = resolveCwd(row, workspaceId, more, snapshot);
+          if (!cwd) continue;
+          const visibility = visibilityFor(cwd);
+          const existing = row.querySelector('[data-kb-ws-pill]');
+          if (existing) {
+            if (existing.dataset.workspace !== cwd) existing.dataset.workspace = cwd;
+            applyState(existing, visibility);
+            continue;
+          }
+          const slot = more.closest('[data-slot-factory="contextMenu.button"]');
+          const slotHost = slot && slot.parentNode && row.contains(slot.parentNode) ? slot.parentNode : null;
+          const moreHost = more.parentNode && row.contains(more.parentNode) ? more.parentNode : null;
+          const host = slotHost || moreHost;
+          if (!host) continue;
+          const before = slotHost && slot && slot.parentNode === slotHost ? slot : more;
+          if (before && before.parentNode !== host) continue;
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'kb-ws-pill ' + (visibility === 'public' ? 'public' : 'private');
+          pill.dataset.kbWsPill = '1';
+          pill.dataset.workspace = cwd;
+          pill.innerHTML = '<span class="kb-ws-knob"></span><span class="kb-ws-label"></span>';
+          applyState(pill, visibility);
+          pill.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); void toggle(pill); });
+          pill.addEventListener('mousedown', (event) => { event.preventDefault(); event.stopPropagation(); });
+          pill.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
+          host.insertBefore(pill, before);
+        }
+      };
+      let timer = null;
+      const schedule = () => { if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 100); };
+      const ownNode = (node) => {
+        if (!node || node.nodeType !== 1) return false;
+        if (node.id === 'kb-ws-pill-style') return true;
+        return !!(node.getAttribute && node.getAttribute('data-kb-ws-pill') === '1');
+      };
+      const observer = new MutationObserver((records) => {
+        let relevant = false;
+        for (const record of records) {
+          if (record.type !== 'childList') continue;
+          const targetEl = record.target && record.target.nodeType === 1
+            ? record.target
+            : (record.target && record.target.parentElement ? record.target.parentElement : null);
+          if (targetEl && targetEl.closest && targetEl.closest('[data-kb-ws-pill]')) continue;
+          const added = record.addedNodes ? Array.from(record.addedNodes) : [];
+          const removed = record.removedNodes ? Array.from(record.removedNodes) : [];
+          // 自己插入 pill 产生的 mutation：忽略；宿主重建行/移除 pill 则重扫。
+          if (added.length > 0 && added.every(ownNode) && removed.length === 0) continue;
+          relevant = true;
+          break;
+        }
+        if (relevant) schedule();
+      });
+      const observeTarget = document.body || document.documentElement;
+      if (observeTarget) observer.observe(observeTarget, { childList: true, subtree: true });
+      void load();
+      return () => {
+        if (timer) clearTimeout(timer);
+        observer.disconnect();
+        if (style.parentNode) style.parentNode.removeChild(style);
+        const pills = document.querySelectorAll('[data-kb-ws-pill]');
+        for (const pill of Array.from(pills)) pill.remove();
+      };
     }
 
     /**
@@ -7535,6 +8003,45 @@ function estimateBox(node) {
       const [busy, setBusy] = React.useState(null);
       // 知识库 Agent 模型（task-20）：入库提炼用的模型，全局一份。
       const [ingestModel, setIngestModel] = React.useState({ status: 'loading', model: null, models: [], problem: null });
+      // 工作区公有 / 私有与 git 仓库同步（task-6）。私有工作区永远只在本地，不允许配置仓库或上传。
+      const [syncWorkspace, setSyncWorkspace] = React.useState('');
+      const [syncInfo, setSyncInfo] = React.useState({ status: 'idle', workspace: null, engine: {}, error: null });
+      const [gitForm, setGitForm] = React.useState({ url: '', branch: 'main', remote: 'origin' });
+      const [syncNotice, setSyncNotice] = React.useState(null);
+
+      const applyWorkspacePayload = React.useCallback((payload, fallbackEngine) => {
+        const workspace = payload && payload.workspace && typeof payload.workspace === 'object' ? payload.workspace : null;
+        const engine = payload && payload.status && typeof payload.status === 'object'
+          ? payload.status
+          : (fallbackEngine && typeof fallbackEngine === 'object' ? fallbackEngine : {});
+        if (!workspace) return false;
+        const git = workspace.git && typeof workspace.git === 'object' ? workspace.git : {};
+        setSyncInfo({ status: 'ready', workspace, engine, error: null });
+        setGitForm({
+          url: typeof git.url === 'string' ? git.url : '',
+          branch: typeof git.branch === 'string' && git.branch ? git.branch : 'main',
+          remote: typeof git.remote === 'string' && git.remote ? git.remote : 'origin',
+        });
+        return true;
+      }, []);
+
+      const loadSync = React.useCallback(async (ws) => {
+        const target = typeof ws === 'string' && ws ? ws : '';
+        if (!target) return;
+        setSyncWorkspace(target);
+        setSyncInfo({ status: 'loading', workspace: null, engine: {}, error: null });
+        try {
+          const response = await fetch(PREFIX + '/syncStatus?workspace=' + encodeURIComponent(target));
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
+          if (!applyWorkspacePayload(payload, {})) {
+            setSyncInfo({ status: 'ready', workspace: null, engine: payload.status || {}, error: null });
+          }
+        } catch (error) {
+          // 同步状态读取失败不阻塞其余设置渲染。
+          setSyncInfo({ status: 'failed', workspace: null, engine: {}, error: String((error && error.message) || error) });
+        }
+      }, [applyWorkspacePayload]);
 
       const load = React.useCallback(async () => {
         try {
@@ -7578,11 +8085,13 @@ function estimateBox(node) {
           });
           setGlobalPath(path);
           setStatus('ready');
+          const workspaceForSync = pickedCwd || path;
+          if (workspaceForSync) void loadSync(workspaceForSync);
         } catch (error) {
           setProblem(String((error && error.message) || error));
           setStatus('failed');
         }
-      }, []);
+      }, [loadSync]);
 
       React.useEffect(() => { void load(); }, [load]);
 
@@ -7611,6 +8120,85 @@ function estimateBox(node) {
         if (!response.ok || !payload.ok) throw new Error(payload.error || ('HTTP ' + response.status));
         return payload;
       }, []);
+
+      /** 切换工作区公有 / 私有；切私有会清空仓库地址，界面同时禁用仓库配置与同步。 */
+      const setWorkspaceVisibility = React.useCallback(async (visibility) => {
+        const ws = syncWorkspace || (globalEntry && globalEntry.cwd) || '';
+        if (!ws) { setSyncInfo((current) => ({ ...current, error: '未识别工作区路径，无法切换可见范围' })); return; }
+        setBusy('sync-visibility');
+        setSyncNotice(null);
+        try {
+          const payload = await write('setWorkspaceVisibility', { workspace: ws, visibility });
+          if (!applyWorkspacePayload(payload, payload.status)) {
+            setSyncInfo((current) => ({ ...current, status: 'failed', error: '服务端未返回工作区状态' }));
+          } else {
+            setSyncNotice(visibility === 'public' ? '已切换为公有工作区' : '已切换为私有工作区（知识只保存在本地，不会上传）');
+          }
+        } catch (error) {
+          setSyncInfo((current) => ({ ...current, error: String((error && error.message) || error) }));
+        } finally {
+          setBusy(null);
+        }
+      }, [syncWorkspace, globalEntry, write, applyWorkspacePayload]);
+
+      /** 保存 git 仓库配置；空地址表示清空 / 关闭同步（enabled:false）。 */
+      const saveWorkspaceGit = React.useCallback(async () => {
+        const ws = syncWorkspace || (globalEntry && globalEntry.cwd) || '';
+        if (!ws) { setSyncInfo((current) => ({ ...current, error: '未识别工作区路径，无法保存仓库配置' })); return; }
+        const url = String(gitForm.url || '').trim();
+        if (!url) {
+          // 空 URL：清空仓库配置并关闭同步。
+          setBusy('sync-git');
+          setSyncNotice(null);
+          try {
+            const payload = await write('setWorkspaceGit', { workspace: ws, url: '', branch: gitForm.branch || 'main', remote: 'origin', enabled: false });
+            if (!applyWorkspacePayload(payload, payload.status)) {
+              setSyncInfo((current) => ({ ...current, status: 'failed', error: '服务端未返回工作区状态' }));
+            } else {
+              setSyncNotice('已清空仓库配置（git 同步已关闭）');
+            }
+          } catch (error) {
+            setSyncInfo((current) => ({ ...current, error: String((error && error.message) || error) }));
+          } finally {
+            setBusy(null);
+          }
+          return;
+        }
+        setBusy('sync-git');
+        setSyncNotice(null);
+        try {
+          const payload = await write('setWorkspaceGit', { workspace: ws, url, branch: gitForm.branch || 'main', remote: 'origin', enabled: true });
+          if (!applyWorkspacePayload(payload, payload.status)) {
+            setSyncInfo((current) => ({ ...current, status: 'failed', error: '服务端未返回工作区状态' }));
+          } else {
+            setSyncNotice('仓库配置已保存');
+          }
+        } catch (error) {
+          setSyncInfo((current) => ({ ...current, error: String((error && error.message) || error) }));
+        } finally {
+          setBusy(null);
+        }
+      }, [syncWorkspace, globalEntry, write, gitForm, applyWorkspacePayload]);
+
+      /** 立即同步：服务端业务失败返回 200 + {ok:false,error}，write() 会抛错，这里捕获并展示。 */
+      const syncNow = React.useCallback(async () => {
+        const ws = syncWorkspace || (globalEntry && globalEntry.cwd) || '';
+        if (!ws) { setSyncInfo((current) => ({ ...current, error: '未识别工作区路径，无法同步' })); return; }
+        setBusy('sync-now');
+        setSyncNotice(null);
+        try {
+          const payload = await write('syncNow', { workspace: ws });
+          if (!applyWorkspacePayload(payload, payload.status)) {
+            setSyncInfo((current) => ({ ...current, status: 'failed', error: '服务端未返回工作区状态' }));
+          } else {
+            setSyncNotice('同步完成');
+          }
+        } catch (error) {
+          setSyncInfo((current) => ({ ...current, error: String((error && error.message) || error) }));
+        } finally {
+          setBusy(null);
+        }
+      }, [syncWorkspace, globalEntry, write, applyWorkspacePayload]);
 
       const setAttachmentMode = React.useCallback(async (mode) => {
         setBusy('attachments');
@@ -7929,6 +8517,162 @@ function estimateBox(node) {
               '还没有单独的设置，所以默认全部打开。点一下就会为它建立一份名单。')
             : null,
         ) : null,
+        // 工作区公有 / 私有 + git 仓库实时同步（task-6）。私有工作区只在本地，永远不上传。
+        h('div', {
+          style: {
+            marginBottom: 12, padding: '9px 11px', border: '1px solid ' + HAIRLINE,
+            borderRadius: 9, background: SURFACE,
+          },
+        },
+          h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 2 } }, '公有 / 私有与仓库同步'),
+          h('div', { style: { fontSize: 11.5, opacity: 0.6, lineHeight: 1.5, marginBottom: 6 } },
+            '公有：该工作区的知识可以配置 git 仓库并实时同步；私有：知识永远只保存在本地，不会上传到任何仓库。'),
+          syncWorkspace
+            ? h('div', {
+              title: syncWorkspace,
+              style: { fontSize: 11, opacity: 0.45, marginBottom: 7, overflowWrap: 'anywhere', wordBreak: 'break-word' },
+            }, '工作区：' + syncWorkspace)
+            : null,
+          syncInfo.status === 'loading'
+            ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '读取工作区同步状态…')
+            : null,
+          syncInfo.status === 'failed'
+            ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: '#c0392b', lineHeight: 1.5 } },
+              '读取同步状态失败：' + (syncInfo.error || '未知错误'),
+              h('button', {
+                type: 'button',
+                onClick: () => { if (syncWorkspace) void loadSync(syncWorkspace); },
+                style: { padding: '2px 8px', border: '1px solid ' + HAIRLINE, borderRadius: 5, background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11.5, cursor: 'pointer' },
+              }, '重试'))
+            : null,
+          (() => {
+            const ws = syncInfo.workspace;
+            if (!ws || typeof ws !== 'object') {
+              return syncInfo.status === 'ready'
+                ? h('div', { style: { fontSize: 11.5, opacity: 0.6 } }, '未识别工作区路径，无法读取同步设置。')
+                : null;
+            }
+            const git = ws.git && typeof ws.git === 'object' ? ws.git : {};
+            const isPublic = ws.isPublic === true || ws.visibility === 'public';
+            const canEdit = isPublic && busy === null;
+            const busyVisibility = busy === 'sync-visibility';
+            const busyGit = busy === 'sync-git';
+            const busySync = busy === 'sync-now';
+            const engine = syncInfo.engine && typeof syncInfo.engine === 'object' ? syncInfo.engine : {};
+            const state = typeof syncInfo.engine === 'string'
+              ? syncInfo.engine
+              : (engine.state || engine.status || '未同步');
+            const lastSyncAt = engine.lastSyncAt || engine.at || engine.updatedAt || git.updatedAt || null;
+            const engineError = engine.lastError || engine.error || null;
+            const syncableText = !isPublic
+              ? '仅本地'
+              : ws.syncable === true
+                ? '已配置，可同步'
+                : (git.enabled === false || !git.url)
+                  ? '未配置仓库'
+                  : ('不可同步' + (ws.reason ? '（' + ws.reason + '）' : ''));
+            const inputStyle = {
+              font: 'inherit', fontSize: 12, color: 'inherit', background: 'transparent',
+              border: '1px solid ' + HAIRLINE, borderRadius: 5, padding: '3px 6px',
+            };
+            const buttonStyle = {
+              padding: '2px 9px', border: '1px solid ' + HAIRLINE, borderRadius: 5,
+              background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 11.5,
+              cursor: 'pointer',
+            };
+            const seg = (label, value) => {
+              const chosen = (value === 'public') === isPublic;
+              return h('button', {
+                type: 'button',
+                'aria-pressed': chosen,
+                disabled: busyVisibility || chosen,
+                onClick: chosen ? undefined : () => { void setWorkspaceVisibility(value); },
+                style: {
+                  padding: '2px 10px', font: 'inherit', fontSize: 11.5,
+                  cursor: chosen ? 'default' : 'pointer',
+                  border: '1px solid ' + (chosen ? 'rgba(201,118,27,0.65)' : HAIRLINE),
+                  borderRadius: 5,
+                  background: chosen ? 'rgba(201,118,27,0.18)' : 'transparent',
+                  color: 'inherit',
+                  opacity: busyVisibility ? 0.5 : chosen ? 1 : 0.6,
+                },
+              }, label);
+            };
+            return h('div', null,
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, fontSize: 12 } },
+                '可见范围',
+                seg('私有', 'private'),
+                seg('公有', 'public'),
+                busyVisibility ? h('span', { style: { fontSize: 11.5, opacity: 0.6 } }, '保存中…') : null),
+              !isPublic
+                ? h('div', {
+                  style: {
+                    fontSize: 11.5, lineHeight: 1.5, marginBottom: 7, padding: '5px 8px',
+                    borderRadius: 6, border: '1px solid ' + HAIRLINE, background: 'rgba(128,128,128,0.08)', opacity: 0.8,
+                  },
+                }, '私有工作区不会上传任何知识：仓库配置与同步已禁用，知识只保存在本地。')
+                : null,
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 7 } },
+                h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } },
+                  h('span', { style: { flex: '0 0 62px', opacity: isPublic ? 1 : 0.5 } }, '仓库地址'),
+                  h('input', {
+                    type: 'text',
+                    value: gitForm.url,
+                    disabled: !canEdit || busyGit,
+                    placeholder: 'https://github.com/you/knowledge.git',
+                    'aria-label': 'git 仓库地址',
+                    onChange: (event) => setGitForm((current) => ({ ...current, url: event.target.value })),
+                    style: { ...inputStyle, flex: 1, minWidth: 0, opacity: canEdit ? 1 : 0.5 },
+                  })),
+                h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } },
+                  h('span', { style: { flex: '0 0 62px', opacity: isPublic ? 1 : 0.5 } }, '分支'),
+                  h('input', {
+                    type: 'text',
+                    value: gitForm.branch,
+                    disabled: !canEdit || busyGit,
+                    placeholder: 'main',
+                    'aria-label': 'git 分支',
+                    onChange: (event) => setGitForm((current) => ({ ...current, branch: event.target.value })),
+                    style: { ...inputStyle, width: 140, opacity: canEdit ? 1 : 0.5 },
+                  }),
+                  h('span', { style: { fontSize: 11, opacity: 0.5 } }, '远程名下固定为 origin')),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  h('button', {
+                    type: 'button',
+                    disabled: !canEdit || busyGit || busySync,
+                    onClick: () => { void saveWorkspaceGit(); },
+                    style: { ...buttonStyle, opacity: (canEdit && !busyGit) ? 1 : 0.45, cursor: (canEdit && !busyGit) ? 'pointer' : 'default' },
+                  }, busyGit ? '保存中…' : '保存仓库配置'),
+                  h('span', { style: { fontSize: 11, opacity: 0.55, lineHeight: 1.4 } },
+                    isPublic ? '仓库地址留空保存即清空配置并关闭同步。' : '私有状态下不可配置仓库。')),
+              ),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, marginBottom: 5 } },
+                h('span', { style: { opacity: 0.8 } }, '同步状态：' + state + ' · ' + syncableText),
+                lastSyncAt ? h('span', { style: { opacity: 0.5 } }, '最近：' + String(lastSyncAt)) : null,
+                h('button', {
+                  type: 'button',
+                  disabled: !isPublic || ws.syncable !== true || busySync || busyGit,
+                  onClick: () => { void syncNow(); },
+                  style: {
+                    ...buttonStyle,
+                    opacity: (isPublic && ws.syncable === true && !busySync) ? 1 : 0.45,
+                    cursor: (isPublic && ws.syncable === true && !busySync) ? 'pointer' : 'default',
+                  },
+                }, busySync ? '同步中…' : '立即同步')),
+              engineError
+                ? h('div', { style: { fontSize: 11.5, color: '#c0392b', lineHeight: 1.5, overflowWrap: 'anywhere', wordBreak: 'break-word' } },
+                  '同步错误：' + String(engineError))
+                : null,
+              syncInfo.error
+                ? h('div', { style: { fontSize: 11.5, color: '#c0392b', lineHeight: 1.5, overflowWrap: 'anywhere', wordBreak: 'break-word' } },
+                  '操作失败：' + String(syncInfo.error))
+                : null,
+              syncNotice
+                ? h('div', { style: { fontSize: 11.5, lineHeight: 1.5, opacity: 0.75 } }, syncNotice)
+                : null,
+            );
+          })(),
+        ),
       );
     }
 
@@ -7981,14 +8725,7 @@ function estimateBox(node) {
           name: 'main',
           key: LEFT_ID,
         }, MainPanel)), 'dev-knowledge: main panel');
-        // The app's Settings page, so a workspace can be configured without opening one of its sessions.
-        ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
-          id: PACKAGE_ID,
-          order: 60,
-          label: () => '知识库',
-          inject: () => ({}),
-        }, KnowledgeSettings)), 'dev-knowledge: settings section');
+        // 外部知识库设置已迁入面板设置页，不再在宿主设置页注册重复设置区块。
         // 会话右键菜单里的「入库到中枢」（task-20）。插槽为 list、root scope；宿主把当前会话的
         // sessionId / displayTitle 以及标准 prop useMenuOpenState 传给组件。
         ctx.effect(() => ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
@@ -7996,6 +8733,7 @@ function estimateBox(node) {
           id: 'kb-ingest',
           order: 20,
         }, SessionIngestMenu)), 'dev-knowledge: session ingest menu item');
+        ctx.effect(() => installWorkspaceVisibilityPills(), 'dev-knowledge: workspace visibility pills');
       },
     };
   },

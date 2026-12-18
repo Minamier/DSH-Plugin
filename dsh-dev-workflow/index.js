@@ -23,6 +23,7 @@ const RULES = [
   'quick 准入通过时跳过独立评估子agent与 Team 创建：lead 可直接在登记工作包的 writeScopes 范围内修改代码并运行测试（超出范围仍被守卫拦截），完成后用 `dev_update` 记录 tests（至少一条 result=pass，可附 evidence）即完成、不触发独立审核；quick 不允许 newItems 追加工作包。完整通道（默认/`channel: "full"`）行为不变：`dev_plan` 自动独立评估与 Team 创建；只读查询、纯问答、仅同步/拉取上游（如 git fetch/pull）不属于开发流程。',
   '`dev_update` 的 tests 可附 `evidence`（工作区内相对路径，指向真实存在且非空的证据文件，缺失/为空/越界会被拒绝）；独立审核优先认可证据文件，不再反复复跑测试；未解决阻断项记入 `knownIssues` 与 `reviewMemory`，后续轮次按 id/标题复用去重而不是重复报新问题。',
   '`dev_status` 会展示通道/quick 准入、已知问题与审核轮次记忆、最近审核用量与子agent累计 token 用量；插件源码（index.js、lib/*.js）mtime 晚于当前进程启动时间时会给出代码新鲜度提示——改完插件代码必须通过 plugin_manager 重载后才在运行会话生效，不要把旧代码行为当成新行为。',
+  '评估/审核子agent失败时给出可操作修复建议：评估失败（如模型无可用渠道/401、spawn provider 不可用或不支持 outputSchema）不会写入流程状态（fail-closed），错误信息会包含 provider 配置与 `evaluateAgentPreset` 检查建议，可改用 `dev_plan` 的 `channel: "quick"` 或更换可用模型后重试；审核执行失败（failureTag=review-execution-error）会在 `dev_status` 的最近审核区块显示失败原因与修复提示，仍按环境/执行失败如实记录，不伪造审核通过。',
 ].join('\n')
 
 export function apply(ctx, config) {

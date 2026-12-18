@@ -10,6 +10,7 @@ import {
   evaluationToFlowItems,
   normalizeEvaluationResult,
   buildEvaluationPrompt,
+  computePlanBalance,
 } from '../lib/evaluate.js'
 
 // ---------- 测试辅助（不写文件、不访问 ctx、不依赖 C 盘） ----------
@@ -241,6 +242,18 @@ test('基线评估（合并 + 保留）可通过校验，并转换出最终 flow
   assert.equal(normalized.packages.length, 2)
   assert.equal(normalized.modules[0].id, 's1')
   assert.equal(normalized.modules[1].recommendation, 'keep')
+  // planBalance：n=2，makespan=16+15=31，busy=31，totalWindow=62，idle=0.5
+  assert.deepEqual(normalized.planBalance, {
+    packageCount: 2,
+    makespanMinutes: 31,
+    busyMinutes: 31,
+    totalWindowMinutes: 62,
+    idleRatio: 0.5,
+    reasonableRatio: 0.5,
+    criticalPath: ['p-ui', 'p-flow'],
+    criticalPathMinutes: 31,
+    parallelWidth: 1,
+  })
 
   const items = evaluationToFlowItems(normalized)
   assert.equal(items.length, 2)
@@ -267,6 +280,13 @@ test('拆分场景：原模块拆成两个子包，doc 内 scope 覆盖与不重
   assert.equal(normalized.packages[1].originalIds[0], 'big')
   const items = evaluationToFlowItems(normalized)
   assert.deepEqual(items.map((item) => item.id), ['p-a', 'p-b'])
+  // p-a 45 无依赖、p-b 40 依赖 p-a → 串行链，合理率 0.5
+  assert.equal(normalized.planBalance.packageCount, 2)
+  assert.equal(normalized.planBalance.makespanMinutes, 85)
+  assert.equal(normalized.planBalance.busyMinutes, 85)
+  assert.equal(normalized.planBalance.reasonableRatio, 0.5)
+  assert.deepEqual(normalized.planBalance.criticalPath, ['p-a', 'p-b'])
+  assert.equal(normalized.planBalance.parallelWidth, 1)
 })
 
 test('自适应阈值：不同项目使用不同阈值均可通过，不依赖绝对固定值', () => {
@@ -303,6 +323,13 @@ test('单个模块保留（keep）场景正常通过', () => {
   const normalized = normalizeEvaluation(evaluation, sources, 1)
   assert.equal(normalized.packages.length, 1)
   assert.equal(normalized.packages[0].recommendation, 'keep')
+  // 单包：合理率 1、并行度 1、关键路径 [p1]
+  assert.equal(normalized.planBalance.packageCount, 1)
+  assert.equal(normalized.planBalance.reasonableRatio, 1)
+  assert.equal(normalized.planBalance.idleRatio, 0)
+  assert.equal(normalized.planBalance.makespanMinutes, 10)
+  assert.equal(normalized.planBalance.parallelWidth, 1)
+  assert.deepEqual(normalized.planBalance.criticalPath, ['p1'])
 })
 
 test('raw 可以是合法 JSON 字符串；writeScopes 反斜杠与首尾空白被规范化', () => {
@@ -840,6 +867,22 @@ test('buildEvaluationPrompt 包含用户要求、原模块信息与 schema 约�
   assert.ok(prompt.includes('大任务拆到单个子agent可控'))
   assert.ok(prompt.includes('无冲突的小模块合并成一个团队任务'))
   assert.ok(prompt.includes('阈值没有绝对固定值'))
+  // 第 14 条：合理率与并行性硬性要求
+  for (const expected of [
+    '合理率与并行性（硬性要求）',
+    '禁止为了刷合理率把任务塞成单包',
+    '单线程',
+    '包数 n 越大越要求各包能同时开工、工时均衡',
+    'dependsOn 只表达真实的接口/数据前置',
+    '无写冲突且可并行的包之间应删除非必要依赖',
+    '收尾专属包',
+    '输出前自算预估合理率 = 1 - busy/(n × makespan)',
+    '合理率 < 0.5 必须重排（合并强串行的小包、删除非必要依赖、拆分收尾包）',
+    '说明关键路径',
+    'estimatedMinutes 要贴近真实工时并接近阈值上限',
+  ]) {
+    assert.ok(prompt.includes(expected), `提示词应包含合理率/并行性条款「${expected}」`)
+  }
 })
 
 test('buildEvaluationPrompt：包含评估子agent只读与预算约束条款', () => {
@@ -874,6 +917,108 @@ test('buildEvaluationPrompt：description 可回退到 background，cwd 可省�
   expectError(() => buildEvaluationPrompt({ goal: '', items: sources }), 'goal')
   expectError(() => buildEvaluationPrompt({ goal: '目标', items: [] }), '原模块列表必须是非空数组')
   expectError(() => buildEvaluationPrompt({ goal: '目标', items: sources, maxItems: 0 }), 'maxItems 必须是正整数')
+})
+
+// ---------- computePlanBalance（计划并行性与合理率纯函数） ----------
+
+test('computePlanBalance：单包合理率 1、并行度 1，关键路径为自身', () => {
+  assert.deepEqual(computePlanBalance([{ id: 'only', estimatedMinutes: 30 }]), {
+    packageCount: 1,
+    makespanMinutes: 30,
+    busyMinutes: 30,
+    totalWindowMinutes: 30,
+    idleRatio: 0,
+    reasonableRatio: 1,
+    criticalPath: ['only'],
+    criticalPathMinutes: 30,
+    parallelWidth: 1,
+  })
+  // dependsOn 省略视为无依赖
+  assert.equal(computePlanBalance([{ id: 'x', estimatedMinutes: 5 }]).reasonableRatio, 1)
+})
+
+test('computePlanBalance：n 个互不依赖的并行包合理率 1、并行度 n，关键路径取最长单包', () => {
+  const balance = computePlanBalance([
+    { id: 'a', estimatedMinutes: 10 },
+    { id: 'b', estimatedMinutes: 10 },
+    { id: 'c', estimatedMinutes: 10 },
+  ])
+  assert.equal(balance.packageCount, 3)
+  assert.equal(balance.makespanMinutes, 10)
+  assert.equal(balance.busyMinutes, 30)
+  assert.equal(balance.totalWindowMinutes, 30)
+  assert.equal(balance.idleRatio, 0)
+  assert.equal(balance.reasonableRatio, 1)
+  assert.equal(balance.parallelWidth, 3)
+  assert.deepEqual(balance.criticalPath, ['a'])
+  assert.equal(balance.criticalPathMinutes, 10)
+
+  // 并行宽度只统计真正同时在执行的包：两个独立包 + 一个依赖链尾包
+  const mixed = computePlanBalance([
+    { id: 'big-a', estimatedMinutes: 50 },
+    { id: 'big-b', estimatedMinutes: 50 },
+    { id: 'util', estimatedMinutes: 17, dependsOn: ['big-a'] },
+  ])
+  assert.equal(mixed.parallelWidth, 2)
+  assert.deepEqual(mixed.criticalPath, ['big-a', 'util'])
+  assert.equal(mixed.makespanMinutes, 67)
+  assert.ok(Math.abs(mixed.reasonableRatio - 117 / 201) < 1e-12)
+})
+
+test('computePlanBalance：串行链合理率 0.5、并行度 1，关键路径按执行顺序', () => {
+  const balance = computePlanBalance([
+    { id: 'p1', estimatedMinutes: 10 },
+    { id: 'p2', estimatedMinutes: 10, dependsOn: ['p1'] },
+  ])
+  assert.equal(balance.packageCount, 2)
+  assert.equal(balance.makespanMinutes, 20)
+  assert.equal(balance.busyMinutes, 20)
+  assert.equal(balance.totalWindowMinutes, 40)
+  assert.equal(balance.idleRatio, 0.5)
+  assert.equal(balance.reasonableRatio, 0.5)
+  assert.equal(balance.criticalPathMinutes, 20)
+  assert.deepEqual(balance.criticalPath, ['p1', 'p2'])
+  assert.equal(balance.parallelWidth, 1)
+})
+
+test('computePlanBalance：4 包 DAG（a→c→d 链 + 独立 b）合理率与关键路径', () => {
+  // a(10) → c(20) → d(20) 关键路径 50；b(10) 独立；busy=60，n=4，totalWindow=200，idle=140/200=0.7
+  const balance = computePlanBalance([
+    { id: 'a', estimatedMinutes: 10 },
+    { id: 'b', estimatedMinutes: 10 },
+    { id: 'c', estimatedMinutes: 20, dependsOn: ['a'] },
+    { id: 'd', estimatedMinutes: 20, dependsOn: ['c'] },
+  ])
+  assert.equal(balance.packageCount, 4)
+  assert.equal(balance.makespanMinutes, 50)
+  assert.equal(balance.busyMinutes, 60)
+  assert.equal(balance.totalWindowMinutes, 200)
+  assert.equal(balance.idleRatio, 0.7)
+  assert.ok(Math.abs(balance.reasonableRatio - 0.3) < 1e-12)
+  assert.deepEqual(balance.criticalPath, ['a', 'c', 'd'])
+  assert.equal(balance.criticalPathMinutes, 50)
+  assert.equal(balance.parallelWidth, 2)
+})
+
+test('computePlanBalance 坏样本：环、未知依赖、重复 id、自依赖、非法输入/工时均返回 { error }', () => {
+  const cycle = computePlanBalance([
+    { id: 'a', estimatedMinutes: 10, dependsOn: ['b'] },
+    { id: 'b', estimatedMinutes: 10, dependsOn: ['a'] },
+  ])
+  assert.match(cycle.error, /循环：a -> b -> a/)
+
+  const selfCycle = computePlanBalance([{ id: 'a', estimatedMinutes: 10, dependsOn: ['b'] }, { id: 'b', estimatedMinutes: 10, dependsOn: ['b'] }])
+  assert.ok(typeof selfCycle.error === 'string')
+
+  assert.match(computePlanBalance([{ id: 'a', estimatedMinutes: 10, dependsOn: ['ghost'] }]).error, /不存在的包 id：ghost/)
+  assert.match(computePlanBalance([{ id: 'a', estimatedMinutes: 10 }, { id: 'a', estimatedMinutes: 5 }]).error, /id 重复：a/)
+  assert.match(computePlanBalance([{ id: 'a', estimatedMinutes: 10, dependsOn: ['a'] }]).error, /不能依赖自己/)
+  assert.match(computePlanBalance([]).error, /至少需要 1 个最终包/)
+  assert.match(computePlanBalance('x').error, /必须是最终包数组/)
+  assert.match(computePlanBalance([{ id: 'a', estimatedMinutes: 0 }]).error, /estimatedMinutes 必须是有限正数/)
+  assert.match(computePlanBalance([{ id: 'a', estimatedMinutes: 10, dependsOn: 'a' }]).error, /dependsOn 必须是包 id 数组/)
+  assert.match(computePlanBalance([{ id: '', estimatedMinutes: 10 }]).error, /id 必须是非空字符串/)
+  assert.match(computePlanBalance([null]).error, /必须是对象/)
 })
 
 // ---------- evaluationToFlowItems ----------

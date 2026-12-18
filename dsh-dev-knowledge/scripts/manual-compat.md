@@ -25,7 +25,7 @@
 
 ```sh
 cd dsh-dev-knowledge
-npm run check:all          # 10 个 check/*.mjs + 16 个 test/*.mjs
+npm run check:all          # 10 个 check/*.mjs + 当前 23 个 test/*.mjs（截至 2026-12-17 返工）
 npm run check              # 仅静态检查
 npm test                   # 仅测试
 node test/test-compat-03.mjs   # 0.3 兼容回归 + 10 个坏样本
@@ -33,7 +33,7 @@ node test/test-compat-03.mjs   # 0.3 兼容回归 + 10 个坏样本
 
 通过标准与结果（2026-12-16，DSH 0.3.0-rc.2）：
 
-- `npm run check`：10 个静态检查全 `ok`；`npm test`：16 个测试脚本全部退出 0；`npm run check:all` 退出 0（完整日志见 `test-artifacts/check-all-2026-12-16.log`）。
+- `npm run check`：10 个静态检查全 `ok`；`npm test`：当时 16 个测试脚本全部退出 0（2026-12-17 返工后 `scripts.test` 为 23 个脚本；逐脚本结果见 `test-artifacts/fix-evidence-tests-summary.json`）；`npm run check:all` 退出 0（完整日志见 `test-artifacts/check-all-2026-12-16.log`）。
 - `node test/test-compat-03.mjs` → `compat-03: 26 checks passed, 10 deliberately broken sample(s) rejected and restored`。
 - 每个关键检查都配了一个故意造出的坏样本（内存中变异源码或假宿主），断言检查会失败，再恢复：`sessionWorkspace` 禁用 `workingDirectory` 优先分支、`index.js` 回退到只读 `header.cwd`、`unwrap` 不处理 `ok:false`、changes 只认旧 `changed` / 按 `version` 去重、`main` key 与侧栏 id 不一致、路由去掉 `auth:'required'`、工具未包 `ctx.effect` / 缺 label / `ctx.effect` 不执行回调、sessions 缺 `list()`、post-execute 按 0.2 的 `{tool,input}` 取参数。
 - 真实 GUI（`http://127.0.0.1:61366`）：左侧入口、主面板打开、`devkb_create_base` 建库 → `devkb_read` 读回 → 重挂后主面板卡片与根节点展示全部验证；截图在 `test-artifacts/gui-verify/`，关键证据 `07-base-open.png`，入口 `01-current.png`，空态 `03-after-click.png`，卡片 `06-panel-after-remount.png`，库内根节点 `10-base-view.png` / `11-node-view.png`。验证库 `verify-gui-03` 已通过 `devkb_remove_base` 移除并清理 `.removed` 产物。

@@ -16,7 +16,9 @@
  *     - errors:  单条失败记录 { index, category, title, message }（不影响其余候选）
  *     - results: 与输入候选项按下标对齐的全量结果（失败项 action 为 'error'）
  * - resolveBaseId(category) → 'rules' | 'solutions' | 'apps' | null
- * - resolveParent(base, category, candidate) → 子分类节点 id，或 null（找不到/未指定时挂到顶层）
+ * - resolveParent(base, category, candidate) → 最底层分类节点 id（永远不返回 null）：
+ *   匹配不到子分类时自动新建分类节点；匹配到二级/根分类时下钻到其最底层子分类或新建；
+ *   新建的分类会直接写入 base.nodes（调用方负责落盘）。
  * - FIXED_SUBCATEGORIES / BASE_LABELS
  *
  * 候选项形状（来自 refine.js）：
@@ -27,15 +29,25 @@
  * - 子分类按 lib/panel-config.json 的 fixedSubcategories[category] 给出固定节点 id 列表
  *   （rules → [r-agent, r-project, r-collab] 等）。候选项的 subcategory 可以是节点 id、
  *   节点标题，或标题片段；匹配不到时以节点标题/父子关系兜底。
- * - 找不到子分类节点时 parent 为 null（顶层）。注意实际数据里没有 id 为 'root' 的节点，
- *   顶层节点的 parent 就是 null，传 'root' 会被 upsertNode 判为「parent 不存在」，所以这里用 null。
+ * - 知识节点必须落到最底层分类下：绝不把知识直接挂到顶层（与二级目录同级）或挂到
+ *   还有下级分类的目录节点下；找不到合适分类时基于 subcategory 或 title 主题自动新建分类。
+ *   注意实际数据里没有 id 为 'root' 的节点，顶层节点的 parent 就是 null。
  *
  * 目标库不存在时：自动用 store.newBase(id, 显示名) 建一个（带 n1 根节点）再写入；
  * 但若 base 文件已存在却读取/解析失败（例如损坏），不覆盖，直接记为该候选错误。
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { loadBase, newBase, pathFor, saveBase } from '../store.js'
+import {
+  createCategory,
+  ensureBottomCategory,
+  isBottomCategory,
+  isCategoryNode,
+  loadBase,
+  newBase,
+  pathFor,
+  saveBase,
+} from '../store.js'
 import { saveNode } from '../brain/service.js'
 
 /** 固定库 id：与 panel-config.json 的 homeCategories 一致。 */
@@ -110,6 +122,69 @@ export function resolveParent(base, category, candidate = {}) {
   return null
 }
 
+/** 存活的节点（忽略已删除标记）。 */
+function liveNodes(base) {
+  return (Array.isArray(base?.nodes) ? base.nodes : []).filter((node) => node && node.change !== 'removed')
+}
+
+/** 沿分类子节点递归找到 node 之下的最底层分类（没有分类子节点即自身）。 */
+function descendBottomCategory(base, node) {
+  const children = liveNodes(base).filter((entry) => entry.parent === node.id && isCategoryNode(base, entry))
+  for (const child of children) {
+    const bottom = descendBottomCategory(base, child)
+    if (bottom) return bottom
+  }
+  return node
+}
+
+/** 取第一个可作为新分类父级的顶层分类（跳过 newBase 的根节点 n1）。 */
+function topCategoryFor(base, category) {
+  const live = liveNodes(base)
+  const fixed = (FIXED_SUBCATEGORIES[category] || []).map((id) => String(id).toLowerCase())
+  const tops = live.filter((node) => (node.parent === null || node.parent === undefined)
+    && isCategoryNode(base, node) && node.id !== 'n1')
+  const preferred = tops.find((node) => fixed.includes(String(node.id).toLowerCase()))
+  return (preferred || tops[0])?.id ?? null
+}
+
+/**
+ * 落实「最底层入库规则」并返回实际挂载的 parent id（可能为 null，仅限新库 legacy 行为）。
+ *
+ * - 匹配到最底层节点（叶子分类或知识节点）→ 直接用；
+ * - 匹配到还有下级分类的目录 → 下钻到其最底层分类；
+ * - 显式 subcategory 但未匹配 → 基于该名称在顶层分类下自动新建分类；
+ * - 未指定 subcategory：已有层级的库自动归入最底层分类（必要时新建），
+ *   只有单个根节点的新建库（newBase 刚创建）维持旧行为挂到顶层（parent null）。
+ * 自动新建的分类直接写入 base.nodes；调用方对比节点数后落盘。
+ */
+function ensureParent(base, category, candidate, title) {
+  const resolved = resolveParent(base, category, candidate)
+  const live = liveNodes(base)
+  if (resolved) {
+    const node = live.find((entry) => entry.id === resolved)
+    if (!node) return null
+    if (!isCategoryNode(base, node)) return node.id
+    if (isBottomCategory(base, node)) return node.id
+    const bottom = descendBottomCategory(base, node)
+    return bottom && bottom.id !== node.id ? bottom.id : node.id
+  }
+  const wanted = String(
+    candidate?.subcategory ?? candidate?.subCategory ?? candidate?.categoryId ?? candidate?.sub_category ?? '',
+  ).trim()
+  if (wanted) {
+    const made = createCategory(base, {
+      title: wanted,
+      parent: topCategoryFor(base, category),
+      by: 'session-ingest',
+    })
+    return made.id
+  }
+  // 只有根节点的新建库：保持旧行为（顶层节点），兼容既有断言。
+  if (live.length <= 1) return null
+  const found = ensureBottomCategory(base, title, null)
+  return found.node.id
+}
+
 /**
  * 取目标库；不存在时按需创建（newBase）。已存在但加载失败时抛错，不覆盖。
  * @param cache Map<baseId, base>，同一批次内复用
@@ -150,14 +225,20 @@ async function writeOne(cwd, candidate, options, cache) {
   if (!title) throw new Error('候选项缺少标题（title）')
   const body = typeof candidate.body === 'string' ? candidate.body : ''
   const base = await ensureBase(cwd, category, cache, options)
-  const parent = resolveParent(base, category, candidate)
+  const beforeCount = Array.isArray(base.nodes) ? base.nodes.length : 0
+  const parent = ensureParent(base, category, candidate, title)
+  // ensureParent 可能自动新建了分类节点（写入 base.nodes）；先落盘再走 saveNode，
+  // 因为 saveNode 会重新 loadBase，不落盘的话新分类会丢失、parent 变成悬空引用。
+  if (Array.isArray(base.nodes) && base.nodes.length > beforeCount) {
+    await saveBase(pathFor(cwd, category), base)
+  }
   const keywords = normalizeKeywords(candidate.keywords ?? options.keywords)
   const layer = candidate.layer === 'standard' || candidate.layer === 'global' ? candidate.layer : 'project'
   const result = await saveNode(cwd, {
     baseId: category,
     title,
     body,
-    // upsertNode 允许 parent 为 undefined/null；找不到子分类时用 null（顶层）。
+    // 最底层入库规则：parent 为最底层分类/节点 id；只有新建库的首条写入（legacy）才为 null。
     parent: parent ?? undefined,
     // by 不能为 null/undefined，否则 saveNode 会把这次写入当成 user。
     by: options.by,

@@ -935,29 +935,48 @@ async function main() {
   check('ingestState?session= 不受其它会话 reader 抛错影响，state 仍为 green',
     throwState.ok === true && throwState.state?.color === 'green', JSON.stringify(throwState.state))
 
-  // 无 session 的列表请求并发计算各会话颜色（而非逐条串行 await）。
+  // 进度球即使空闲也轮询；冷缓存和重叠请求都不能解压历史会话。
   await markIngested(cwd, 's-par-a', { seq: 2, time: 1002 })
   await markIngested(cwd, 's-par-b', { seq: 2, time: 1002 })
   await markIngested(cwd, 's-par-c', { seq: 2, time: 1002 })
-  let inflightReads = 0
-  let maxInflightReads = 0
+  const fullReads = []
+  const metadataReads = []
+  let latest = 3
   const parCtx = {
     sessionQuery: {
-      readSession: async (id) => {
-        inflightReads += 1
-        maxInflightReads = Math.max(maxInflightReads, inflightReads)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        inflightReads -= 1
-        return { session: { id, title: '并行会话' }, events: sampleEvents().map((event) => ({ ...event })) }
+      readSession: async (id) => { fullReads.push(id); return { session: { id }, events: sampleEvents() } },
+      readTitle: async (id) => { fullReads.push(id); return '标题' },
+      listEvents: async (id) => {
+        metadataReads.push(id)
+        await new Promise((resolve) => setTimeout(resolve, 80))
+        return [{ type: 'user/message', seq: latest, time: 1000 + latest }]
       },
     },
   }
-  const parState = await ingestState(parCtx, cwd, {})
-  check('ingestState 无 session：sessions 颜色并发计算（maxInflight>=2）且三色字段保留',
-    parState.ok === true && maxInflightReads >= 2
-      && parState.sessions.some((s) => s.sessionId === 's-par-a' && s.color === 'green' && s.status === 'green')
-      && parState.sessions.every((s) => s.color === 'green' || s.color === 'yellow' || s.color === 'red'),
-    JSON.stringify({ maxInflightReads, sessions: parState.sessions.map((s) => [s.sessionId, s.color]) }))
+  const polls = await Promise.all(Array.from({ length: 12 }, () => ingestState(parCtx, cwd)))
+  check('ingestState 无 session：重叠轮询零宿主读取，保留入库状态与进度',
+    fullReads.length === 0 && metadataReads.length === 0 && polls.every((poll) => poll.ok && !poll.state
+      && poll.sessions.some((s) => s.sessionId === 's-par-a' && s.color === 'green' && s.status === 'green' && s.phase === PHASES.DONE)
+      && poll.sessions.some((s) => s.sessionId === 's-writer-0' && s.color === 'red' && s.phase === PHASES.READING)),
+    JSON.stringify({ fullReads: fullReads.length, metadataReads: metadataReads.length }))
+  const target = () => ingestState(parCtx, cwd, { session: 's-par-a' })
+  const targets = await Promise.all(Array.from({ length: 8 }, target))
+  check('同会话并发菜单只查一次事件元数据，不读正文或标题，均返回 yellow',
+    fullReads.length === 0 && metadataReads.length === 1 && metadataReads[0] === 's-par-a'
+      && targets.every((result) => result.state?.color === 'yellow'),
+    JSON.stringify({ fullReads: fullReads.length, metadataReads }))
+  const warmPoll = await ingestState(parCtx, cwd)
+  await markIngested(cwd, 's-par-a', { seq: 3, time: 1003 })
+  const newPoll = await ingestState(parCtx, cwd)
+  check('进度列表复用近期 yellow，重新入库后旧颜色失效且不读历史',
+    warmPoll.sessions.find((s) => s.sessionId === 's-par-a')?.color === 'yellow'
+      && newPoll.sessions.find((s) => s.sessionId === 's-par-a')?.color === 'green'
+      && fullReads.length === 0 && metadataReads.length === 1)
+  const caughtUp = await target()
+  latest = 4
+  const changed = await target()
+  check('请求结束后菜单重新读取同一游标之后的变化，green → yellow',
+    caughtUp.state?.color === 'green' && changed.state?.color === 'yellow' && metadataReads.length === 3)
 
   // colorCache 不跨 cwd 串、不返回过期值、不泄漏过大（MAX 256）。
   await markIngested(cwd, 's-cache-x', { seq: 2, time: 1002 })

@@ -153,7 +153,7 @@
     },
     {
       "id": "n1",
-      "parent": null,
+      "parent": "s-tools",
       "title": "JSON 原子写入 + 按路径串行 + 近似重复拦截",
       "body": "dsh-dev-knowledge 文件存储的可迁移做法：\n\n- `lib/fsjson.js` 提供 `readJson`/`writeJson`/`writeText` 与 `serialize(key, fn)`：写入采用「临时文件 + rename」保证原子性，对 `EPERM`/`EACCES`/`EBUSY`（Windows 杀毒或索引占用）最多重试 6 次。\n- 以文件路径为 key 串行化，并在临界区内部调用不带锁的底层写函数，避免嵌套死锁。\n- 写入前做近似重复检查：标题/正文按 Jaccard 计算相似度，阈值 0.85，并设最小长度（标题 ≥4 字符、正文 ≥8 token）以避免短文本误判；命中后拒绝写入（deduped / near-duplicate / deferred 均不落盘），除非调用方显式传 `override`。\n- 计数合计（如 `total`）在新增分类（如 `nearDuplicate`）时必须仍等于各项之和，用测试断言保证。\n\n什么时候该想起它：实现本地 JSON 持久化、需要并发安全或防重复写入的服务层代码时。",
       "change": "added",
@@ -206,7 +206,7 @@
     },
     {
       "id": "n2",
-      "parent": null,
+      "parent": "s-tools",
       "title": "注入预算按节点依次装填而非整库回退",
       "body": "当注入上下文有总预算（如 `INJECT_LIMIT=24000`）时，不要在一个节点超限就退回整库或全部丢弃。做法是按节点顺序装填，累计达到上限后，对超限节点降级为摘要/精简形式并附上降解提示（overBudget 分支），同时保证 always 常驻块与配额仍被满足；数组类字段用 `Array.isArray` 防御，非预期结构不炸掉整个渲染。\n\n什么时候该想起它：实现或修改知识注入、prompt 预算、列表截断这类有上限的渲染逻辑时。",
       "change": "added",
@@ -259,7 +259,7 @@
     },
     {
       "id": "n3",
-      "parent": null,
+      "parent": "s-tools",
       "title": "分层大纲的废弃节点过滤",
       "body": "在分层大纲/树形结构中，带 `layer==='rejected'` 标记的节点应在所有渲染路径统一跳过，包括扁平化（flattenBase）、混合渲染（renderMixedBase）、大纲渲染（renderOutline）、always 常驻块、links 边以及缺失父节点列表；子节点默认不被已废弃节点带出来。同时要过滤到父节点不存在时的悬空引用。检索与计数接口也默认排除 rejected，并提供 `includeRejected` 或显式 `filters.layer==='rejected'` 才可见。\n\n什么时候该想起它：给带状态标记的层级数据加展示/注入逻辑，或新增了一条穿过该结构的路径担心漏过滤时。",
       "change": "added",
@@ -1440,7 +1440,7 @@
     },
     {
       "id": "n23",
-      "parent": null,
+      "parent": "s-tools",
       "title": "HTTP 接口验证：换端口即换探针副本",
       "body": "验证 DSH 插件某个 host 端口上的 HTTP 接口（如 `GET /dsh-dev-knowledge/ingestModel`、`ingestState`）时，直接复制已有探针脚本并改 authority 即可，cookie 生成逻辑复用原脚本，不用重写签名/鉴权部分。\n\n做法：\n- 复制 `probe-http.cjs` → `probe-http-<port>.cjs`，只替换 authority 为 `127.0.0.1:<port>`；\n- 在仓库根下 `node probe-http-<port>.cjs`，逐接口打印 HTTP 状态码和原始响应体；\n- 同时请求一个状态类接口（如 `ingestState`）交叉确认插件路由已加载、状态 `active:[]` 正常。\n\n什么算通过：接口 200 且关键字段非空（例如 `models` 数组长度 32）才算真验证，只看入口存在不算。\n\n什么时候该想起它：怀疑插件接口是否真的在宿主加载、或重启后需要确认某个路由返回值时。",
       "change": "added",
@@ -1493,7 +1493,7 @@
     },
     {
       "id": "n24",
-      "parent": null,
+      "parent": "s-method",
       "title": "改动后重拍 UI 证据的时机",
       "body": "UI 证据截图必须晚于最后一次代码修复，且覆盖「空态」以外的运行态，否则审核会判证据不足。\n\n要点：\n- 每次时间戳必须晚于最后一次修复（会前 13:07 截图 vs 14:20 修 routes.js 即被判失效）；\n- 空闲态自动隐藏的组件（如进度球）需另外触发运行态再拍：running 进度球、入库后的绿点、已有新对话的黄点、下拉展开态；\n- UI 改动还应有真实 LLM 端到端跑一次，不能只做静态截图；\n- 文档里的测试数（如 119 checks）与截图清单要与实际产物同步，不能留旧数字和「未点击验证」的旧措辞。\n\n什么时候该想起它：准备交付带界面的改动、或上一轮审核把「截图早于修复 / 只覆盖空闲态」打回来的时候。",
       "change": "added",
@@ -1543,6 +1543,189 @@
       "contentHash": "b4bdf3b1a9e816a8791955875a2d32bc3f19ecd4f6d63ee4069fe7222846416c",
       "updatedAt": "2026-12-17T09:27:52.043Z",
       "createdAt": "2026-12-17 17:27"
+    },
+    {
+      "id": "n25",
+      "parent": "s-method",
+      "title": "用 CPM / CCPM 定位低合理率的计划瓶颈",
+      "body": "当任务的合理率低（忙碌工时远小于 n×makespan）时，通常不是任务派得少，而是依赖链拓扑导致的并行度不足。排查顺序：\n\n1. 算关键路径（最长依赖链）：只有焦点在关键路径上的活动才值得拆分或加资源；非关键活动有 float，压缩它无收益，反而增大 n 稀释合理率。\n2. 找「收尾专属包」：测试、文档这类依赖所有前序包的包天然串在最后，是典型反模式，应拆入各模块。\n3. 把「完整实现」依赖降级为「接口契约/schema」先行包，让前端类包能对契约并行开发。\n4. 合并强串行、工时小且本就只能顺序执行的小包以减少 n。\n5. 反向核对实际并行宽度：若依赖图只给出 2 条并行走廊，就只开 2 个子 agent 或把包合并到 2–3 个，避免「8 个 agent 等 1 个上游」的假并行。\n\n什么时候该想起它：给 DAG 式任务排期、诊断合理率/利用率指标偏低，或审视工作包划分是否合适时。",
+      "change": "added",
+      "at": "2026-12-17 19:50",
+      "history": [
+        {
+          "at": "2026-12-17 19:50",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "CPM",
+        "关键路径",
+        "CCPM",
+        "合理率",
+        "并行度",
+        "工作包粒度",
+        "DAG"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "依赖",
+            "并行",
+            "合理",
+            "理率",
+            "任务",
+            "关键"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-583b94d7-ccbb-4434-8dda-2abfbffa814a",
+      "contentHash": "b52173f303c439220c3886843d2817e162021a7141189d110998aaeea697c1fa",
+      "updatedAt": "2026-12-17T11:50:54.736Z",
+      "createdAt": "2026-12-17 19:50"
+    },
+    {
+      "id": "n26",
+      "parent": "s-method-explore",
+      "title": "用本地 bare 仓库验证 git 同步逻辑",
+      "body": "无需真实远程仓库即可端到端验证同步：`git init --bare` 建本地裸仓，配置为 remote，然后依次断言——public 下 `createNode` + sync 后检查 bare 的 `git log` / `ls-tree` / `git show` 含预期标题；第二个工作区 clone 并 pull 能看到内容；切换 private 后写新节点再 sync 被拒且远端 `git log` 不变、remote 文件不含私有标题；切回 public 后重新同步到远端。\n\n同时覆盖退化路径：无 git 环境与离线状态下不应崩溃，离线状态应落盘为 `state=offline`（`syncStatus` 可读）。\n\n什么时候该想起它：为同步功能写集成测试，或排查「推送了但远端没变」类问题时作为基线脚本。\n\n> 注意：这只覆盖本地协议，真实 https/SSH 远程推送仍需单独验证，不可宣称已验证。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "git init --bare",
+        "同步测试",
+        "ls-tree",
+        "syncStatus",
+        "offline",
+        "NO_GIT",
+        "集成测试"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "git",
+            "验证",
+            "同步",
+            "本地",
+            "bare",
+            "远端"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "8b18d6670fcb607ee231d12b07c184ddeb1aff43d61ad9cdf392ee43f2014147",
+      "updatedAt": "2026-12-17T11:52:02.284Z",
+      "createdAt": "2026-12-17 19:52"
+    },
+    {
+      "id": "n27",
+      "parent": "s-tools-manual",
+      "title": "Edge headless + CDP 截图验证面板 UI 非白屏",
+      "body": "做法：`shoot.mjs` 启动 Edge headless 并带 `--remote-debugging-port=9333`（使用临时 profile，用完清理），Node 内置 WebSocket 连上目标页发 CDP 命令（Page.captureScreenshot、拦截新开目标以捕获弹窗），逐页截图后写 result.md 记录尺寸与文件名。\n\n要点：\n- 无法捕获弹窗时，可通过 CDP 直接触发 `#new-cat-btn` 点击后再截图；\n- 长页面用 `scrollHeight` 设定 `captureBeyondViewport`，若底部未截全需在记录中如实注明缺口（例如「最底约 150px 未截入」）；\n- 每张截图必须目视确认非白屏、非占位，再作为证据提交。\n\n什么时候该想起它：需要为 UI 改动产出可信截图证据、又没有人工 QA 时。",
+      "change": "added",
+      "at": "2026-12-17 19:52",
+      "history": [
+        {
+          "at": "2026-12-17 19:52",
+          "by": "session-ingest"
+        }
+      ],
+      "by": "session-ingest",
+      "type": "memory",
+      "layer": "project",
+      "state": "unverified",
+      "tags": [],
+      "aliases": [],
+      "keywords": [
+        "Edge headless",
+        "CDP",
+        "remote-debugging-port",
+        "WebSocket",
+        "截图",
+        "白屏",
+        "临时 profile"
+      ],
+      "keywordLayers": {
+        "L1": {
+          "label": "类型",
+          "keywords": [
+            "记忆·经验"
+          ]
+        },
+        "L2": {
+          "label": "领域",
+          "keywords": [
+            "session-ingest"
+          ]
+        },
+        "L3": {
+          "label": "主题",
+          "keywords": [
+            "截图",
+            "cdp",
+            "edge",
+            "headless",
+            "ui",
+            "非白"
+          ]
+        }
+      },
+      "inject": "on-demand",
+      "writeMode": "agent",
+      "source": "session-ingest",
+      "sourcePath": "session-9a48b930-453a-4743-8f94-694deff33041",
+      "contentHash": "ae3c6cd54b0bafd0576b97512172ff4d384d073dc409cf1cafa7541dab587dde",
+      "updatedAt": "2026-12-17T11:52:02.600Z",
+      "createdAt": "2026-12-17 19:52"
     }
   ],
   "links": [

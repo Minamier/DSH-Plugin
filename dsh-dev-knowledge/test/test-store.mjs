@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  addLink, assertId, describeBase, listBases, loadBase, newBase, pathFor, revertNode, revertUnreviewed, removeNode, saveBase, upsertNode,
+  addLink, assertId, describeBase, listBases, loadBase, newBase, pathFor, revertNode, revertUnreviewed, removeNode, saveBase, setNodeVisibility, upsertNode,
 } from '../lib/store.js'
 import { TOOLS, parseActivity } from '../lib/tools.js'
 // As a namespace as well as by name: the cache tests drive refresh/needsRefresh/outlineFor as a sequence,
@@ -2069,6 +2069,27 @@ await rm(raceCwd, { recursive: true, force: true })
     await rm(ac, { recursive: true, force: true })
     await rm(bc, { recursive: true, force: true })
   }
+}
+
+// --- per-node visibility -----------------------------------------------------
+console.log('\nnode visibility')
+{
+  await writeFile(pathFor(cwd, 'legacyvis'), JSON.stringify({
+    version: 1, id: 'legacyvis', name: '旧数据', links: [],
+    nodes: [{ id: 'n1', title: '旧节点', body: 'x' }],
+  }))
+  const opened = await loadBase(cwd, 'legacyvis')
+  check('node without visibility defaults to private', opened.base.nodes[0].visibility === 'private', opened.base.nodes[0].visibility)
+  const pub = await setNodeVisibility(cwd, 'legacyvis', 'n1', 'public')
+  check('setNodeVisibility returns public node', pub.node.visibility === 'public')
+  const reread = await loadBase(cwd, 'legacyvis')
+  check('setNodeVisibility public persists to disk', reread.base.nodes.find((n) => n.id === 'n1').visibility === 'public')
+  await setNodeVisibility(cwd, 'legacyvis', 'n1', 'private')
+  const reread2 = await loadBase(cwd, 'legacyvis')
+  check('setNodeVisibility private persists to disk', reread2.base.nodes.find((n) => n.id === 'n1').visibility === 'private')
+  let threw = false
+  try { await setNodeVisibility(cwd, 'legacyvis', 'n1', 'weird') } catch { threw = true }
+  check('setNodeVisibility rejects invalid value', threw)
 }
 
 await rm(cwd, { recursive: true, force: true })
